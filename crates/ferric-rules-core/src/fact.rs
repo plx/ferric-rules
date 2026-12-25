@@ -274,7 +274,7 @@ fn values_structural_eq(lhs: &[Value], rhs: &[Value]) -> bool {
     lhs.len() == rhs.len() && lhs.iter().zip(rhs).all(|(lhs, rhs)| lhs.structural_eq(rhs))
 }
 
-fn hash_value_structurally(value: &Value, hasher: &mut FxHasher) {
+fn hash_value_structurally<H: Hasher>(value: &Value, hasher: &mut H) {
     match value {
         Value::Symbol(symbol) => {
             0_u8.hash(hasher);
@@ -292,13 +292,7 @@ fn hash_value_structurally(value: &Value, hasher: &mut FxHasher) {
             3_u8.hash(hasher);
             float.to_bits().hash(hasher);
         }
-        Value::Multifield(multifield) => {
-            4_u8.hash(hasher);
-            multifield.len().hash(hasher);
-            for value in multifield.iter() {
-                hash_value_structurally(value, hasher);
-            }
-        }
+        Value::Multifield(multifield) => hash_multifield(multifield, hasher),
         Value::ExternalAddress(address) => {
             5_u8.hash(hasher);
             address.type_id.hash(hasher);
@@ -318,27 +312,54 @@ fn hash_value_structurally(value: &Value, hasher: &mut FxHasher) {
     }
 }
 
+fn hash_multifield<H: Hasher>(fields: &[Value], hasher: &mut H) {
+    4_u8.hash(hasher);
+    fields.len().hash(hasher);
+    for value in fields {
+        hash_value_structurally(value, hasher);
+    }
+}
+
+/// The hash of a value for an index. Values that are equal by [`Value::structural_eq`]
+/// have the same one, but so can others.
+pub(crate) fn value_hash(value: &Value) -> u64 {
+    let mut hasher = FxHasher::default();
+    hash_value_structurally(value, &mut hasher);
+    hasher.finish()
+}
+
+/// The [`value_hash`] of a multifield with these fields.
+pub(crate) fn fields_hash(fields: &[Value]) -> u64 {
+    let mut hasher = FxHasher::default();
+    hash_multifield(fields, &mut hasher);
+    hasher.finish()
+}
+
 fn structural_fingerprint(fact: &Fact) -> u64 {
     let mut hasher = FxHasher::default();
+    hash_fact(fact, &mut hasher);
+    hasher.finish()
+}
+
+fn hash_fact<H: Hasher>(fact: &Fact, hasher: &mut H) {
     match fact {
         Fact::Ordered(ordered) => {
-            0_u8.hash(&mut hasher);
-            ordered.relation.hash(&mut hasher);
-            ordered.fields.len().hash(&mut hasher);
+            0_u8.hash(hasher);
+            ordered.relation.hash(hasher);
+            ordered.fields.len().hash(hasher);
             for value in &ordered.fields {
-                hash_value_structurally(value, &mut hasher);
+                hash_value_structurally(value, hasher);
             }
         }
         Fact::Template(template) => {
-            1_u8.hash(&mut hasher);
-            template.template_id.hash(&mut hasher);
-            template.slots.len().hash(&mut hasher);
+            1_u8.hash(hasher);
+            template.template_id.hash(hasher);
+            template.slots.len().hash(hasher);
             for value in template.slots.iter() {
-                hash_value_structurally(value, &mut hasher);
+                hash_value_structurally(value, hasher);
             }
         }
     }
-    hasher.finish()
 }
 
 /// A fact entry: the fact itself plus metadata.
@@ -778,8 +799,29 @@ impl Default for FactBase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::string::FerricString;
     use crate::symbol::SymbolTable;
+    use crate::value::FactAddress;
     use crate::StringEncoding;
+
+    #[test]
+    fn equal_values_have_the_same_hash() {
+        let string = |text| Value::String(FerricString::new(text, StringEncoding::Utf8).unwrap());
+        let ascii = |text| Value::String(FerricString::new(text, StringEncoding::Ascii).unwrap());
+        let id = slotmap::KeyData::from_ffi(1).into();
+        let address = |index| Value::FactAddress(FactAddress::new(id, 0, Timestamp::ZERO, index));
+        let list = |values: &[Value]| Value::Multifield(Box::new(values.iter().cloned().collect()));
+        let left = [ascii("abc"), address(0), Value::Float(f64::NAN)];
+        let right = [string("abc"), address(1), Value::Float(f64::NAN)];
+        for (left, right) in left.iter().zip(&right) {
+            assert!(left.structural_eq(right));
+            assert_eq!(value_hash(left), value_hash(right));
+        }
+        assert_eq!(value_hash(&list(&left)), value_hash(&list(&right)));
+        assert_eq!(value_hash(&list(&left)), fields_hash(&right));
+        let nested = [list(&left), Value::Void];
+        assert_eq!(value_hash(&list(&nested)), fields_hash(&nested));
+    }
 
     #[test]
     fn new_fact_base_is_empty() {

@@ -25,9 +25,9 @@
 
 use super::compare::{ComparedMatches, FoundFact, FoundSplits, MoreSplits, Remaining};
 use super::{
-    check_join, facts_to_search, first_split, indexable_tests, AlphaMemoryId, AtomKey, BetaNode,
-    Entered, FactId, FoundFacts, HeldValues, JoinTest, MatchHost, NetworkDrive, NodeId, OrderedSet,
-    PatternNodeId, ReteNetwork, SequencePattern, SlotIndex, SplitLengths, SplitMatch, TestOutcome,
+    check_join, facts_to_search, first_split, searchable_tests, AlphaMemoryId, BetaNode, Entered,
+    Fact, FactId, FoundFacts, HeldValues, IndexedField, JoinTest, MatchHost, NetworkDrive, NodeId,
+    OrderedSet, PatternNodeId, ReteNetwork, SequencePattern, SplitLengths, SplitMatch, TestOutcome,
     TokenId, SPLIT_BATCH,
 };
 use crate::match_memory::{Decision, MatchMemory, MatchMemoryId};
@@ -102,7 +102,7 @@ pub(super) struct Candidates {
     /// How many there are, whether or not they match.
     pub(super) count: usize,
     /// The key of a slot index that all of them have.
-    entry: Option<(SlotIndex, AtomKey)>,
+    entry: Option<(IndexedField, u64)>,
     next: Option<FactId>,
     /// The pattern, which may have yet to match the latest of them.
     pattern: PatternNodeId,
@@ -519,22 +519,26 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// The facts that may match a partial match. After the retraction of the one
-    /// that decided, only later facts are left.
+    /// The facts that may match a partial match. When the one that decided is being
+    /// retracted, only later facts are left. The fact base may lack it already.
     pub(super) fn candidates(
         &self,
         node: NodeId,
         parent: TokenId,
-        after: Option<FactId>,
+        after: Option<(FactId, &Fact)>,
     ) -> Option<Candidates> {
         let (pattern, id) = self.beta.pattern_entry(node)?;
         let memory = self.alpha.get_memory(id)?;
         let held = self.token_store.values_of(parent)?;
         let tests = self.beta.get_node(node)?.join_tests();
-        let tests = indexable_tests(tests, self.beta.sequence(node));
-        let (facts, entry) = facts_to_search(memory, tests, &held);
+        let tests = searchable_tests(tests, self.beta.sequence(node));
+        let fact = |id| match after {
+            Some((gone, fact)) if gone == id => Some(fact),
+            _ => Some(&self.host.facts().get(id)?.fact),
+        };
+        let (facts, entry) = facts_to_search(memory, &tests, &held, fact);
         let next = match after {
-            Some(fact) => {
+            Some((fact, _)) => {
                 // It passed the equalities, or there would be no decision.
                 debug_assert!(facts.is_some_and(|facts| facts.contains(&fact)));
                 facts.and_then(|facts| facts.after(&fact))
@@ -558,7 +562,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         candidates: &mut Candidates,
     ) -> Option<FoundFact> {
         let memory = self.alpha.get_memory(candidates.memory)?;
-        let facts = memory.facts_under(candidates.entry.as_ref())?;
+        let facts = memory.facts_under(candidates.entry)?;
         let comparisons = (
             self.beta.get_node(node)?.join_tests(),
             self.beta.sequence(node),

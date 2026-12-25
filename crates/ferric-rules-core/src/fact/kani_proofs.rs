@@ -3,7 +3,7 @@
 //! What is proved, on the production code:
 //!
 //! * Toward completeness of duplicate detection (structurally equal facts
-//!   must have equal structural fingerprints), two partial checks:
+//!   must have equal structural fingerprints), partial checks:
 //!   - `value_structural_eq_{symbol, integer, float,
 //!     void_and_external_address, fact_address}`: on independent atoms of
 //!     each kind (arbitrary payloads), `Value::structural_eq` holds exactly
@@ -15,19 +15,20 @@
 //!     `value_structural_eq_distinguishes_atom_kinds`: atoms of two
 //!     different kinds among these seven are never equal, whatever their
 //!     payloads (e.g. a symbol and the instance name of the same symbol).
-//!   - `fingerprint_ignores_fact_address_public_index`,
-//!     `fingerprint_ignores_public_index_in_{ordered, template}_fact`: the
-//!     structural hash (value level, and fact level for ordered and template
-//!     facts) does not depend on the public index, the only component
-//!     equality ignores among these kinds. The compared components are fixed representative values
-//!     and only the public index is arbitrary: hashing two independent
-//!     symbolic inputs is a multiplier-equivalence problem that did not
-//!     finish within ten minutes per harness.
-//!   For the scalar kinds the hash writes exactly the compared components
-//!   (fact.rs:277 `hash_value_structurally`, by inspection, not by Kani).
-//!   Strings and multifields are not covered: every string harness (even
-//!   one ASCII byte with fixed representations) and every multifield
-//!   harness ran out of memory at 7 GB.
+//!   - `equal_{symbols, instance_names, integers, floats, external_addresses,
+//!     fact_addresses}_are_hashed_alike`: equal values of these kinds, with
+//!     arbitrary payloads, write the same words to a hasher, so their hashes are
+//!     the same whatever it computes. The indexes of alpha memories, which file
+//!     facts under a `value_hash`, rely on this too.
+//!     `equal_integer_lists_are_hashed_alike` says the same of the fields of a
+//!     multifield, for two integers, and
+//!     `equal_{ordered, template}_facts_are_hashed_alike` of facts with one fact
+//!     address, whose public index equality ignores. (With `FxHasher` itself, two
+//!     symbolic inputs are a multiplier-equivalence problem, which takes minutes for
+//!     each kind or does not finish.)
+//!   Strings and facts with multifields are not covered: every string harness
+//!   (even one ASCII byte with fixed representations) and every harness for a
+//!   whole multifield ran out of memory at 7 GB or did not finish.
 //! * `fact_structural_eq_is_component_equality_{ordered, template}`:
 //!   `Fact::structural_eq` on facts with one integer field is exactly "same
 //!   key and same field", reflexive and symmetric, and never relates an
@@ -93,18 +94,6 @@ fn any_template_id() -> TemplateId {
     TemplateId::from(KeyData::from_ffi(kani::any()))
 }
 
-fn values_fingerprint(values: &[Value]) -> u64 {
-    let mut hasher = FxHasher::default();
-    for value in values {
-        hash_value_structurally(value, &mut hasher);
-    }
-    hasher.finish()
-}
-
-fn value_fingerprint(value: &Value) -> u64 {
-    values_fingerprint(std::slice::from_ref(value))
-}
-
 /// `structural_eq` of two owned values (forgotten afterwards, see the
 /// module documentation).
 fn values_equal(a: Value, b: Value) -> bool {
@@ -112,14 +101,6 @@ fn values_equal(a: Value, b: Value) -> bool {
     std::mem::forget(a);
     std::mem::forget(b);
     equal
-}
-
-/// Fingerprints of two owned values (forgotten afterwards).
-fn value_fingerprints(a: Value, b: Value) -> (u64, u64) {
-    let fingerprints = (value_fingerprint(&a), value_fingerprint(&b));
-    std::mem::forget(a);
-    std::mem::forget(b);
-    fingerprints
 }
 
 // Part 1: on independent atoms of each kind, `structural_eq` holds exactly
@@ -249,77 +230,160 @@ fn value_structural_eq_distinguishes_atom_kinds() {
     kani::cover!(k1 == 6 && k2 == 5);
 }
 
-// Part 2: the structural hash ignores exactly what equality ignores. The
-// compared components are fixed representative values (hashing two
-// independent symbolic inputs is a multiplier-equivalence problem that did
-// not finish in ten minutes); the ignored components are arbitrary.
+// Part 2: equal values are hashed alike. A hasher that notes what is written to it
+// stands for any other.
 
-/// Fact addresses differing only in the cached public index hash
-/// identically.
+/// The words written to a hasher.
+#[derive(Default)]
+struct Written {
+    words: [u64; 10],
+    count: usize,
+}
+
+impl Written {
+    fn note(&mut self, word: u64) {
+        self.words[self.count] = word;
+        self.count += 1;
+    }
+}
+
+impl Hasher for Written {
+    fn finish(&self) -> u64 {
+        unreachable!()
+    }
+    fn write(&mut self, _bytes: &[u8]) {
+        unreachable!("no string is hashed here")
+    }
+    fn write_u8(&mut self, word: u8) {
+        self.note(word.into());
+    }
+    fn write_u32(&mut self, word: u32) {
+        self.note(word.into());
+    }
+    fn write_u64(&mut self, word: u64) {
+        self.note(word);
+    }
+    fn write_usize(&mut self, word: usize) {
+        self.note(word as u64);
+    }
+}
+
+fn check_hashed_alike(equal: bool, first: &Written, second: &Written) {
+    if equal {
+        assert_eq!(first.count, second.count);
+        // Without a loop, whose bound would also be that of the recursion over values.
+        let same = |at: usize| first.words[at] == second.words[at];
+        assert!(same(0) && same(1) && same(2) && same(3) && same(4) && same(5));
+        assert!(same(6) && same(7) && same(8) && same(9));
+    }
+    kani::cover!(equal);
+}
+
+fn check_equal_values_are_hashed_alike(value: impl Fn() -> Value) {
+    let (a, b) = (value(), value());
+    let (mut first, mut second) = (Written::default(), Written::default());
+    hash_value_structurally(&a, &mut first);
+    hash_value_structurally(&b, &mut second);
+    check_hashed_alike(a.structural_eq(&b), &first, &second);
+    std::mem::forget((a, b));
+}
+
 #[kani::proof]
 #[kani::unwind(2)]
-fn fingerprint_ignores_fact_address_public_index() {
-    let id = fact_id_from(7);
-    let (ix1, ix2): (u64, u64) = (kani::any(), kani::any());
-    let (h1, h2) = value_fingerprints(
-        Value::FactAddress(FactAddress::new(id, 3, Timestamp::new(5), ix1)),
-        Value::FactAddress(FactAddress::new(id, 3, Timestamp::new(5), ix2)),
-    );
-    assert_eq!(h1, h2);
+fn equal_symbols_are_hashed_alike() {
+    check_equal_values_are_hashed_alike(|| any_atom_of_kind(0));
 }
 
-fn fact_id_from(raw: u64) -> FactId {
-    FactId::from(KeyData::from_ffi(raw))
+#[kani::proof]
+#[kani::unwind(2)]
+fn equal_instance_names_are_hashed_alike() {
+    check_equal_values_are_hashed_alike(|| any_atom_of_kind(1));
 }
 
-/// A fact (ordered or template, constant at each call site) with one fact
-/// address field whose cached public index is arbitrary.
-fn fact_with_arbitrary_public_index(ordered: bool) -> Fact {
+#[kani::proof]
+#[kani::unwind(2)]
+fn equal_integers_are_hashed_alike() {
+    check_equal_values_are_hashed_alike(|| any_atom_of_kind(2));
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn equal_floats_are_hashed_alike() {
+    check_equal_values_are_hashed_alike(|| any_atom_of_kind(3));
+}
+
+#[kani::proof]
+#[kani::unwind(2)]
+fn equal_external_addresses_are_hashed_alike() {
+    check_equal_values_are_hashed_alike(|| any_atom_of_kind(5));
+}
+
+/// Fact addresses that differ only in the cached public index are among the equal ones.
+#[kani::proof]
+#[kani::unwind(2)]
+fn equal_fact_addresses_are_hashed_alike() {
+    check_equal_values_are_hashed_alike(|| any_atom_of_kind(6));
+}
+
+/// The fields of a multifield. (The harness with the multifield around them was still in
+/// symbolic execution after four minutes, with memory growing.)
+#[kani::proof]
+#[kani::unwind(3)]
+fn equal_integer_lists_are_hashed_alike() {
+    let list = || [Value::Integer(kani::any()), Value::Integer(kani::any())];
+    let (a, b) = (list(), list());
+    let (mut first, mut second) = (Written::default(), Written::default());
+    hash_multifield(&a, &mut first);
+    hash_multifield(&b, &mut second);
+    check_hashed_alike(values_structural_eq(&a, &b), &first, &second);
+    std::mem::forget((a, b));
+}
+
+/// A fact (ordered or template, constant at each call site) with one fact address.
+fn fact_with_address(ordered: bool) -> Fact {
     let address = Value::FactAddress(FactAddress::new(
-        fact_id_from(7),
-        3,
-        Timestamp::new(5),
+        any_fact_id(),
+        kani::any(),
+        Timestamp::new(kani::any()),
         kani::any(),
     ));
     if ordered {
         let mut fields: SmallVec<[Value; 8]> = SmallVec::new();
         fields.push(address);
         Fact::Ordered(OrderedFact {
-            relation: Symbol(SymbolId::Ascii(4)),
+            relation: any_symbol(),
             fields,
         })
     } else {
         Fact::Template(TemplateFact {
-            template_id: TemplateId::from(KeyData::from_ffi(9)),
+            template_id: any_template_id(),
             slots: Box::new([address]),
         })
     }
 }
 
-fn check_public_index_ignored(ordered: bool) {
-    let a = fact_with_arbitrary_public_index(ordered);
-    let b = fact_with_arbitrary_public_index(ordered);
-    assert!(a.structural_eq(&b));
-    assert_eq!(structural_fingerprint(&a), structural_fingerprint(&b));
-    std::mem::forget(a);
-    std::mem::forget(b);
+fn check_equal_facts_are_hashed_alike(ordered: bool) {
+    let (a, b) = (fact_with_address(ordered), fact_with_address(ordered));
+    let (mut first, mut second) = (Written::default(), Written::default());
+    hash_fact(&a, &mut first);
+    hash_fact(&b, &mut second);
+    check_hashed_alike(a.structural_eq(&b), &first, &second);
+    std::mem::forget((a, b));
 }
 
-/// Ordered facts that differ only in a field's fact-address public index
-/// (which `Fact::structural_eq` ignores) are equal and have equal
-/// `structural_fingerprint`s. (Ordered and template facts in one harness ran
-/// out of memory at 7 GB.)
+/// Ordered facts with one fact address. Those that differ only in its public index are
+/// equal. (Ordered and template facts have a harness each to save memory.)
 #[kani::proof]
 #[kani::unwind(2)]
-fn fingerprint_ignores_public_index_in_ordered_fact() {
-    check_public_index_ignored(true);
+fn equal_ordered_facts_are_hashed_alike() {
+    check_equal_facts_are_hashed_alike(true);
 }
 
 /// As above for template facts.
 #[kani::proof]
 #[kani::unwind(2)]
-fn fingerprint_ignores_public_index_in_template_fact() {
-    check_public_index_ignored(false);
+fn equal_template_facts_are_hashed_alike() {
+    check_equal_facts_are_hashed_alike(false);
 }
 
 /// A fact with no fields, or (`with_field`) one integer field.
@@ -526,7 +590,7 @@ fn assert_untouched_after_exhaustion(
 /// Insert through a symbolically chosen checked entry point. Before
 /// `try_assert_distinct_fact`, the derived duplicate index is arbitrarily
 /// dropped first, as an earlier `try_assert_fact(_, true)` or a snapshot
-/// restore leaves it (fact.rs:380 documents both); the second component
+/// restore leaves it (fact.rs:401 documents both); the second component
 /// reports whether it was. (`try_assert_fact(_, false)` with a dropped index
 /// rebuilds it, and that path was still in symbolic execution after ten
 /// minutes, so it is not covered here.)

@@ -631,17 +631,35 @@ grows with its partial matches, and not with their product with the facts.
 - [`max_partial_matches`](compatibility.md#limit-on-partial-matches) counts one for
   each partial match that a fact blocks or supports, so the same limit admits more.
 - When a fact is retracted that decided about partial matches, each of them looks for
-  the next fact that matches. A single retraction can therefore take longer than
-  before, and makes [split attempts](compatibility.md#limit-on-split-attempts) for
-  patterns with multifields. A condition compares a fact with a partial match once at
-  most, so the total does not grow: what a retraction does now, the assertions did
-  before.
+  the next fact that matches. As in CLIPS, a single retraction can thus compare every
+  partial match that the fact decided about with every later fact, unless an equality with
+  an earlier variable narrows these down. Before, it compared nothing. Such a search makes
+  [split attempts](compatibility.md#limit-on-split-attempts) for patterns with
+  multifields. A condition compares a fact with a partial match once at most, so the
+  number of comparisons does not grow over the life of an engine. A partial match that
+  goes from one fact to the next takes more work than a fact that is struck off a list,
+  however, so it can take longer to assert many facts that all match and then to retract
+  them all.
 - If a call or a test CE decides about the partial matches of a pattern with several
   multifields, the split that passed it counts for the order in which they are settled
   when the fact goes. This can change the order of activations with equal salience.
 - A fact that matches a pattern in several ways no longer decides about a partial match
   by a way that a function call in the pattern rejects. This happened if the partial match
   came from the same fact.
+- A `not` or `exists` that compares an earlier variable with a field inside a multifield,
+  as in `(not (b $? ?x $?))`, now indexes all fields of these facts once it would have to
+  look through 16 of them. The index takes memory for each field, and time for each field
+  of a fact that comes or goes, until fewer than 8 facts are left. If the condition
+  compares all fields but a fixed number with an earlier multifield, as in
+  `(not (b ? $?x))`, the index has one entry for each fact. In exchange, neither a new
+  partial match nor a retraction looks at facts without the value.
+- The index of a slot has the facts with a multifield there as well, with one entry for
+  each. This also goes for joins such as `(p (values $?x)) (q (values $?x))`: a new match
+  of the first pattern no longer looks at all facts of the second one.
+- In `ferric-rules-core`, an index of an alpha memory is one of an `IndexedField`, into
+  which a `SlotIndex` converts. It has the facts by hashes of their values, so
+  `AlphaMemory::lookup_by_slot` can return facts with another value too. A serialized
+  `ReteNetwork` lacks these indexes, which `ReteNetwork::restore` makes again.
 - In `ferric-rules-core`, `MatchMemory` replaces `NegativeMemory` and `ExistsMemory`,
   with `MatchMemoryId` for their two identifiers. `BetaNode::Negative` and
   `BetaNode::Exists` have the field `matches` for it, and `match_tests` instead of
@@ -653,7 +671,9 @@ grows with its partial matches, and not with their product with the facts.
 
 Snapshots are written with schema 25. Schema 24 snapshots are rejected with
 `UnsupportedVersion(24)` because a `not` or `exists` now stores the one match that
-decides about each partial match.
+decides about each partial match, and because the indexes of facts are no longer stored
+but made again. An engine whose indexes can need more than 64 MiB of estimated storage
+[cannot be saved](snapshots.md#envelope-and-limits).
 
 ## Pre-1.0 snapshot schema 24
 

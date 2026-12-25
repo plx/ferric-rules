@@ -1774,7 +1774,6 @@ mod tests {
             "/compiler/shared_nodes",
             "/rete/beta/memories/0/tokens",
             "/rete/beta/match_memories/0/decided",
-            "/rete/alpha/memories/1/slot_indices",
             "/rete/beta/memories/1/var_indices",
             "/rete/agenda/ordering",
         ] {
@@ -2693,6 +2692,90 @@ mod tests {
         // After the first fact is gone, a decision for a later one is what a search finds.
         engine.eval_str("(retract 2)").unwrap();
         assert!(alter_state(&engine, |_| ()).is_ok());
+    }
+
+    /// A `not` indexes every field of the lists that it searches. That follows from the
+    /// facts, so a snapshot is as large as that of a join, which has no such index.
+    #[test]
+    fn snapshots_leave_out_the_indexes_of_facts() {
+        const FACTS: i64 = 100;
+        const FIELDS: i64 = 40;
+        let engine = |rules: &str| {
+            let mut engine = Engine::with_rules(rules).unwrap();
+            engine.assert_ordered("a", -1).unwrap();
+            for fact in 0..FACTS {
+                let fields = (0..FIELDS).map(|field| (fact * FIELDS + field).into());
+                let fields = fields.collect::<Vec<ferric_rules_core::Value>>();
+                engine.assert_ordered("b", fields).unwrap();
+            }
+            engine
+        };
+        let conditions = ["(b $? ?x $?)", "(b ? $? ?x $?)", "(b $? ?x ?)", "(b ? $?x)"];
+        let rules = |form: &str| {
+            let rules = conditions.iter().enumerate();
+            let rules = rules.map(|(number, condition)| {
+                let first = if condition.contains("$?x") {
+                    "$?x"
+                } else {
+                    "?x"
+                };
+                let condition = form.replace('_', condition);
+                format!("(defrule r{number} (a {first}) {condition} =>)")
+            });
+            rules.collect::<String>()
+        };
+        let join = engine(&rules("_"));
+        let mut negation = engine(&rules("(not _)"));
+        for format in [SerializationFormat::Cbor, SerializationFormat::Json] {
+            let size = |engine: &Engine| engine.serialize(format).unwrap().len();
+            let (joined, negated) = (size(&join), size(&negation));
+            assert!(
+                negated < joined + joined / 10,
+                "{negated} bytes with a `not`, {joined} with a join"
+            );
+        }
+
+        // A restored engine has the indexes again. Saving it compares them with the facts.
+        assert_eq!(negation.agenda_len(), conditions.len());
+        negation
+            .load_str("(assert (a -2) (b 9 -2 8) (b 9 -2 7))")
+            .unwrap();
+        for format in [SerializationFormat::Cbor, SerializationFormat::Json] {
+            let bytes = negation.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            assert_eq!(restored.serialize(format).unwrap().len(), bytes.len());
+            // Two facts block the new partial match of all rules but the last.
+            for blocked in [3, 3, 0] {
+                assert_eq!(restored.agenda_len(), 2 * conditions.len() - blocked);
+                restored
+                    .eval_str("(do-for-fact ((?f b)) (member$ -2 ?f:implied) (retract ?f))")
+                    .unwrap();
+                restored.serialize(format).unwrap();
+            }
+        }
+    }
+
+    /// The facts of the alpha memories are needed to make the indexes, before the validation
+    /// has looked at them.
+    #[test]
+    fn snapshots_reject_alpha_memories_with_a_missing_fact() {
+        let engine = Engine::with_rules(
+            "(defrule join (a ?x) (b ?x) =>) (defrule member (a ?x) (not (c $? ?x $?)) =>)
+             (deffacts d (a 1) (b 1) (c 1 2))",
+        )
+        .unwrap();
+        for memory in 0..3 {
+            let result = alter_state(&engine, |state| {
+                let memories = state["rete"]["alpha"]["memories"].as_array_mut().unwrap();
+                assert_eq!(memories.len(), 3);
+                memories[memory]["facts"][0]["idx"] = serde_json::json!(999);
+            });
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{memory}: {:?}",
+                result.err()
+            );
+        }
     }
 
     /// The outputs are those of CLIPS 6.30. Each partial match moves from one fact to the
@@ -4500,6 +4583,43 @@ mod tests {
         }
     }
 
+    /// The indexes of facts are not in a snapshot either, and each condition can have one of
+    /// its own for every field of a list.
+    #[test]
+    fn restored_indexes_hold_a_limited_amount() {
+        const FIELDS: i64 = 50_000;
+        // They count before a search has made them, but not if there are so few facts that
+        // none would.
+        for (rules, facts, fits) in [(8, 20, true), (32, 20, false), (32, 10, true)] {
+            let rule = |number: usize| {
+                let before = " ?".repeat(number);
+                format!("(defrule r{number} (a ?x) (not (b{before} $? ?x $?)) =>)")
+            };
+            let mut engine = Engine::with_rules(&(0..rules).map(rule).collect::<String>()).unwrap();
+            for fact in 0..facts {
+                let fields = FIELDS / facts * fact..FIELDS / facts * (fact + 1);
+                let fields: Vec<ferric_rules_core::Value> = fields.map(Into::into).collect();
+                engine.assert_ordered("b", fields).unwrap();
+            }
+            let format = SerializationFormat::Cbor;
+            let saved = engine.serialize(format);
+            if fits {
+                let mut restored = Engine::deserialize(&saved.unwrap(), format).unwrap();
+                restored.assert_ordered("a", -1).unwrap();
+                assert_eq!(restored.agenda_len(), rules);
+            } else {
+                assert!(
+                    matches!(
+                        saved,
+                        Err(SerializationError::LimitExceeded("64 MiB fact index"))
+                    ),
+                    "{:?}",
+                    saved.err()
+                );
+            }
+        }
+    }
+
     /// The results of a group that starts another group can have to agree on what only the
     /// rest of the outer one reads. A snapshot cannot claim that for anything else.
     #[test]
@@ -5907,11 +6027,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        for (network, field) in [
-            ("alpha", "facts"),
-            ("alpha", "slot_indices"),
-            ("beta", "var_indices"),
-        ] {
+        for (network, field) in [("alpha", "facts"), ("beta", "var_indices")] {
             let result = alter_state(&engine, |state| {
                 let mut changed = false;
                 for memory in state["rete"][network]["memories"].as_array_mut().unwrap() {

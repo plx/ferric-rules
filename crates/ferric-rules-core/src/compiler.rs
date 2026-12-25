@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 
 use crate::alpha::{
     constant_test_count, AlphaEntryType, AlphaMemoryId, AlphaNetwork, ConstantTest,
-    ConstantTestType, SlotIndex,
+    ConstantTestType, IndexedField, SlotIndex,
 };
 use crate::beta::{
     variable_order, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience, TestOwner,
@@ -29,7 +29,7 @@ use crate::pattern_network::{
     PatternPath,
 };
 use crate::pattern_walk::{OwnedExpression, PatternTest, PatternWalk, WalkOwner, WalkPlan};
-use crate::rete::{indexable_tests, ReteNetwork, RulePriming, UnmatchedFacts};
+use crate::rete::{indexable_tests, searchable_tests, ReteNetwork, RulePriming, UnmatchedFacts};
 use crate::sequence::SequencePattern;
 use crate::symbol::Symbol;
 use crate::token::NodeId;
@@ -1769,9 +1769,15 @@ impl ReteCompiler {
         pattern: &CompilablePattern,
     ) {
         let rete = &mut *build.rete;
-        for (alpha_slot, _) in indexable_tests(tests, pattern.sequence.as_ref()) {
+        // Other indexes than those of a fixed field are for nodes that look for one match.
+        // A join goes through all matches, so it gains less from the memory that they take.
+        let quantified = pattern.negated || pattern.exists;
+        for (field, _) in searchable_tests(tests, pattern.sequence.as_ref()) {
+            if !(quantified || matches!(field, IndexedField::Slot(_))) {
+                continue;
+            }
             if let Some(memory) = rete.alpha.get_memory_mut(alpha_memory) {
-                memory.request_index(alpha_slot, build.fact_base);
+                memory.request_index(field, build.fact_base);
             }
         }
         // Priming the rule fills the parent's indexes.

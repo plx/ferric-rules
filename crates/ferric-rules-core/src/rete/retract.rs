@@ -120,7 +120,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
 
         let affected_alpha_mems = self.alpha.memories_containing_fact(fact_id);
-        let mut transitions = self.collect_decisions(fact_id, timestamp, &affected_alpha_mems);
+        let mut transitions =
+            self.collect_decisions((fact_id, fact), timestamp, &affected_alpha_mems);
         if self.partial_match_limit.is_some() {
             let splits = affected_alpha_mems
                 .iter()

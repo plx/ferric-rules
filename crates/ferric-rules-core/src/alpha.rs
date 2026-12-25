@@ -3,7 +3,7 @@
 //! The alpha network is the first stage of the Rete algorithm. It discriminates
 //! facts by type (template or ordered relation) and applies constant tests.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::ordered_set::OrderedSet;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -11,9 +11,12 @@ use slotmap::SparseSecondaryMap;
 use smallvec::SmallVec;
 
 use crate::beta::RuleId;
+use crate::binding::ValueRef;
 use crate::comparison::{non_number, Comparison, ComparisonError, TestOutcome};
-use crate::fact::{Fact, FactBase, FactId, TemplateId};
+use crate::fact::{fields_hash, value_hash, Fact, FactBase, FactId, TemplateId};
 use crate::pattern_walk::{WalkOwner, WalkPlan, WalkTree};
+use crate::rete::INDEX_SCAN_THRESHOLD;
+use crate::sequence::SequenceSource;
 use crate::split_attempts::{SplitAttempts, UNLIMITED};
 use crate::symbol::Symbol;
 use crate::token::NodeId;
@@ -30,6 +33,39 @@ pub enum SlotIndex {
     Ordered(usize),
     /// Template fact slot by position (0-based).
     Template(usize),
+}
+
+/// Which part of its facts an alpha memory indexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum IndexedField {
+    /// The value of a slot or an ordered field, to find equal ones.
+    Slot(SlotIndex),
+    /// The fields of an ordered fact or a multislot without the first `before` and the
+    /// last `after`, to find equal multifields. The only multifield of a pattern has them.
+    Between {
+        source: SequenceSource,
+        before: usize,
+        after: usize,
+    },
+    /// The fields of a multislot, to find facts that have a value anywhere among them.
+    Within(usize),
+    /// The fields of an ordered fact from this one on, in the same way.
+    From(usize),
+}
+
+impl IndexedField {
+    /// Whether this is a multifield or a part of one, so that looking at it takes time for
+    /// each field.
+    pub(crate) fn is_part(self) -> bool {
+        !matches!(self, Self::Slot(_))
+    }
+}
+
+impl From<SlotIndex> for IndexedField {
+    fn from(slot: SlotIndex) -> Self {
+        Self::Slot(slot)
+    }
 }
 
 /// Alpha entry type: identifies facts by their type (template or ordered relation).
@@ -204,6 +240,11 @@ impl AlphaNode {
     }
 }
 
+/// An index of an alpha memory: the facts by the hash of a value that they have.
+pub(crate) type FactsByHash = HashMap<u64, OrderedSet<FactId>>;
+
+type Indexes = HashMap<IndexedField, FactsByHash>;
+
 /// Alpha memory: stores facts that match a particular alpha network path.
 ///
 /// Maintains a set of facts and optional slot indices for efficient lookup
@@ -212,14 +253,21 @@ impl AlphaNode {
 pub struct AlphaMemory {
     pub id: AlphaMemoryId,
     pub(crate) facts: OrderedSet<FactId>,
-    /// Slot indices: `SlotIndex` -> `AtomKey` -> `FactId`s with that key in that slot.
-    #[cfg_attr(
-        feature = "serde",
-        serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_map")
-    )]
-    pub(crate) slot_indices: HashMap<SlotIndex, HashMap<AtomKey, OrderedSet<FactId>>>,
+    /// The facts filed for each slot or field of `indexed_slots`. A fact is under the hash
+    /// of its value and not under the value, so whoever takes a fact from here has to
+    /// compare it.
+    ///
+    /// The index follows from the facts and can take more room than they do. Snapshots
+    /// leave it out, and [`ReteNetwork::restore`](crate::ReteNetwork::restore) makes it anew.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    slot_indices: Indexes,
+    /// The same for the parts of multifields in `indexed_slots`. To file a fact takes as
+    /// long as to look through it. So the first search that would look through many facts
+    /// makes these indexes, and they go when few facts are left.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    part_indices: OnceLock<Indexes>,
     /// Which slots are currently indexed.
-    pub(crate) indexed_slots: SmallVec<[SlotIndex; 4]>,
+    pub(crate) indexed_slots: SmallVec<[IndexedField; 4]>,
     /// Set if the memory belongs to a walked pattern.
     pub(crate) walk: Option<Box<WalkedPattern>>,
 }
@@ -232,6 +280,7 @@ impl AlphaMemory {
             id,
             facts: OrderedSet::default(),
             slot_indices: HashMap::default(),
+            part_indices: OnceLock::new(),
             indexed_slots: SmallVec::new(),
             walk: None,
         }
@@ -240,26 +289,69 @@ impl AlphaMemory {
     /// Insert a fact into the memory.
     ///
     /// If the fact is already present, this is a no-op.
-    /// Updates all requested slot indices.
+    /// Updates all indexes that there are.
     pub fn insert(&mut self, fact_id: FactId, fact: &Fact) {
         if !self.facts.insert(fact_id) {
             // Fact already present, no-op
             return;
         }
 
-        // Update all indexed slots
         for &slot in &self.indexed_slots {
-            if let Some(value) = get_slot_value(fact, slot) {
-                if let Some(key) = AtomKey::from_value(value) {
-                    self.slot_indices
-                        .entry(slot)
-                        .or_default()
-                        .entry(key)
-                        .or_default()
-                        .insert(fact_id);
+            if let Some(indexes) = indexes_for(slot, &mut self.slot_indices, &mut self.part_indices)
+            {
+                file_fact(indexes, slot, fact_id, fact);
+            }
+        }
+    }
+
+    /// The indexes of parts, or those of slots, that these facts have to have.
+    fn file_all<'f>(&self, parts: bool, fact: impl Fn(FactId) -> Option<&'f Fact>) -> Indexes {
+        let mut indexes = HashMap::default();
+        for &fact_id in &self.facts {
+            let fact = fact(fact_id);
+            debug_assert!(fact.is_some(), "a fact in an alpha memory is missing");
+            for &slot in &self.indexed_slots {
+                if let Some(fact) = fact.filter(|_| slot.is_part() == parts) {
+                    file_fact(&mut indexes, slot, fact_id, fact);
                 }
             }
         }
+        indexes
+    }
+
+    /// Make the indexes of parts, unless they are there. `fact` has to know all facts of the
+    /// memory, including one that is about to leave it.
+    pub(crate) fn index_parts<'f>(&self, fact: impl Fn(FactId) -> Option<&'f Fact>) {
+        self.part_indices.get_or_init(|| self.file_all(true, fact));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_part_indexes(&self) -> bool {
+        self.part_indices.get().is_some()
+    }
+
+    /// Make the indexes that a snapshot leaves out, except for those that a search makes.
+    pub(crate) fn rebuild_indexes(&mut self, fact_base: &FactBase) {
+        self.slot_indices = self.file_all(false, |id| Some(&fact_base.get(id)?.fact));
+    }
+
+    /// Whether each index has the facts that it should have, in the order of the memory.
+    pub(crate) fn has_exact_indexes(&self, fact_base: &FactBase) -> bool {
+        let are_exact = |parts, actual: &Indexes| {
+            let expected = self.file_all(parts, |id| Some(&fact_base.get(id)?.fact));
+            actual.len() == expected.len()
+                && actual.iter().all(|(slot, keys)| {
+                    expected.get(slot).is_some_and(|expected| {
+                        keys.len() == expected.len()
+                            && keys.iter().all(|(key, facts)| {
+                                let expected = expected.get(key);
+                                expected.is_some_and(|expected| facts.iter().eq(expected.iter()))
+                            })
+                    })
+                })
+        };
+        let parts = self.part_indices.get();
+        are_exact(false, &self.slot_indices) && parts.map_or(true, |parts| are_exact(true, parts))
     }
 
     /// Remove a fact from the memory.
@@ -274,23 +366,38 @@ impl AlphaMemory {
             walk.splits.remove(&fact_id);
         }
 
+        // They have to be fewer than a search makes the indexes for, or these could go and
+        // come with every fact.
+        if self.facts.len() < INDEX_SCAN_THRESHOLD / 2 {
+            self.part_indices.take();
+        }
         // Update all indexed slots
         for &slot in &self.indexed_slots {
-            if let Some(value) = get_slot_value(fact, slot) {
-                if let Some(key) = AtomKey::from_value(value) {
-                    remove_from_slot_index(&mut self.slot_indices, slot, &key, fact_id);
+            if let Some(indexes) = indexes_for(slot, &mut self.slot_indices, &mut self.part_indices)
+            {
+                for key in index_keys(fact, slot) {
+                    remove_from_slot_index(indexes, slot, key, fact_id);
                 }
             }
         }
     }
 
-    /// The facts under one key of a slot index, or all facts, oldest first.
+    /// The facts under one key of an index, or all facts, oldest first. If the index has
+    /// gone since the key was found, that is all facts as well.
     pub(crate) fn facts_under(
         &self,
-        key: Option<&(SlotIndex, AtomKey)>,
+        entry: Option<(IndexedField, u64)>,
     ) -> Option<&OrderedSet<FactId>> {
-        match key {
-            Some((slot, key)) => self.slot_indices.get(slot)?.get(key),
+        let Some((slot, key)) = entry else {
+            return Some(&self.facts);
+        };
+        let indexes = if slot.is_part() {
+            self.part_indices.get()
+        } else {
+            Some(&self.slot_indices)
+        };
+        match indexes {
+            Some(indexes) => indexes.get(&slot)?.get(&key),
             None => Some(&self.facts),
         }
     }
@@ -298,7 +405,8 @@ impl AlphaMemory {
     /// Request indexing on a particular slot.
     ///
     /// Backfills existing facts into the index.
-    pub fn request_index(&mut self, slot: SlotIndex, fact_base: &FactBase) {
+    pub fn request_index(&mut self, slot: impl Into<IndexedField>, fact_base: &FactBase) {
+        let slot = slot.into();
         if self.indexed_slots.contains(&slot) {
             // Already indexed
             return;
@@ -307,17 +415,10 @@ impl AlphaMemory {
         self.indexed_slots.push(slot);
 
         // Backfill existing facts
-        for &fact_id in &self.facts {
-            if let Some(entry) = fact_base.get(fact_id) {
-                if let Some(value) = get_slot_value(&entry.fact, slot) {
-                    if let Some(key) = AtomKey::from_value(value) {
-                        self.slot_indices
-                            .entry(slot)
-                            .or_default()
-                            .entry(key)
-                            .or_default()
-                            .insert(fact_id);
-                    }
+        if let Some(indexes) = indexes_for(slot, &mut self.slot_indices, &mut self.part_indices) {
+            for &fact_id in &self.facts {
+                if let Some(entry) = fact_base.get(fact_id) {
+                    file_fact(indexes, slot, fact_id, &entry.fact);
                 }
             }
         }
@@ -327,7 +428,8 @@ impl AlphaMemory {
     ///
     /// Use this at compile time when the alpha memory is known to be empty.
     /// The slot will be indexed for all future `insert()` calls.
-    pub fn request_index_empty(&mut self, slot: SlotIndex) {
+    pub fn request_index_empty(&mut self, slot: impl Into<IndexedField>) {
+        let slot = slot.into();
         assert!(
             self.facts.is_empty(),
             "request_index_empty called on non-empty alpha memory; use request_index() to backfill"
@@ -340,10 +442,15 @@ impl AlphaMemory {
     /// Returns `true` if the given slot has been requested for indexing.
     #[must_use]
     pub fn is_slot_indexed(&self, slot: SlotIndex) -> bool {
-        self.indexed_slots.contains(&slot)
+        self.is_indexed(slot.into())
     }
 
-    /// Lookup facts by slot value.
+    pub(crate) fn is_indexed(&self, field: IndexedField) -> bool {
+        self.indexed_slots.contains(&field)
+    }
+
+    /// Lookup facts by slot value. The index knows the values by their hashes, so a fact
+    /// with another value can be among them.
     ///
     /// Returns `None` if the slot is not indexed or the key is not present.
     #[must_use]
@@ -352,13 +459,20 @@ impl AlphaMemory {
         slot: SlotIndex,
         key: &AtomKey,
     ) -> Option<impl ExactSizeIterator<Item = FactId> + '_> {
-        Some(self.slot_indices.get(&slot)?.get(key)?.iter().copied())
+        Some(
+            self.slot_indices
+                .get(&slot.into())?
+                .get(&value_hash(&key.to_value()))?
+                .iter()
+                .copied(),
+        )
     }
 
     /// Clear all facts and indices from this memory, preserving its ID and structure.
     pub fn clear(&mut self) {
         self.facts.clear();
         self.slot_indices.clear();
+        self.part_indices.take();
         if let Some(walk) = &mut self.walk {
             walk.splits.clear();
         }
@@ -401,18 +515,119 @@ pub fn get_slot_value(fact: &Fact, slot: SlotIndex) -> Option<&Value> {
     }
 }
 
+/// How many fields of a multifield a search looks at to find it inside another one.
+const SEARCH_KEYS: usize = 8;
+
+/// The keys that an index files a fact under. One can come twice.
+///
+/// A fact is filed under all [`search_keys`] of any value `?x` that it has in the indexed
+/// field, or anywhere in an indexed part, as one field or as several in a row.
+pub(crate) fn index_keys(fact: &Fact, field: IndexedField) -> SmallVec<[u64; 1]> {
+    let part = indexed_part(fact, field).into_iter();
+    match field {
+        IndexedField::Slot(_) => part.flatten().map(value_hash).collect(),
+        IndexedField::Between { .. } => part.map(fields_hash).collect(),
+        // A host can assert a multifield as one of the fields.
+        IndexedField::Within(_) | IndexedField::From(_) => {
+            let fields = part.flatten().flat_map(fields_of);
+            fields.filter(|it| is_atom(it)).map(value_hash).collect()
+        }
+    }
+}
+
+/// The keys to look for a value under, any of which will do. A value anywhere in an
+/// indexed part has one for each of its first fields, and an empty multifield has none.
+pub(crate) fn search_keys(field: IndexedField, value: &ValueRef) -> impl Iterator<Item = u64> + '_ {
+    let whole = matches!(field, IndexedField::Slot(_) | IndexedField::Between { .. });
+    let fields = if whole { &[] } else { fields_of(value) };
+    let fields = fields.iter().filter(|it| is_atom(it)).take(SEARCH_KEYS);
+    let whole = whole.then(|| value.structural_hash());
+    whole.into_iter().chain(fields.map(value_hash))
+}
+
+/// The fields of a fact that an index looks at.
+pub(crate) fn indexed_part(fact: &Fact, field: IndexedField) -> Option<&[Value]> {
+    let slot = |index: usize| match fact {
+        Fact::Template(fact) => fact.slots.get(index).map(fields_of),
+        Fact::Ordered(_) => None,
+    };
+    let fields = |first: usize| match fact {
+        Fact::Ordered(fact) => fact.fields.get(first..),
+        Fact::Template(_) => None,
+    };
+    match field {
+        IndexedField::Slot(slot) => get_slot_value(fact, slot).map(std::slice::from_ref),
+        IndexedField::Within(index) => slot(index),
+        IndexedField::From(first) => fields(first),
+        IndexedField::Between {
+            source,
+            before,
+            after,
+        } => {
+            let all = match source {
+                SequenceSource::Ordered => fields(0),
+                source => slot(source.slot()),
+            }?;
+            all.get(before..all.len().checked_sub(after)?)
+        }
+    }
+}
+
+/// An estimate of what an index takes for a fact with this part, in bytes. Its keys may have
+/// no other facts.
+pub(crate) fn index_size(part: &[Value], field: IndexedField) -> usize {
+    let keys = match field {
+        IndexedField::Slot(_) | IndexedField::Between { .. } => 1,
+        IndexedField::Within(_) | IndexedField::From(_) => {
+            part.iter().map(|value| fields_of(value).len()).sum()
+        }
+    };
+    keys.saturating_mul(std::mem::size_of::<(u64, OrderedSet<FactId>)>())
+}
+
+fn fields_of(value: &Value) -> &[Value] {
+    match value {
+        Value::Multifield(values) => values.as_slice(),
+        value => std::slice::from_ref(value),
+    }
+}
+
+fn is_atom(value: &Value) -> bool {
+    !matches!(value, Value::Multifield(_))
+}
+
+/// Where the facts are filed for a slot or a part, unless no search has needed that yet.
+fn indexes_for<'i>(
+    slot: IndexedField,
+    slot_indices: &'i mut Indexes,
+    part_indices: &'i mut OnceLock<Indexes>,
+) -> Option<&'i mut Indexes> {
+    if slot.is_part() {
+        part_indices.get_mut()
+    } else {
+        Some(slot_indices)
+    }
+}
+
+fn file_fact(slot_indices: &mut Indexes, slot: IndexedField, fact_id: FactId, fact: &Fact) {
+    for key in index_keys(fact, slot) {
+        let facts = slot_indices.entry(slot).or_default();
+        facts.entry(key).or_default().insert(fact_id);
+    }
+}
+
 fn remove_from_slot_index(
-    slot_indices: &mut HashMap<SlotIndex, HashMap<AtomKey, OrderedSet<FactId>>>,
-    slot: SlotIndex,
-    key: &AtomKey,
+    slot_indices: &mut Indexes,
+    slot: IndexedField,
+    key: u64,
     fact_id: FactId,
 ) {
     let mut remove_slot = false;
     if let Some(key_map) = slot_indices.get_mut(&slot) {
-        if let Some(fact_set) = key_map.get_mut(key) {
+        if let Some(fact_set) = key_map.get_mut(&key) {
             fact_set.remove(&fact_id);
             if fact_set.is_empty() {
-                key_map.remove(key);
+                key_map.remove(&key);
             }
         }
         remove_slot = key_map.is_empty();
@@ -973,10 +1188,11 @@ impl AlphaNetwork {
             }
         }
 
-        // Check 4: All facts in slot indices are also in main facts set of memory
+        // Check 4: All facts in the indexes are also in main facts set of memory
         for memory in &self.memories {
             let mem_id = memory.id;
-            for key_map in memory.slot_indices.values() {
+            let parts = memory.part_indices.get().into_iter().flatten();
+            for (_, key_map) in memory.slot_indices.iter().chain(parts) {
                 for fact_set in key_map.values() {
                     for fact_id in fact_set {
                         crate::snapshot::require!(
@@ -1298,13 +1514,13 @@ mod tests {
         mem.insert(fact_id, &fact.fact);
 
         // Verify index exists
-        assert!(mem.slot_indices.contains_key(&SlotIndex::Ordered(0)));
+        assert!(mem.slot_indices.contains_key(&SlotIndex::Ordered(0).into()));
 
         // Remove fact
         mem.remove(fact_id, &fact.fact);
 
         // Index should be pruned
-        assert!(!mem.slot_indices.contains_key(&SlotIndex::Ordered(0)));
+        assert!(!mem.slot_indices.contains_key(&SlotIndex::Ordered(0).into()));
     }
 
     #[test]

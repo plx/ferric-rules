@@ -7,13 +7,15 @@ use smallvec::SmallVec;
 
 use super::activation_order_tests::{node, path, Network};
 use super::test_host::condition;
-use super::{BetaNode, SplitLengths};
+use super::{BetaNode, SplitLengths, INDEX_SCAN_THRESHOLD};
+use crate::alpha::{index_keys, search_keys, IndexedField};
+use crate::binding::ValueRef;
 use crate::comparison::{Comparison, ComparisonOp};
 use crate::sequence::{SequenceField, SequencePattern, SequenceSegment, SequenceSource};
 use crate::{
     AlphaEntryType, CompilableCondition, CompilablePattern, ConflictResolutionStrategy, Fact,
-    FactId, JoinTestType, NodeId, PatternNodeKey, ReteNetwork, RuleId, SlotIndex, StringEncoding,
-    Symbol, TemplateId, TokenId, Value,
+    FactBase, FactId, JoinTestType, NodeId, PatternNodeKey, ReteNetwork, RuleId, SlotIndex,
+    StringEncoding, Symbol, TemplateFact, TemplateId, TokenId, Value,
 };
 
 thread_local! {
@@ -42,23 +44,32 @@ enum Shape {
     Greater,
     /// `(b $? ?x $?)`
     Member,
+    /// `(b $? ?x)`, for which an index also finds facts that have the value elsewhere
+    Last,
     /// `(b ? $? ?x $?)` in the second multislot of a template
     Slot,
     /// `(b $?x)`
     Whole,
+    /// `(b ? $?x)`
+    Rest,
     /// `(b (slot $?x))`
     WholeSlot,
+    /// `(b (slot ? $?x ?))` in the second multislot of a template
+    Middle,
 }
 
-const SHAPES: [Shape; 8] = [
+const SHAPES: [Shape; 11] = [
     Shape::Equal,
     Shape::Both,
     Shape::Unequal,
     Shape::Greater,
     Shape::Member,
+    Shape::Last,
     Shape::Slot,
     Shape::Whole,
+    Shape::Rest,
     Shape::WholeSlot,
+    Shape::Middle,
 ];
 
 fn plan(source: SequenceSource, fields: &[SequenceField]) -> SequencePattern {
@@ -74,11 +85,14 @@ fn plan(source: SequenceSource, fields: &[SequenceField]) -> SequencePattern {
 impl Shape {
     /// Whether `?x` is a multifield.
     fn is_whole(self) -> bool {
-        matches!(self, Self::Whole | Self::WholeSlot)
+        matches!(
+            self,
+            Self::Whole | Self::Rest | Self::WholeSlot | Self::Middle
+        )
     }
 
     fn has_template(self) -> bool {
-        matches!(self, Self::Slot | Self::WholeSlot)
+        matches!(self, Self::Slot | Self::WholeSlot | Self::Middle)
     }
 
     /// Whether a fact can match in several ways.
@@ -90,11 +104,17 @@ impl Shape {
         use SequenceField::{Multi, Single};
         match self {
             Self::Member => Some(plan(SequenceSource::Ordered, &[Multi, Single, Multi])),
+            Self::Last => Some(plan(SequenceSource::Ordered, &[Multi, Single])),
             Self::Slot => Some(plan(
                 SequenceSource::TemplateSlot(1),
                 &[Multi, Single, Multi],
             )),
             Self::Whole => Some(plan(SequenceSource::Ordered, &[Multi])),
+            Self::Rest => Some(plan(SequenceSource::Ordered, &[Single, Multi])),
+            Self::Middle => Some(plan(
+                SequenceSource::TemplateSlot(1),
+                &[Single, Multi, Single],
+            )),
             _ => None,
         }
     }
@@ -112,8 +132,31 @@ impl Shape {
                 .iter()
                 .rposition(|field| *field == x[0])
                 .map(|at| SmallVec::from_slice(&[at, fields.len() - 1 - at])),
+            Self::Last => lengths(fields.last() == Some(&x[0])),
             Self::Whole | Self::WholeSlot => lengths(fields == x),
+            Self::Rest => lengths(!fields.is_empty() && fields[1..] == *x),
+            Self::Middle => lengths(fields.len() >= 2 && fields[1..fields.len() - 1] == *x),
         }
+    }
+
+    /// The fields of a fact `a` and of a fact `b` that match for this number and no other.
+    /// Multifields differ in the last field only.
+    fn matching(self, number: i64) -> (Vec<i64>, Vec<i64>) {
+        let long = [&[0; 9][..], &[number]].concat();
+        let b = match self {
+            Self::Rest => [&[7], &long[..]].concat(),
+            Self::Middle => [&[7], &long[..], &[7]].concat(),
+            _ if self.is_whole() => long.clone(),
+            _ => vec![0, number],
+        };
+        (
+            if self.is_whole() {
+                long
+            } else {
+                vec![0, number]
+            },
+            b,
+        )
     }
 }
 
@@ -235,7 +278,9 @@ impl Case {
         }
         let field = SlotIndex::Ordered(1);
         match shape {
-            Shape::Equal | Shape::Member | Shape::Slot => pattern.variable_slots = vec![(field, x)],
+            Shape::Equal | Shape::Member | Shape::Last | Shape::Slot => {
+                pattern.variable_slots = vec![(field, x)];
+            }
             Shape::Both => pattern.variable_slots = vec![(SlotIndex::Ordered(0), k), (field, x)],
             Shape::Unequal => {
                 pattern.negated_variable_slots = vec![(field, x, JoinTestType::NotEqual)];
@@ -245,6 +290,7 @@ impl Case {
                 pattern.negated_variable_slots = vec![(field, x, JoinTestType::Compare(greater))];
             }
             Shape::Whole => pattern.variable_slots = vec![(SlotIndex::Ordered(0), x)],
+            Shape::Rest | Shape::Middle => pattern.variable_slots = vec![(field, x)],
             Shape::WholeSlot => pattern.variable_slots = vec![(SlotIndex::Template(1), x)],
         }
         pattern
@@ -529,30 +575,111 @@ fn a_node_compares_and_keeps_only_what_decides() {
         assert!(take_compared().is_empty());
         case.check();
     }
-    for shape in [Shape::Equal, Shape::Both] {
+    for shape in [
+        Shape::Equal,
+        Shape::Member,
+        Shape::Slot,
+        Shape::Whole,
+        Shape::Rest,
+        Shape::WholeSlot,
+        Shape::Middle,
+    ] {
         let mut case = Case::new(shape, false);
-        for relation in ["b", "a"] {
-            for value in 0..COUNT {
-                let fields = [0, number(value)];
-                match relation {
-                    "b" => case.assert_b(&fields),
-                    _ => case.network.assert("a", &fields),
-                };
-            }
+        for value in 1..=COUNT {
+            case.assert_b(&shape.matching(number(value)).1);
+        }
+        for value in 1..=COUNT {
+            case.network.assert("a", &shape.matching(number(value)).0);
         }
         assert_eq!(
             take_compared().len(),
             COUNT,
             "{shape:?} finds its fact by the value"
         );
-        while !case.facts.is_empty() {
+        // A search looks at every field of a few facts.
+        while case.facts.len() > INDEX_SCAN_THRESHOLD {
             case.retract_b(0);
         }
         assert!(
             take_compared().is_empty(),
             "{shape:?} has no other fact to look at"
         );
+        while !case.facts.is_empty() {
+            case.retract_b(0);
+        }
         case.check();
+    }
+}
+
+/// Filing a fact under all of its fields takes longer than looking for one of them, so that
+/// waits for a search that can gain from it.
+#[test]
+fn parts_of_multifields_are_indexed_once_a_search_needs_that() {
+    for shape in [Shape::Member, Shape::Slot, Shape::Rest, Shape::Middle] {
+        let mut case = Case::new(shape, false);
+        let is_indexed = |case: &Case| {
+            let host = &case.network.host;
+            let (_, memory) = host.rete.beta.pattern_entry(case.node).unwrap();
+            let memory = host.rete.alpha.get_memory(memory).unwrap();
+            assert!(memory.has_exact_indexes(&host.facts));
+            memory.has_part_indexes()
+        };
+        let mut numbers = 1..;
+        let mut fields = || shape.matching(numbers.next().unwrap());
+        // A list in one fact that each step replaces.
+        for _ in 0..40 {
+            case.network.assert("a", &fields().0);
+            case.assert_b(&fields().1);
+            assert!(!is_indexed(&case), "{shape:?}");
+            case.retract_b(0);
+        }
+        // Many facts that nothing looks for.
+        while case.facts.len() < 2 * INDEX_SCAN_THRESHOLD {
+            case.assert_b(&fields().1);
+        }
+        assert!(!is_indexed(&case), "{shape:?}");
+        case.network.assert("a", &fields().0);
+        assert!(is_indexed(&case), "{shape:?}");
+        // It follows the facts then, also if they go on changing about the size that makes it.
+        for _ in 0..3 {
+            while case.facts.len() > INDEX_SCAN_THRESHOLD / 2 {
+                case.retract_b(0);
+                assert!(is_indexed(&case), "{shape:?}");
+            }
+            while case.facts.len() < INDEX_SCAN_THRESHOLD {
+                case.assert_b(&fields().1);
+                assert!(is_indexed(&case), "{shape:?}");
+            }
+        }
+        while !case.facts.is_empty() {
+            case.retract_b(0);
+        }
+        assert!(!is_indexed(&case), "{shape:?}");
+        case.check();
+    }
+}
+
+/// The search that makes the indexes can be the one for what comes after a retracted fact,
+/// which the fact base has lost by then.
+#[test]
+fn a_retraction_can_make_the_indexes() {
+    for shape in [Shape::Member, Shape::Slot, Shape::Rest, Shape::Middle] {
+        for exists in [false, true] {
+            let mut case = Case::new(shape, exists);
+            for number in [1, 2] {
+                case.network.assert("a", &shape.matching(number).0);
+            }
+            // The first and the last fact have a value that one partial match looks for.
+            for number in [1, 2].into_iter().chain(3..40).chain([1]) {
+                case.assert_b(&shape.matching(number).1);
+            }
+            take_compared();
+            for left in [1, 0, 0] {
+                case.retract_b(0);
+                case.check();
+                assert_eq!(take_compared().len(), left, "{shape:?}");
+            }
+        }
     }
 }
 
@@ -579,6 +706,81 @@ fn a_restored_decision_is_the_first_match_or_one_that_a_test_ce_let_decide() {
             assert_eq!(check(&[0, 2]).is_ok(), tested, "{kind:?}");
             for wrong in [&[2, 0][..], &[1, 0], &[3, 0]] {
                 assert!(check(wrong).is_err(), "{kind:?}, {tested}, {wrong:?}");
+            }
+        }
+    }
+}
+
+/// Every fact that has a value where a pattern looks for it is filed under each key of
+/// the value, so that any of them finds the fact.
+#[test]
+fn a_fact_is_filed_under_all_keys_of_what_it_can_match() {
+    let mut templates = slotmap::SlotMap::<TemplateId, ()>::with_key();
+    let template_id = templates.insert(());
+    let integers = |range: std::ops::Range<i64>| range.map(Value::Integer).collect::<Vec<_>>();
+    let nested = |values: Vec<Value>| Value::Multifield(Box::new(values.into_iter().collect()));
+    let samples = [
+        vec![],
+        integers(0..1),
+        [integers(0..2), integers(0..2)].concat(),
+        integers(0..12),
+        [integers(0..8), integers(20..22)].concat(),
+        // A host can assert a multifield as one of the fields.
+        vec![
+            Value::Integer(1),
+            nested(integers(2..4)),
+            nested(vec![nested(integers(5..7)), Value::Integer(8)]),
+            Value::Void,
+        ],
+    ];
+    let filed = |fact: &Fact, field, value: &Value| {
+        let keys = index_keys(fact, field);
+        let value = ValueRef::new(value.clone());
+        let mut searched = search_keys(field, &value);
+        searched.all(|key| keys.contains(&key))
+    };
+    for fields in samples {
+        let template = Fact::Template(TemplateFact {
+            template_id,
+            slots: Box::new([Value::Integer(7), nested(fields.clone())]),
+        });
+        let mut symbols = crate::SymbolTable::new();
+        let relation = symbols.intern_symbol("b", StringEncoding::Ascii).unwrap();
+        let mut facts = FactBase::new();
+        let ordered = facts.assert_ordered(relation, fields.iter().cloned().collect());
+        let ordered = &facts.get(ordered).unwrap().fact;
+        let whole = SlotIndex::Template(1).into();
+        assert!(filed(&template, whole, &nested(fields.clone())));
+        for start in 0..fields.len() {
+            let field = SlotIndex::Ordered(start).into();
+            assert!(filed(ordered, field, &fields[start]));
+            for end in start..=fields.len() {
+                let between = |source| IndexedField::Between {
+                    source,
+                    before: start,
+                    after: fields.len() - end,
+                };
+                let taken = nested(fields[start..end].to_vec());
+                let slot = SequenceSource::TemplateSlot(1);
+                assert!(filed(&template, between(slot), &taken), "{taken:?}");
+                let all = SequenceSource::Ordered;
+                assert!(filed(ordered, between(all), &taken), "{taken:?}");
+                let mut values = vec![taken];
+                if end == start + 1 {
+                    values.push(fields[start].clone());
+                }
+                for value in values {
+                    assert!(
+                        filed(&template, IndexedField::Within(1), &value),
+                        "{value:?}"
+                    );
+                    for first in 0..=start {
+                        assert!(
+                            filed(ordered, IndexedField::From(first), &value),
+                            "{value:?}"
+                        );
+                    }
+                }
             }
         }
     }

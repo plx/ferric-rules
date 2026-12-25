@@ -30,8 +30,10 @@ of persisting a handle. See [host-api.md](host-api.md).
 The current schema is 25. Each partial match at a `not` or `exists` has one deciding
 match, if there is any: the fact, the way in which it matches a pattern with several
 multifields, and its turn when the fact goes. Restoration checks that it is a match, and
-[within limits](#envelope-and-limits) that it is the first one. Schema 24 stored every
-fact that matches and is rejected with `UnsupportedVersion(24)`.
+[within limits](#envelope-and-limits) that it is the first one. The indexes by which joins
+and conditions find facts follow from the facts, so a snapshot leaves them out and they
+are made again. Schema 24 stored every fact that matches, and those indexes, and is
+rejected with `UnsupportedVersion(24)`.
 
 The configuration retains the limit on split attempts
 (`EngineConfig::max_split_attempts`), which applies to the restored engine as
@@ -263,7 +265,9 @@ the first difference, plus one operation per 64 bytes of equally long strings.
 A partial match that no fact decides about is compared with all facts, which makes some
 engines too large to save. With a list of N fields and N keys that are not in it,
 `(key ?k) (not (lst $? ?k $?))` tries N² splits, which exceeds the allowance at about 1,200
-keys. In general the cost is about tokens × facts:
+keys. An equality with an earlier variable, also inside a multifield, narrows many facts
+down to those that hold the value, so `(tag ?t) (exists (item (tags $? ?t $?)))` stays
+within the allowance. Without one, the cost is about tokens × facts:
 `(tag ?t) (not (item (tags ?n&:(> ?n (+ ?t 100)) $?)))` fails to save at about 1,500 tags
 and 1,500 items if none blocks a tag.
 Graph validation has a 10,000,000-operation work allowance. Compiler-cache validation
@@ -274,10 +278,14 @@ including the text of strings, because any number of partial matches can hold a 
 the same fact: a list of N fields that matches `(l $?a ?x $?b)` takes about N²
 values. A value is charged before it is copied, and a short multifield with room for
 eight fields, so patterns that bind many multislots can reach this limit before that on
-bytes. Validation charges cross-products and
-test/index widths before evaluating them. Rules that differ only in a test CE have
-conditions of their own in the network, but matches are compared and groups are looked at
-once for all of them. Engines with expensive validation or large stored
+bytes. Making the indexes of facts has two more allowances of the same size. It takes one
+operation for each value that an index looks at and one for each 64 bytes of a string, and
+each value under which an index files a fact counts as 56 bytes. An index of the fields of
+multifields counts as soon as 16 facts belong there, because a search can then make it.
+Validation charges
+cross-products and test widths before evaluating them. Rules that differ only in a test CE
+have conditions of their own in the network, but matches are compared and groups are looked
+at once for all of them. Engines with expensive validation or large stored
 state can exceed these persistence bounds; their direct engine API remains usable.
 
 An engine that has discarded its partial matches because an operation exceeded

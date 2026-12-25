@@ -61,7 +61,7 @@ pub use agenda::{
 };
 pub use alpha::{
     AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNetwork, AlphaNode, ConstantTest,
-    ConstantTestType, SlotIndex,
+    ConstantTestType, IndexedField, SlotIndex,
 };
 pub use beta::{
     BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType, MatchTests,

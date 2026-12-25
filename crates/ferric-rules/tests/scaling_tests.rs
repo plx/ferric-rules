@@ -1049,6 +1049,72 @@ fn test_scaling_negation_with_two_equalities() {
     );
 }
 
+/// Partial matches that lose the fact that decided look for the next one by the values
+/// they have, also if these can be anywhere in a multifield.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_retraction_searches_multifields() {
+    // Multifields that are compared as a whole begin with the same fields.
+    for (name, rule, facts, freed) in [
+        (
+            "member",
+            "(defrule r (k ?x) (not (b $? ?x $?)) =>)",
+            ["(b # u v)", "(k #)"],
+            true,
+        ),
+        (
+            "member of a slot",
+            "(deftemplate b (multislot v)) (defrule r (k ?x) (not (b (v $? ?x $?))) =>)",
+            ["(b (v u # v))", "(k #)"],
+            true,
+        ),
+        (
+            "whole",
+            "(defrule r (k $?x) (exists (b $?x)) =>)",
+            ["(b 1 2 3 4 5 6 7 8 9 #)", "(k 1 2 3 4 5 6 7 8 9 #)"],
+            false,
+        ),
+        (
+            "rest",
+            "(defrule r (k $?x) (not (b ? $?x)) =>)",
+            ["(b u 1 2 3 4 5 6 7 8 9 #)", "(k 1 2 3 4 5 6 7 8 9 #)"],
+            true,
+        ),
+        (
+            "whole slot",
+            "(deftemplate b (multislot v)) (defrule r (k $?x) (not (b (v $?x))) =>)",
+            ["(b (v 1 2 3 4 5 6 7 8 9 #))", "(k 1 2 3 4 5 6 7 8 9 #)"],
+            true,
+        ),
+    ] {
+        assert_scaling(
+            &format!("retraction_searches_multifields ({name})"),
+            (512, 2048),
+            |n| {
+                let mut engine = Engine::with_rules(rule).unwrap();
+                let mut source = String::new();
+                for fact in facts {
+                    for number in 0..n {
+                        let fact = fact.replace('#', &number.to_string());
+                        writeln!(source, "(assert {fact})").unwrap();
+                    }
+                }
+                engine.load_str(&source).unwrap();
+                assert_eq!(engine.agenda_len(), if freed { 0 } else { n });
+                engine
+            },
+            |n, mut engine| {
+                engine
+                    .eval_str("(do-for-all-facts ((?f b)) TRUE (retract ?f))")
+                    .unwrap();
+                assert_run(&mut engine, if freed { n } else { 0 });
+                engine
+            },
+            8.0,
+        );
+    }
+}
+
 /// Where a call decides about the ways to split a list, a `not` or `exists` asks for one
 /// after the other until one passes. If none does, it must not start over for each.
 #[test]

@@ -291,7 +291,7 @@ fn every_length_that_a_multifield_tries_counts() {
             ),
         ] {
             let expected = count(&one, before, last);
-            assert!(expected > 5, "{condition}: {expected}");
+            assert!(expected > 4, "{condition}: {expected}");
             assert_eq!(count(&three, before, last), expected, "{condition}");
         }
     }

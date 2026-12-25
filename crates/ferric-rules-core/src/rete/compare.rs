@@ -25,10 +25,10 @@ use smallvec::SmallVec;
 
 use super::search::{Candidates, Further, SearchNode};
 use super::{
-    check_join, check_split_join, first_split, indexable_tests, indexed_parent_tokens, AlphaMemory,
-    AlphaMemoryId, BetaNode, Fact, FactId, HeldValues, JoinTest, MatchHost, NetworkDrive, NodeId,
-    PatternNodeId, SequencePattern, SplitLengths, SplitMatches, TestOutcome, TokenId, TokenStore,
-    Value,
+    check_join, check_split_join, first_split, indexable_tests, indexed_parent_tokens,
+    searchable_tests, AlphaMemory, AlphaMemoryId, BetaNode, Fact, FactId, JoinTest, MatchHost,
+    NetworkDrive, NodeId, PatternNodeId, SequencePattern, SplitLengths, SplitMatches, TestOutcome,
+    TokenId, TokenStore,
 };
 use crate::match_memory::MatchMemory;
 
@@ -668,16 +668,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         if self.alpha.get_memory(*alpha_memory)?.len() < least {
             return None;
         }
-        // An index cannot find a multifield.
-        let held = self.token_store.values_of(parent)?;
-        let is_atom = |field| {
-            let value = held.held(field);
-            value.is_some_and(|value| !matches!(**value, Value::Multifield(_)))
-        };
-        let mut index_tests = indexable_tests(tests, sequence.as_deref());
-        let indexed = index_tests.next().is_some_and(|(_, field)| is_atom(field));
-        if sequence.is_none() && tests.len() == usize::from(indexed) {
-            return None;
+        // An index answers the only test for each node.
+        if sequence.is_none() && tests.len() < 2 {
+            let equality = searchable_tests(tests, None).next();
+            let memory = self.alpha.get_memory(*alpha_memory)?;
+            if tests.is_empty() || equality.is_some_and(|(field, _)| memory.is_indexed(field)) {
+                return None;
+            }
         }
         let candidates = self.candidates(node, parent, None)?;
         if candidates.count < least {
@@ -693,12 +690,12 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// Where a node goes on with the search for the match that decides about a partial
-    /// match once a fact has gone that is still there.
+    /// match once a fact has gone that is still in the alpha memory.
     pub(super) fn remaining_facts(
         &mut self,
         node: NodeId,
         parent: TokenId,
-        fact: FactId,
+        fact: (FactId, &Fact),
     ) -> Remaining {
         let key = self.replacement_key(node, parent);
         if let Some(key) = key.as_ref().filter(|key| self.replacing.contains_key(key)) {

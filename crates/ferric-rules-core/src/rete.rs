@@ -45,7 +45,8 @@ use retract::{PendingReleases, Transition, TransitionKey, Transitions};
 
 use crate::agenda::{Activation, ActivationId, ActivationSeq, Agenda, RecencyTag};
 use crate::alpha::{
-    get_slot_value, AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNetwork, SlotIndex,
+    get_slot_value, search_keys, AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNetwork,
+    IndexedField, SlotIndex,
 };
 use crate::beta::{
     BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType, RuleId,
@@ -1869,8 +1870,9 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let mut fact_ids = collect_candidate_facts(
             alpha_memory,
-            indexable_tests(tests, sequence.as_deref()),
+            &searchable_tests(tests, sequence.as_deref()),
             &held,
+            |id| Some(&self.host.facts().get(id)?.fact),
         );
         drop(held);
         self.hide_unmatched(*pattern, &mut fact_ids);
@@ -1882,7 +1884,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// The decisions that a fact takes with it, each with its turn.
     fn collect_decisions(
         &mut self,
-        fact_id: FactId,
+        (fact_id, fact): (FactId, &Fact),
         timestamp: Option<Timestamp>,
         affected_alpha_mems: &[AlphaMemoryId],
     ) -> Transitions {
@@ -1916,7 +1918,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
         for (_, transition) in &mut transitions {
             if let Transition::Decision(node, parent, remaining) = transition {
-                *remaining = self.remaining_facts(*node, *parent, fact_id);
+                *remaining = self.remaining_facts(*node, *parent, (fact_id, fact));
             }
         }
         transitions
@@ -2169,52 +2171,75 @@ impl Default for ReteNetwork {
     }
 }
 
+/// Minimum alpha memory size before indexed lookup beats a linear scan.
+/// Below this threshold, the hash computation overhead exceeds the savings.
+/// An index of parts of multifields is not made before a search would look at so many facts.
+pub(crate) const INDEX_SCAN_THRESHOLD: usize = 16;
+
 /// Collect fact IDs from alpha memory, using an indexed lookup when possible.
 ///
 /// If the join tests include an equality test and the parent token has a bound
 /// value for the corresponding variable, performs an O(1) hash lookup instead
 /// of scanning all facts. Falls back to a full scan otherwise.
-/// Minimum alpha memory size before indexed lookup beats a linear scan.
-/// Below this threshold, the hash computation overhead exceeds the savings.
-const INDEX_SCAN_THRESHOLD: usize = 16;
-
-pub(crate) fn collect_candidate_facts(
+pub(crate) fn collect_candidate_facts<'f>(
     memory: &AlphaMemory,
-    index_tests: impl Iterator<Item = (SlotIndex, BoundField)>,
+    index_tests: &(impl Iterator<Item = (IndexedField, BoundField)> + Clone),
     parent: &impl HeldValues,
+    fact: impl Fn(FactId) -> Option<&'f Fact>,
 ) -> SmallVec<[FactId; 8]> {
     let facts = if memory.len() < INDEX_SCAN_THRESHOLD {
         memory.facts_under(None)
     } else {
-        facts_to_search(memory, index_tests, parent).0
+        facts_to_search(memory, index_tests, parent, fact).0
     };
     facts.into_iter().flatten().copied().collect()
 }
 
 /// The facts of an alpha memory that a partial match can match, oldest first, and the
 /// index entry that holds them: the shortest of those for the equalities that an index
-/// knows. CLIPS has one hash table for all equalities.
-pub(crate) fn facts_to_search<'m>(
+/// knows. CLIPS has one hash table for all equalities. Others can be among them.
+///
+/// `fact` knows the facts of the memory. A search that would look through many can make the
+/// indexes of parts of multifields. Whether it does depends on the facts alone, so that the
+/// search is the same in a restored engine, whose indexes are not made yet.
+pub(crate) fn facts_to_search<'m, 'f>(
     memory: &'m AlphaMemory,
-    index_tests: impl Iterator<Item = (SlotIndex, BoundField)>,
+    index_tests: &(impl Iterator<Item = (IndexedField, BoundField)> + Clone),
     parent: &impl HeldValues,
-) -> (Option<&'m OrderedSet<FactId>>, Option<(SlotIndex, AtomKey)>) {
+    fact: impl Fn(FactId) -> Option<&'f Fact>,
+) -> (Option<&'m OrderedSet<FactId>>, Option<(IndexedField, u64)>) {
     let mut found = (memory.facts_under(None), None);
-    for (slot, field) in index_tests {
-        // One fact needs no index.
-        if found.0.map_or(0, OrderedSet::len) < 2 {
-            return found;
+    let count = |facts: Option<&OrderedSet<FactId>>| facts.map_or(0, OrderedSet::len);
+    for parts in [false, true] {
+        if parts && count(found.0) < INDEX_SCAN_THRESHOLD {
+            break;
         }
-        let key = parent
-            .held(field)
-            .and_then(|value| AtomKey::from_value(value));
-        let Some(key) = key.filter(|_| memory.is_slot_indexed(slot)) else {
-            continue;
-        };
-        let entry = (slot, key);
-        let facts = memory.facts_under(Some(&entry));
-        if facts.map_or(0, OrderedSet::len) < found.0.map_or(0, OrderedSet::len) {
-            found = (facts, Some(entry));
+        for (slot, field) in index_tests.clone() {
+            if slot.is_part() != parts || !memory.is_indexed(slot) {
+                continue;
+            }
+            let Some(value) = parent.held(field) else {
+                continue;
+            };
+            if parts {
+                memory.index_parts(&fact);
+            }
+            // A fact that matches has all keys of the value.
+            let mut keys = search_keys(slot, value);
+            loop {
+                // One fact needs no index.
+                if count(found.0) < 2 {
+                    return found;
+                }
+                let Some(key) = keys.next() else {
+                    break;
+                };
+                let entry = Some((slot, key));
+                let facts = memory.facts_under(entry);
+                if count(facts) < count(found.0) {
+                    found = (facts, entry);
+                }
+            }
         }
     }
     found
@@ -2226,7 +2251,8 @@ pub(crate) fn facts_to_search<'m>(
 /// Mirror of `collect_candidate_facts` for the beta (token) side. If the join tests
 /// include an equality test on a variable that is indexed in the parent beta memory,
 /// and the incoming fact has a value for the corresponding alpha slot, performs an
-/// O(1) hash lookup instead of scanning all parent tokens.
+/// O(1) hash lookup instead of scanning all parent tokens. Like [`facts_to_search`], it
+/// takes the shortest entry and looks no further once that has fewer than two tokens.
 fn indexed_parent_tokens<'m>(
     parent_memory: &'m BetaMemory,
     index_tests: impl Iterator<Item = (SlotIndex, BoundField)>,
@@ -2330,6 +2356,24 @@ pub(crate) fn indexable_tests<'a>(
             sequence.physical_selector(test.alpha_slot)
         })?;
         Some((physical, test.beta_var))
+    })
+}
+
+/// What an index of the facts can be keyed by for each equality: like
+/// [`indexable_tests`], but also for fields whose place depends on the split.
+pub(crate) fn searchable_tests<'a>(
+    tests: &'a [JoinTest],
+    sequence: Option<&'a SequencePattern>,
+) -> impl Iterator<Item = (IndexedField, BoundField)> + Clone + 'a {
+    let certain = tests.iter().take_while(|test| !test.test_type.can_err());
+    certain.filter_map(move |test| {
+        if test.test_type != JoinTestType::Equal {
+            return None;
+        }
+        let slot = sequence.map_or(Some(test.alpha_slot.into()), |sequence| {
+            sequence.indexed_field(test.alpha_slot)
+        })?;
+        Some((slot, test.beta_var))
     })
 }
 
@@ -2508,8 +2552,8 @@ fn sequence_matches(
 /// unequal values (including cross-type comparisons), and `None` for `Void`.
 ///
 /// Multifields use the same recursive, typed equality as same-fact constraints
-/// and the evaluator's `eq`. They are not atom-indexed, so candidate collection
-/// falls back to scanning when an equality key is a multifield.
+/// and the evaluator's `eq`. They have no `AtomKey`, so a new fact is compared with
+/// all partial matches. A new partial match finds equal facts by `value_hash`.
 fn values_join_eq(a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
         (Value::Symbol(a), Value::Symbol(b)) => Some(a == b),
@@ -5632,8 +5676,9 @@ mod tests {
         };
         collect_candidate_facts(
             rete.alpha.get_memory(*alpha_memory).unwrap(),
-            indexable_tests(tests, sequence.as_deref()),
+            &searchable_tests(tests, sequence.as_deref()),
             &rete.token_store.values_of(parent).unwrap(),
+            |_| unreachable!("the index of a part is for negated and existential nodes"),
         )
     }
 
@@ -5866,7 +5911,7 @@ mod tests {
     }
 
     #[test]
-    fn ordered_prefix_non_atomic_keys_keep_scan_fallback() {
+    fn a_multifield_as_one_field_is_indexed_on_the_right_only() {
         let mut fixture = PrefixIndexFixture::new(0);
         let result = fixture.compile_pair();
         for key in 0..24 {
@@ -5886,10 +5931,10 @@ mod tests {
         let join = prefix_join(&fixture.rete, &result);
         let parent = prefix_parent_token(&fixture.rete, join, key);
         let left = prefix_left_candidates(&fixture.rete, join, parent);
-        assert_eq!(left.len(), 25);
-        assert!(left.contains(&row));
+        assert_eq!(left.as_slice(), [row]);
         let row = &fixture.facts.get(row).unwrap().fact;
-        assert!(prefix_right_candidates(&fixture.rete, join, row).is_none());
+        let right = prefix_right_candidates(&fixture.rete, join, row);
+        assert!(right.is_none(), "the partial matches have no such index");
         assert_eq!(fixture.firing_count(&result), 25);
         fixture.rete.debug_assert_consistency();
     }

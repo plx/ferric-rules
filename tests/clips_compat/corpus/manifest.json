@@ -21999,6 +21999,80 @@
         "(defrule fifth (a ?x) (exists (c ?)) => (printout t \"fifth \" ?x crlf))",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/531_multifields_are_found_by_their_value.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "multifield",
+        "deftemplate",
+        "retract",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (a 1 2 3 4 5 6 7 8 9) (a 1 2 3 4 5 6 7 8 9.0) (a 1 2 3 4 5 6 7 8) (a 9) (a) (a 9.0))",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(do-for-all-facts ((?b b)) TRUE (retract ?b))",
+        "(do-for-all-facts ((?s s)) (> (length$ ?s:v) 1) (retract ?s))",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(assert (b 0 9) (s (v 0 9 0)) (b))",
+        "(assert (a 9 9))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_member_tests_while_lists_come_and_go.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "multifield",
+        "deftemplate",
+        "retract",
+        "modify",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 1 1)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(grow 10 32)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 2 9)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(walk 20 1 2 3 9 x)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 15 32)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(grow 40 60)",
+        "(assert (value 41) (value 6))",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 10 60)",
+        "(agenda)",
+        "(run)"
+      ]
     }
   ]
 }

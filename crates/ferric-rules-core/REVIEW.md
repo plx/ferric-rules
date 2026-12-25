@@ -25,23 +25,38 @@ regressions, and they rarely show up in a small test.
 - **Indexed and scan paths agree.** `collect_candidate_facts` and
   `indexed_parent_tokens` (`rete.rs`) switch to a hash index at
   `INDEX_SCAN_THRESHOLD` (16). A search of a negative or exists node uses one from two
-  facts on (`facts_to_search`). All paths must find the same matches in the
-  same order: alpha oldest-first, beta newest-first or in the node's
-  `LateOrder`. With several equalities, the shortest bucket is taken. A change to
-  `values_join_eq`, `AtomKey` or `AtomKey::from_value` must keep "join `Equal` ⇔
-  equal `AtomKey`" true; the Kani index lemma in `rete/kani_proofs.rs` states
-  it. Otherwise results change only once a memory holds 16 or more entries.
+  facts on (`facts_to_search`), but one of a part of multifields only if it would look at
+  16 facts. All paths must find the same matches in the same order: alpha oldest-first,
+  beta newest-first or in the node's `LateOrder`. With several equalities, the shortest
+  bucket is taken. Beta memories index by `AtomKey` and alpha memories by `value_hash`
+  (`fact.rs`). A change to `values_join_eq`, `AtomKey`, `AtomKey::from_value` or
+  `value_hash` must keep "join `Equal` ⇔ equal `AtomKey`" and "join `Equal` ⇒ equal
+  `value_hash`" true; Kani harnesses in `rete/kani_proofs.rs` and `fact/kani_proofs.rs`
+  state them. Otherwise results change only once a memory holds 16 or more entries.
+  Other values can have the same hash, so a path that takes the facts of an alpha index
+  for matches, without the join tests, is wrong.
 - **Index maintenance.** Flag any of these:
   - writing to an indexed beta memory with plain `BetaMemory::insert` instead of
     `insert_indexed`;
   - calling `request_index_empty` / `request_var_index_empty` on a memory that
     may already be populated (online rule installation reuses populated
     memories);
-  - a new matching path that bypasses `indexable_tests` and the indexes, which silently
-    becomes Θ(N²).
+  - a new matching path that bypasses `indexable_tests`, `searchable_tests` and the
+    indexes, which silently becomes Θ(N²);
+  - filing facts under every field of a multifield before a search needs that. It takes
+    longer than to look through the fact, whenever one comes or goes, and rule bases keep
+    long lists in one fact that they replace all the time. The first search that would
+    look at many facts makes these indexes (`index_parts`). A fact that is being retracted
+    belongs there too, although the fact base has lost it;
+  - a search that goes another way if these indexes are not there yet. A restored engine
+    makes them anew, and its count of split attempts has to be the same;
+  - a change to `index_keys` or `search_keys` (`alpha.rs`) after which a fact that
+    matches a value in an indexed field is not filed under every search key of the
+    value. A `not` would then pass on a partial match that the fact blocks.
 
   The compiler (`compiler.rs`) and activation (`rete.rs`) must pick tests
-  through the same `indexable_tests` selection.
+  through the same selection: `searchable_tests` for alpha memories, and
+  `indexable_tests` for beta memories.
 
 - **Nodes that compare alike share the result.** Rules that differ only in a test CE have
   nodes of their own, but the same comparisons. `rete/compare.rs` makes these once for all
@@ -148,6 +163,12 @@ regressions, and they rarely show up in a small test.
     (membership, order, no empty buckets). Otherwise `Engine::serialize`, which
     restores an engine from its bytes before it returns them, fails,
     and a live engine cannot be saved at all.
+  - A derived index can be much larger than what it follows from, such as that of all
+    fields of multifields. Leave it out of the snapshot and make it again before the
+    validation, as `ReteNetwork::restore` does, within limits on the work and on the
+    size (`index_size`), which saving checks as well. At that point nothing has been
+    checked yet, so an entry that names a missing fact is an error and no broken
+    invariant.
   - Matching spreads its work over the life of an engine, so repeating it can take far more
     than the allowance, and then the engine cannot be saved. Where each partial match
     waits for a greater value than its own, the search up to the match that decides takes

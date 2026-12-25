@@ -319,7 +319,10 @@ impl FactBase {
     }
 }
 
-use crate::alpha::{AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode, ConstantTestType};
+use crate::alpha::{
+    index_size, indexed_part, AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode,
+    ConstantTestType,
+};
 use crate::beta::{BetaNode, JoinTest, JoinTestType, MatchTests, RuleId, RuleVariables};
 use crate::binding::{BoundField, BoundSlots, VarId, VarMap};
 use crate::fact_values::ValuePlace;
@@ -348,11 +351,12 @@ const MAX_VALIDATION_WORK: usize = 10_000_000;
 /// than all the rest. Only altered bytes name a later match. Its condition then overlooks the
 /// facts before it, as it can where a test CE had a say, and nothing else goes wrong.
 const MAX_FIRST_MATCH_WORK: usize = 1_000_000;
-/// Snapshots leave out what partial matches hold of their facts. That can be much more than
-/// their own size, since any number of partial matches can hold a part of the same fact.
+/// Snapshots leave out what partial matches hold of their facts, and the indexes of facts.
+/// Each can be much more than its own size: any number of partial matches can hold a part of
+/// the same fact, and any number of conditions can have an index of its own.
 const MAX_RESTORED_BYTES: usize = 64 * 1024 * 1024;
-/// String bytes a comparison may read per operation of the validation allowance.
-/// Comparing one such block takes about as long as any other operation.
+/// String bytes a comparison or a hash may read per operation of the validation
+/// allowance. One such block takes about as long as any other operation.
 const COMPARED_BYTES_PER_OPERATION: usize = 64;
 
 fn snapshot_limit(allowed: bool, limit: &'static str) -> Result<(), SnapshotValidationError> {
@@ -411,14 +415,24 @@ impl Work {
     }
 }
 
-/// The storage that restoration may take for what a snapshot leaves out, in bytes.
-struct Storage(usize);
+/// The storage that restoration may take for something that a snapshot leaves out.
+struct Storage {
+    /// In bytes.
+    left: usize,
+    limit: &'static str,
+}
+
 impl Storage {
+    fn new(limit: &'static str) -> Self {
+        Self {
+            left: MAX_RESTORED_BYTES,
+            limit,
+        }
+    }
+
     fn spend(&mut self, bytes: usize) -> Result<(), SnapshotValidationError> {
-        let left = self.0.checked_sub(bytes);
-        self.0 = left.ok_or(SnapshotValidationError::LimitExceeded(
-            "64 MiB partial match value",
-        ))?;
+        let left = self.left.checked_sub(bytes);
+        self.left = left.ok_or(SnapshotValidationError::LimitExceeded(self.limit))?;
         Ok(())
     }
 
@@ -435,12 +449,22 @@ fn fact_value_cost(fact: &Fact, work: &mut Work) -> Result<usize, SnapshotValida
         Fact::Ordered(fact) => fact.fields.as_slice(),
         Fact::Template(fact) => fact.slots.as_ref(),
     };
+    charge_values(values, 1, work)
+}
+
+/// Charge one operation for each value, also in nested multifields, and one for each
+/// `block` bytes of a string. Returns what it has charged.
+fn charge_values(
+    values: &[Value],
+    block: usize,
+    work: &mut Work,
+) -> Result<usize, SnapshotValidationError> {
     let mut value_cost = 0_usize;
     let mut pending = vec![values];
     while let Some(values) = pending.pop() {
         for value in values {
             let cost = match value {
-                Value::String(text) => text.as_bytes().len().saturating_add(1),
+                Value::String(text) => (text.len() / block).saturating_add(1),
                 Value::Multifield(fields) => {
                     pending.push(fields.as_slice());
                     1
@@ -897,8 +921,11 @@ impl<'n> FirstMatches<'n> {
         while self.found.len() <= place {
             if !std::mem::replace(&mut self.has_begun, true) {
                 let tests = self.comparisons.tests;
-                let tests = crate::rete::indexable_tests(tests, self.comparisons.sequence);
-                let (facts, _) = crate::rete::facts_to_search(self.alpha, tests, &self.held);
+                let tests = crate::rete::searchable_tests(tests, self.comparisons.sequence);
+                let (facts, _) =
+                    crate::rete::facts_to_search(self.alpha, &tests, &self.held, |id| {
+                        Some(&self.facts.get(id)?.fact)
+                    });
                 self.candidates = facts.map(OrderedSet::iter);
             }
             let current = self.current;
@@ -2127,21 +2154,7 @@ impl ReteNetwork {
                 usize::from(!matches!(node, AlphaNode::Entry { .. }))
             );
         }
-        let mut expected: Vec<AlphaMemory> = self
-            .alpha
-            .memories
-            .iter()
-            .enumerate()
-            .map(|(index, memory)| {
-                let mut rebuilt = AlphaMemory::new(AlphaMemoryId(
-                    u32::try_from(index).expect("bounded alpha memory count"),
-                ));
-                for slot in &memory.indexed_slots {
-                    rebuilt.request_index_empty(*slot);
-                }
-                rebuilt
-            })
-            .collect();
+        let mut expected = vec![Vec::new(); self.alpha.memories.len()];
         let mut reverse = slotmap::SparseSecondaryMap::new();
         // Slot reuse changes FactBase's storage order. Alpha traversal follows
         // assertion chronology, which is preserved by each fact's timestamp.
@@ -2177,17 +2190,10 @@ impl ReteNetwork {
                 }
                 if let Some((memory, children)) = self.alpha.propagation_plan(node, &entry.fact) {
                     if let Some(memory) = memory {
-                        work.spend(
-                            expected
-                                .get(memory.0 as usize)
-                                .ok_or("dangling alpha memory")?
-                                .indexed_slots
-                                .len(),
-                        )?;
                         expected
                             .get_mut(memory.0 as usize)
                             .ok_or("dangling alpha memory")?
-                            .insert(id, &entry.fact);
+                            .push(id);
                         memories.push(memory);
                     }
                     pending.extend(children);
@@ -2201,7 +2207,7 @@ impl ReteNetwork {
                     let actual = &self.alpha.memories[index];
                     if actual.contains(id) {
                         validate_accepted_splits(actual, id, &entry.fact, work)?;
-                        expected[index].insert(id, &entry.fact);
+                        expected[index].push(id);
                         memories.push(*memory);
                     }
                 }
@@ -2213,27 +2219,13 @@ impl ReteNetwork {
         for (index, (actual, expected)) in self.alpha.memories.iter().zip(&expected).enumerate() {
             require_eq!(actual.id.0 as usize, index);
             require!(
-                actual.facts.iter().eq(expected.facts.iter()),
+                actual.facts.iter().eq(expected),
                 "inconsistent alpha fact membership or order"
             );
-            require_eq!(actual.slot_indices.len(), expected.slot_indices.len());
-            for (slot, keys) in &actual.slot_indices {
-                let expected = expected
-                    .slot_indices
-                    .get(slot)
-                    .ok_or("unexpected indexed alpha slot")?;
-                require_eq!(keys.len(), expected.len());
-                for (key, ids) in keys {
-                    let (expected_key, expected) = expected
-                        .get_key_value(key)
-                        .ok_or("unexpected alpha binding key")?;
-                    validate_index_key_metadata(key, expected_key)?;
-                    require!(
-                        ids.iter().eq(expected.iter()),
-                        "inconsistent alpha index membership or order"
-                    );
-                }
-            }
+            debug_assert!(
+                actual.has_exact_indexes(facts),
+                "alpha index without a fact or with a wrong one"
+            );
         }
         require_eq!(self.alpha.fact_to_memories.len(), reverse.len());
         for (fact, actual) in &self.alpha.fact_to_memories {
@@ -2468,8 +2460,9 @@ impl ReteNetwork {
     /// Find again what a decoded network lacks because it follows from the rest. The other
     /// checks need it.
     ///
-    /// That is what each token holds of its fact, what each negated or existential group
-    /// reads of the facts before it, and the keys of its partial matches and results.
+    /// That is the indexes of the alpha memories, what each token holds of its fact, what
+    /// each negated or existential group reads of the facts before it, and the keys of its
+    /// partial matches and results.
     /// `fact_epoch` is the working-memory epoch of the addresses that joins bind.
     #[doc(hidden)]
     pub fn restore(
@@ -2477,10 +2470,38 @@ impl ReteNetwork {
         facts: &FactBase,
         fact_epoch: u64,
     ) -> Result<(), SnapshotValidationError> {
+        self.restore_indexes(facts)?;
         let mut work = Work(MAX_VALIDATION_WORK);
-        let mut storage = Storage(MAX_RESTORED_BYTES);
+        let mut storage = Storage::new("64 MiB partial match value");
         self.restore_values(facts, fact_epoch, &mut work, &mut storage)?;
         self.restore_groups(&mut work, &mut storage)
+    }
+
+    /// Making the indexes has limits of its own, as they can be larger than all the rest.
+    /// They count those of parts of multifields that a search can make, beginning with those
+    /// of the validation.
+    fn restore_indexes(&mut self, facts: &FactBase) -> Result<(), SnapshotValidationError> {
+        let mut work = Work(MAX_VALIDATION_WORK);
+        let mut storage = Storage::new("64 MiB fact index");
+        for memory in &self.alpha.memories {
+            let has_parts = memory.len() >= crate::rete::INDEX_SCAN_THRESHOLD;
+            let fields = memory.indexed_slots.iter().copied();
+            let fields = fields.filter(|field| has_parts || !field.is_part());
+            let fields = fields.collect::<SmallVec<[_; 4]>>();
+            for id in memory.iter() {
+                let entry = facts.get(id).ok_or("missing alpha fact")?;
+                for &field in &fields {
+                    work.step()?;
+                    let values = indexed_part(&entry.fact, field).unwrap_or_default();
+                    charge_values(values, COMPARED_BYTES_PER_OPERATION, &mut work)?;
+                    storage.spend(index_size(values, field))?;
+                }
+            }
+        }
+        for memory in &mut self.alpha.memories {
+            memory.rebuild_indexes(facts);
+        }
+        Ok(())
     }
 
     fn restore_values(
@@ -2893,8 +2914,9 @@ impl ReteNetwork {
                 .ok_or("missing upstream token")?;
             for fact_id in crate::rete::collect_candidate_facts(
                 alpha,
-                crate::rete::indexable_tests(tests, None),
+                &crate::rete::searchable_tests(tests, None),
                 &held,
+                |id| Some(&facts.get(id)?.fact),
             ) {
                 work.spend(tests.len() + 1)?;
                 let fact = &facts.get(fact_id).ok_or("missing alpha fact")?.fact;
@@ -3846,11 +3868,11 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_rejects_fact_address_metadata_in_rete_index_keys() {
+    fn snapshot_rejects_fact_address_metadata_in_beta_index_keys() {
         use crate::alpha::SlotIndex;
         use crate::beta::{JoinTestType, RuleId, Salience};
 
-        for (corrupt_alpha, invalid_index) in [(true, 0), (true, 99), (false, 0), (false, 99)] {
+        for invalid_index in [0, 99] {
             let mut symbols = SymbolTable::new();
             let left = symbols
                 .intern_symbol("left", crate::StringEncoding::Ascii)
@@ -3922,34 +3944,60 @@ mod tests {
                 rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
             }
             rete.validate_snapshot(&facts, &symbols).unwrap();
-            if corrupt_alpha {
-                let keys = rete
-                    .alpha
-                    .get_memory_mut(right_memory)
-                    .unwrap()
-                    .slot_indices
-                    .get_mut(&slot)
-                    .unwrap();
-                let members = keys.remove(&valid_key).unwrap();
-                keys.insert(invalid_key, members);
-            } else {
-                let keys = rete
-                    .beta
-                    .get_memory_mut(first_memory)
-                    .unwrap()
-                    .var_indices
-                    .get_mut(&variable)
-                    .unwrap();
-                let members = keys.remove(&valid_key).unwrap();
-                keys.insert(invalid_key, members);
-            }
+            let keys = rete
+                .beta
+                .get_memory_mut(first_memory)
+                .unwrap()
+                .var_indices
+                .get_mut(&variable)
+                .unwrap();
+            let members = keys.remove(&valid_key).unwrap();
+            keys.insert(invalid_key, members);
             // Address identity still matches, but the persisted presentation
-            // metadata must match the rebuilt key for each index family.
+            // metadata must match the rebuilt key.
             assert!(rete
                 .validate_snapshot(&facts, &symbols)
                 .unwrap_err()
                 .contains("inconsistent fact address index metadata"));
         }
+    }
+
+    /// Bytes can ask for any number of indexes, and for long strings in all of them.
+    #[test]
+    fn rebuilding_indexes_has_a_limit() {
+        use crate::alpha::IndexedField;
+
+        let mut symbols = SymbolTable::new();
+        let relation = symbols
+            .intern_symbol("b", crate::StringEncoding::Ascii)
+            .unwrap();
+        let text = crate::string::FerricString::Ascii(vec![b'x'; 1 << 20].into());
+        let mut fields: smallvec::SmallVec<_> = (0..64).map(Value::Integer).collect();
+        fields.push(Value::String(text));
+        let mut facts = FactBase::new();
+        let mut rete = ReteNetwork::new();
+        let entry = rete
+            .alpha
+            .create_entry_node(AlphaEntryType::OrderedRelation(relation));
+        let id = rete.alpha.create_memory(entry);
+        // One less than the facts that a search makes an index for.
+        for _ in 1..crate::rete::INDEX_SCAN_THRESHOLD {
+            let fact = facts.assert_ordered(relation, fields.clone());
+            rete.assert_fact(fact, &facts.get(fact).unwrap().fact, &facts);
+        }
+        let memory = |rete: &mut ReteNetwork, indexes| {
+            let memory = rete.alpha.get_memory_mut(id).unwrap();
+            memory.indexed_slots = (0..indexes).map(IndexedField::From).collect();
+        };
+        memory(&mut rete, 10);
+        rete.restore(&facts, 0).unwrap();
+        rete.validate_snapshot(&facts, &symbols).unwrap();
+        memory(&mut rete, 1_000);
+        rete.restore(&facts, 0).unwrap();
+        let fact = facts.assert_ordered(relation, fields);
+        rete.assert_fact(fact, &facts.get(fact).unwrap().fact, &facts);
+        let exceeded = Err(SnapshotValidationError::LimitExceeded("validation work"));
+        assert_eq!(rete.restore(&facts, 0), exceeded);
     }
 
     #[test]
