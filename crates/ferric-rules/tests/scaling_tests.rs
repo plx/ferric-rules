@@ -401,6 +401,10 @@ fn test_scaling_exists_support_assertion() {
 
 /// Completing an indexed NCC result must order just its matching parents.
 /// Each key has two parents: sorting a batch must not scan all 2N parents.
+///
+/// A group that reads no variable has all N parents and one result for each of
+/// them. Each result must not go through the parents again, whether it arrives,
+/// goes away or takes over from an older one.
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_indexed_ncc_completion() {
@@ -432,6 +436,43 @@ fn test_scaling_indexed_ncc_completion() {
             }
             assert_run(&mut engine, 0);
             assert_eq!(engine.fact_count(), n * 4);
+            engine
+        },
+        8.0,
+    );
+    assert_scaling(
+        "uncorrelated_ncc_retraction",
+        (1024, 4096),
+        |_| {
+            let mut engine = Engine::with_rules(
+                "(defrule none (item ?key) (not (and (blocker) (other))) =>)
+                 (defrule kept (item ?key) (not (and (blocker) (other)))
+                   (test (< ?key 0)) =>)
+                 (defrule some (item ?key) (exists (blocker) (other)) =>)
+                 (defrule out (item ?key) (exists (blocker) (other)) (test (< ?key 0)) =>)",
+            )
+            .unwrap();
+            engine.assert_ordered("blocker", ()).unwrap();
+            engine
+        },
+        |n, mut engine| {
+            let other = engine.assert_ordered("other", ()).unwrap();
+            let mut items: Vec<_> = (0..n)
+                .map(|key| engine.assert_ordered("item", integer(key)).unwrap())
+                .collect();
+            // The oldest item goes with the oldest result, which holds all others.
+            for item in items.drain(..n / 2) {
+                engine.retract(item).unwrap();
+            }
+            assert_eq!(engine.agenda_len(), n / 2);
+            // Every result is offered to the items that their test rules out.
+            engine.retract(other).unwrap();
+            engine.assert_ordered("other", ()).unwrap();
+            assert_eq!(engine.agenda_len(), n / 2);
+            for item in items {
+                engine.retract(item).unwrap();
+            }
+            assert_eq!(engine.agenda_len(), 0);
             engine
         },
         8.0,
@@ -670,9 +711,9 @@ fn test_scaling_bound_sequence_join() {
     }
 }
 
-/// N rules sharing `(item ?x)` leave N NCC siblings under one join. Visiting
-/// each top-level NCC must not scan its older siblings for a subnetwork entry
-/// it never waits for, or each parent token costs O(N²).
+/// N rules sharing `(item ?x)` leave N NCC siblings under one join. Each has a
+/// last condition of its own, since rules share equal groups. An item must enter an
+/// NCC without looking at its siblings, or each parent token costs O(N²).
 #[test]
 #[ignore = "requires release mode; run via just scaling-check"]
 fn test_scaling_shared_parent_ncc_fanout() {
@@ -685,14 +726,14 @@ fn test_scaling_shared_parent_ncc_fanout() {
             for rule in 0..n {
                 writeln!(
                     source,
-                    "(defrule absent-{rule} (item ?x) (not (and (blocker ?x) (other ?x))) =>)"
+                    "(defrule absent-{rule} (item ?x) (not (and (blocker ?x) (other ?x ~{rule}))) =>)"
                 )
                 .unwrap();
             }
             let mut engine = Engine::with_rules(&source).unwrap();
             for key in 0..ITEMS {
                 engine.assert_ordered("blocker", key).unwrap();
-                engine.assert_ordered("other", key).unwrap();
+                engine.assert_ordered("other", [key, -1]).unwrap();
             }
             engine
         },
@@ -703,6 +744,131 @@ fn test_scaling_shared_parent_ncc_fanout() {
                 engine.assert_ordered("item", key).unwrap();
             }
             assert_eq!(engine.agenda_len(), 0);
+            engine
+        },
+        8.0,
+    );
+}
+
+/// N rules with the same conditions end at one join. Firing one of them must not look
+/// for it among the others.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_shared_join_firing() {
+    assert_scaling(
+        "shared_join_firing",
+        (1000, 4000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                writeln!(source, "(defrule same-{rule} (item ?x) =>)").unwrap();
+            }
+            Engine::with_rules(&source).unwrap()
+        },
+        |n, mut engine| {
+            for item in 0..4 {
+                engine.assert_ordered("item", item).unwrap();
+                assert_run(&mut engine, n);
+            }
+            engine
+        },
+        8.0,
+    );
+    // The rules can fire in any order, and share the node of a condition like `not`.
+    assert_scaling(
+        "shared_join_firing (saliences in another order)",
+        (1000, 4000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                let salience = rule * 1999 % n;
+                writeln!(
+                    source,
+                    "(defrule same-{rule} (declare (salience {salience}))
+                       (item ?x) (not (stop)) =>)"
+                )
+                .unwrap();
+            }
+            Engine::with_rules(&source).unwrap()
+        },
+        |n, mut engine| {
+            for item in 0..4 {
+                engine.assert_ordered("item", item).unwrap();
+                assert_run(&mut engine, n);
+            }
+            engine
+        },
+        8.0,
+    );
+}
+
+/// N rules that read N different slots share the join of the template. It binds all of
+/// them, but what each rule keeps of a match must not grow with what the others read.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_shared_join_fields() {
+    assert_scaling(
+        "shared_join_fields",
+        (400, 1600),
+        |n| {
+            let mut source = String::from("(deftemplate item");
+            for slot in 0..n {
+                write!(source, " (slot s{slot} (default 0))").unwrap();
+            }
+            source.push(')');
+            let mut engine = Engine::with_rules(&source).unwrap();
+            engine.assert_ordered("limit", 0).unwrap();
+            let mut rules = String::new();
+            for rule in 0..n {
+                writeln!(rules, "(defrule r{rule} (item (s{rule} ?x)) (limit ?x) =>)").unwrap();
+            }
+            (engine, rules)
+        },
+        |n, (mut engine, rules)| {
+            engine.load_str(&rules).unwrap();
+            for _ in 0..4 {
+                let item = engine.load_str("(assert (item))").unwrap().asserted_facts[0];
+                assert_run(&mut engine, n);
+                engine.retract(item).unwrap();
+            }
+            engine
+        },
+        8.0,
+    );
+}
+
+/// A rule that is added over existing facts sees the older matches of a join that it
+/// shares in an order of its own, which refers to that of the rule before it. With an
+/// item after each of N rules, the last order is N steps away from the first. A key
+/// that enters all N joins must not take each of those steps for the two items that
+/// it finds there.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_late_rule_fact_entry() {
+    const KEYS: i64 = 32;
+    assert_scaling(
+        "late_rule_fact_entry",
+        (500, 2000),
+        |n| {
+            let mut engine = Engine::new(EngineConfig::utf8());
+            engine.load_str("(assert (item 0 1) (item 0 2))").unwrap();
+            for rule in 1..=n {
+                let source = format!(
+                    "(defrule late-{rule} (item ?key ?n) (key ?key ~?n ~?n ~{rule}) =>)
+                     (assert (item {rule} 0))"
+                );
+                engine.load_str(&source).unwrap();
+            }
+            engine
+        },
+        // Only the last key matches, with both items in every rule.
+        |n, mut engine| {
+            for key in 0..KEYS {
+                engine.assert_ordered("key", [0, 1, 2, -key]).unwrap();
+            }
+            assert_eq!(engine.agenda_len(), 0);
+            engine.assert_ordered("key", [0, 3, 3, -1]).unwrap();
+            assert_run(&mut engine, 2 * n);
             engine
         },
         8.0,
@@ -736,6 +902,57 @@ fn test_scaling_rule_loading() {
             }
             assert_run(&mut engine, 1);
             assert_eq!(engine.fact_count(), 3);
+            engine
+        },
+        8.0,
+    );
+    // CLIPS takes `(b ? $?)` for `(b $? ?)`, so a node for either form will do. A
+    // rule must not look for one among those of the rules that have another test.
+    assert_scaling(
+        "rule_loading (one pattern, other tests)",
+        (2000, 8000),
+        |n| {
+            let mut source = String::new();
+            for rule in 0..n {
+                writeln!(
+                    source,
+                    "(defrule r{rule} (a ?x) (exists (b ? $?)) (test (> ?x {rule})) =>)"
+                )
+                .unwrap();
+            }
+            source
+        },
+        |n, source| {
+            let mut engine = Engine::with_rules(&source).unwrap();
+            assert_eq!(engine.rules().len(), n);
+            engine.assert_ordered("b", [1, 2]).unwrap();
+            engine.assert_ordered("a", 1).unwrap();
+            assert_run(&mut engine, 1);
+            engine
+        },
+        8.0,
+    );
+    // Two rules with one pattern of N fields that they name differently, one of them
+    // below a `not` and with a test.
+    assert_scaling(
+        "rule_loading (many variables)",
+        (2000, 8000),
+        |n| {
+            let fields = |name: &str| -> String {
+                let names = (0..n).map(|field| format!(" ?{name}{field}"));
+                names.collect()
+            };
+            let (first, second, last) = (fields("x"), fields("y"), n - 1);
+            format!(
+                "(defrule first (row{first}) (a) =>)
+                 (defrule second (row{second}) (b) =>)
+                 (defrule none (a ?z) (not (row{first}&:(> (abs ?x{last}) ?z))) =>)
+                 (defrule none-again (a ?z) (not (row{second}&:(> (abs ?y{last}) ?z))) =>)"
+            )
+        },
+        |_, source| {
+            let engine = Engine::with_rules(&source).unwrap();
+            assert_eq!(engine.rules().len(), 4);
             engine
         },
         8.0,

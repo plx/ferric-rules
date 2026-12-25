@@ -139,6 +139,33 @@ fn an_error_names_its_rules_and_does_not_fail_a_host_call() {
     engine.debug_assert_consistency();
 }
 
+/// A comparison is an error of the function that the rule calls, wherever the field
+/// stands in the call.
+#[test]
+fn an_error_names_the_function_in_the_source() {
+    for (condition, function) in [
+        ("(b ?y&:(> ?x ?y))", ">"),
+        ("(b ?y&:(> ?y ?x))", ">"),
+        ("(b ?y) (test (> ?x ?y))", ">"),
+        ("(b ?y) (test (<= ?x ?y))", "<="),
+        ("(b ?y&:(< 1 ?y))", "<"),
+        ("(b ?y&:(>= ?x (+ ?y 1)))", "+"),
+        ("(b ?y&:(eq (- ?y 1) ?x))", "-"),
+        ("(b =(- ?x 1))", "-"),
+        ("(b ?y&:(> (+ ?x 1) ?y))", ">"),
+        ("(b ?y&:(> (+ ?y -1) ?x))", "+"),
+        ("(b ?y&:(!= ?x ?y))", "<>"),
+    ] {
+        let mut engine = load(&format!("(defrule r (a ?x) {condition} =>)"));
+        let first = if condition.contains("=(-") { "s" } else { "1" };
+        engine.load_str(&format!("(assert (a {first}))")).unwrap();
+        engine.load_str("(assert (b s))").unwrap();
+        let error = engine.action_diagnostics()[0].to_string();
+        let expected = format!("type error in `{function}`: expected INTEGER or FLOAT, got SYMBOL");
+        assert!(error.contains(&expected), "{condition}: {error}");
+    }
+}
+
 #[test]
 fn an_error_names_all_rules_that_share_the_condition() {
     for (one, two, fact) in [
@@ -386,5 +413,169 @@ fn restoring_at_any_point_changes_nothing() {
             assert_eq!(output(&mut restored), output(&mut original), "{step}");
             assert_eq!(restored.agenda_len(), original.agenda_len(), "{step}");
         }
+    }
+}
+
+/// Two rules for each kind of join, whose test CE they have in common under other
+/// names of the variables.
+const SHARED_TESTS: &str = "
+    (defrule join-1 (a ?x) (test (seen ?x)) => (printout t join-1 \" \" ?x crlf))
+    (defrule join-2 (a ?y) (test (seen ?y)) (go) => (printout t join-2 \" \" ?y crlf))
+    (defrule not-1 (k ?k) (b ?x) (not (z ?x)) (test (seen ?x)) => (printout t not-1 \" \" ?x crlf))
+    (defrule not-2 (k ?) (b ?y) (not (z ?y)) (test (seen ?y)) => (printout t not-2 \" \" ?y crlf))
+    (defrule some-1 (c ?x ?) (exists (z ?x) (go)) (test (seen ?x)) => (printout t some-1 \" \" ?x crlf))
+    (defrule some-2 (c ?a ?b) (exists (z ?a) (go)) (test (seen ?a)) => (printout t some-2 \" \" ?b crlf))";
+
+#[test]
+fn rules_with_the_same_test_ce_share_its_evaluation() {
+    let mut engine = load(TRACE);
+    engine.load_str(SHARED_TESTS).unwrap();
+    for fact in ["(k 1)", "(go)", "(z 5)", "(a 1)", "(b 2)", "(c 5 3)"] {
+        eval(&mut engine, &format!("(assert {fact})"));
+    }
+    assert_eq!(output(&mut engine), "seen 1\nseen 2\nseen 5\n");
+    run(&mut engine);
+    assert_eq!(
+        output(&mut engine),
+        "some-1 5\nsome-2 3\nnot-1 2\nnot-2 2\njoin-1 1\njoin-2 1\n"
+    );
+
+    // The rules that go take their form of the tests with them.
+    eval(&mut engine, "(undefrule join-1)");
+    eval(&mut engine, "(undefrule not-1)");
+    eval(&mut engine, "(undefrule some-1)");
+    for fact in ["(a 6)", "(b 7)", "(c 5 8)"] {
+        eval(&mut engine, &format!("(assert {fact})"));
+    }
+    assert_eq!(output(&mut engine), "seen 6\nseen 7\nseen 5\n");
+    run(&mut engine);
+    assert_eq!(output(&mut engine), "some-2 8\nnot-2 7\njoin-2 6\n");
+}
+
+#[test]
+fn an_error_in_a_shared_test_ce_names_all_its_rules() {
+    let source = SHARED_TESTS.replace("seen", "evenp");
+    let mut engine = load(&source);
+    let errors = |engine: &mut Engine, fact: &str| {
+        engine.load_str(&format!("(assert {fact})")).unwrap();
+        engine.debug_assert_consistency();
+        let rules = failed_rules(engine);
+        engine.clear_action_diagnostics();
+        rules
+    };
+    for fact in ["(k 1)", "(go)", "(z s)"] {
+        assert!(errors(&mut engine, fact).is_empty());
+    }
+    assert_eq!(errors(&mut engine, "(a t)"), [["join-1", "join-2"]]);
+    assert_eq!(errors(&mut engine, "(b t)"), [["not-1", "not-2"]]);
+    assert_eq!(errors(&mut engine, "(c s 1)"), [["some-1", "some-2"]]);
+    eval(&mut engine, "(undefrule not-1)");
+    assert_eq!(errors(&mut engine, "(b u)"), [["not-2"]]);
+
+    // The first variant of a rule with `or` can take the ID of a rule that is gone,
+    // so the ID of another rule lies between those of its variants.
+    let mut engine = load("(defrule gone (z) =>) (defrule other (a ?x) (test (evenp ?x)) =>)");
+    eval(&mut engine, "(undefrule gone)");
+    let many = "(defrule many (a ?y) (test (evenp ?y)) (or (b) (c)) =>)";
+    engine.load_str(many).unwrap();
+    assert_eq!(errors(&mut engine, "(a t)"), [["many", "other"]]);
+}
+
+/// `(log $? ?)` is `(log ? $?)` in CLIPS. Rules share the join of either form,
+/// whether it is easier to find below the join before it or among the many joins
+/// of the pattern.
+#[test]
+fn patterns_that_name_no_field_share_a_join_in_any_form() {
+    let joins = |engine: &Engine| engine.rete().cardinality().beta_memories;
+    for others in 0..3 {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        for other in 0..others {
+            let before = joins(&engine);
+            engine
+                .load_str(&format!("(defrule o{other} (p{other}) (log $? ?) =>)"))
+                .unwrap();
+            assert_eq!(joins(&engine), before + 2);
+            engine
+                .load_str(&format!("(defrule q{other} (p) (q{other}) =>)"))
+                .unwrap();
+        }
+        engine.load_str("(defrule a (p) (log ? $?) =>)").unwrap();
+        let before = joins(&engine);
+        for (name, pattern) in [("b", "(log $? ?)"), ("c", "(log ? $?)")] {
+            engine
+                .load_str(&format!("(defrule {name} (p) {pattern} =>)"))
+                .unwrap();
+            assert_eq!(joins(&engine), before, "{name} after {others} others");
+        }
+        engine.load_str("(assert (p) (log 1 2))").unwrap();
+        assert_eq!(engine.agenda_len(), 3);
+        engine.debug_assert_consistency();
+        // A rule that reads a field has to find it at its own place.
+        engine.load_str("(defrule d (p) (log $? ?x) =>)").unwrap();
+        assert_eq!(engine.agenda_len(), 4);
+    }
+}
+
+/// No rule ends inside a group, so only the tests there tell which numbers a rule uses
+/// for its variables. A rule that makes the shared join bind one more field must not
+/// take one of them, here that of the address `?f`.
+#[test]
+fn a_test_in_a_group_keeps_its_variables_when_a_rule_binds_more() {
+    let reads = "(defrule reads ?f <- (order ?id)
+        (not (and (item ?i ?) (stock ?n) (test (= (fact-index ?f) ?n)))) =>)";
+    let binds = "(defrule binds (order ?id) (not (and (item ?i ?price) (cheap ?price))) =>)";
+    let facts = ["(order 7)", "(item 2 99)", "(stock 1)"];
+    for late in 0..=facts.len() {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine.load_str(reads).unwrap();
+        engine.reset().unwrap();
+        for (position, fact) in facts.iter().enumerate() {
+            if position == late {
+                engine.load_str(binds).unwrap();
+            }
+            engine.load_str(&format!("(assert {fact})")).unwrap();
+        }
+        if late == facts.len() {
+            engine.load_str(binds).unwrap();
+        }
+        engine.debug_assert_consistency();
+        assert!(engine.action_diagnostics().is_empty());
+        let agenda = engine.agenda_entries();
+        let rules: Vec<_> = agenda
+            .iter()
+            .map(|entry| entry.rule_name.as_str())
+            .collect();
+        assert_eq!(rules, ["binds"], "added before fact {late}");
+    }
+}
+
+/// Ferric adds `floor` to the functions of CLIPS, and a module that defines its own
+/// calls that one from then on. The rules of other modules keep theirs, also if they
+/// were loaded before.
+#[test]
+fn a_replaced_function_changes_the_tests_of_its_module_only() {
+    let own = "(deffunction A::floor (?x) (- ?x 1.5))";
+    for before in ["", own] {
+        let mut engine = load(&format!(
+            "(defmodule MAIN (export ?ALL))
+             (deftemplate a (slot v))
+             (defmodule A (import MAIN ?ALL))
+             (defmodule B (import MAIN ?ALL))
+             {before}
+             (defrule A::r (a (v ?x)) (test (= (floor ?x) 2)) =>
+               (printout t \"A \" ?x crlf))
+             (defrule B::r (a (v ?x)) (test (= (floor ?x) 2)) =>
+               (printout t \"B \" ?x crlf))"
+        ));
+        if before.is_empty() {
+            engine.load_str(own).unwrap();
+        }
+        engine
+            .load_str("(deffacts MAIN::d (a (v 2.5)) (a (v 3.5)))")
+            .unwrap();
+        engine.reset().unwrap();
+        eval(&mut engine, "(focus B A)");
+        run(&mut engine);
+        assert_eq!(output(&mut engine), "B 2.5\nA 3.5\n", "{before}");
     }
 }

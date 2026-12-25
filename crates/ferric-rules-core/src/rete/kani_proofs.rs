@@ -19,7 +19,7 @@
 //!   `(op (+ field a) (+ bound b))`: integer/float promotion except for `eq`
 //!   and `neq`, wrapping integer sums, every relation with NaN true except
 //!   `eq`). For the `Equal` test, a missing
-//!   field, an unbound or out-of-range variable, or a missing token fails;
+//!   field, a value that no join has bound, or no earlier match fails;
 //!   an empty list passes (the same guard for the other test types is not
 //!   checked: those harnesses ran out of memory).
 //! * `indexable_tests`, up to the first test that can be an error: without a
@@ -64,11 +64,12 @@
 //! model in the Verus file) and `evaluate_pattern`/`split_matches` with a
 //! sequence plan against a naive split enumeration (both harnesses ran out
 //! of memory in symbolic execution, even with two-field plans and facts).
-//! Not attempted: `collect_candidate_parent_tokens` (beta-memory index) and
-//! the `sequence_matches` binding extraction. Harness-built values are
+//! Not attempted: `indexed_parent_tokens` (beta-memory index) and
+//! the binding extraction of `bind_values`. Harness-built values are
 //! `mem::forget`-ed instead of dropped, so drop glue is not checked.
 
 use super::*;
+use crate::binding::field;
 use crate::comparison::{Comparison, ComparisonOp};
 use crate::fact::{OrderedFact, TemplateFact, TemplateId};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
@@ -139,48 +140,29 @@ fn ordered1(a: Value) -> Fact {
     ordered_fact(smallvec::smallvec![a])
 }
 
-/// A binding set built directly from its vector (`BindingSet::set` is
-/// verified in binding::kani_proofs; going through it here would make CBMC
-/// explore the `Value` clone and drop glue in `SmallVec::resize`).
-fn bindings_of(values: SmallVec<[Option<ValueRef>; 4]>) -> BindingSet {
-    BindingSet {
-        bindings: values,
-        addresses: None,
-    }
+/// What an earlier match binds: `value`, as `field(0)`.
+fn values_of(value: Value) -> BoundValues {
+    smallvec::smallvec![Some(ValueRef::new(value))]
 }
 
-fn token_of(bindings: BindingSet) -> Token {
-    Token {
-        fact: None,
-        bindings,
-        parent: None,
-        owner_node: NodeId(0),
-    }
-}
-
-/// A token whose bindings bind `VarId(0)` to `value`.
-fn token_binding(value: Value) -> Token {
-    token_of(bindings_of(smallvec::smallvec![Some(ValueRef::new(value))]))
-}
-
-fn join(alpha_slot: SlotIndex, beta_var: u16, test_type: JoinTestType) -> JoinTest {
+fn join(alpha_slot: SlotIndex, beta_var: u32, test_type: JoinTestType) -> JoinTest {
     JoinTest {
         alpha_slot,
-        beta_var: VarId(beta_var),
+        beta_var: field(beta_var),
         test_type,
     }
 }
 
 const FIRST: SlotIndex = SlotIndex::Ordered(0);
 
-/// `evaluate_join` of one test reading field 0 of `(r field)` and `VarId(0)`
+/// `evaluate_join` of one test reading field 0 of `(r value)` and a variable
 /// bound to `bound`. Inputs are forgotten afterwards.
-fn join_one(field: Value, bound: Value, test_type: JoinTestType) -> bool {
-    let fact = ordered1(field);
-    let token = token_binding(bound);
-    let result = evaluate_join(&fact, Some(&token), &[join(FIRST, 0, test_type)]);
+fn join_one(value: Value, bound: Value, test_type: JoinTestType) -> bool {
+    let fact = ordered1(value);
+    let values = values_of(bound);
+    let result = evaluate_join(&fact, &values, &[join(FIRST, 0, test_type)]);
     std::mem::forget(fact);
-    std::mem::forget(token);
+    std::mem::forget(values);
     result
 }
 
@@ -573,8 +555,8 @@ fn join_comparison_matches_reference_less_or_equal() {
 }
 
 /// An `Equal` join test fails when its fact field is missing (wrong kind or
-/// out of range) or its variable is unbound (never set, or beyond the
-/// binding vector), and every non-empty test list fails without a token. An
+/// out of range) or its variable is unbound (never set, or beyond what the
+/// join binds), and every non-empty test list fails without earlier matches. An
 /// empty test list always passes. Only `Equal` is checked: one copy per test
 /// type, even six types per harness with concrete operands, ran out of
 /// memory in the solver.
@@ -589,34 +571,34 @@ fn join_tests_require_field_and_binding() {
     };
     // Variable 0, variable 1 or neither bound (a vector of width 0, 1 or 2).
     let choice: u8 = kani::any_where(|choice: &u8| *choice < 3);
-    let bound_var: Option<u16> = [None, Some(0), Some(1)][usize::from(choice)];
-    let token = token_of(bindings_of(match choice {
+    let bound_var: Option<u32> = [None, Some(0), Some(1)][usize::from(choice)];
+    let values: BoundValues = match choice {
         0 => SmallVec::new(),
         1 => smallvec::smallvec![Some(ValueRef::new(Value::Integer(1)))],
         _ => smallvec::smallvec![None, Some(ValueRef::new(Value::Integer(1)))],
-    }));
+    };
     let index: usize = kani::any_where(|index: &usize| *index <= 1);
     let slot = if kani::any() {
         SlotIndex::Ordered(index)
     } else {
         SlotIndex::Template(index)
     };
-    let var: u16 = kani::any();
+    let var: u32 = kani::any();
     let test = join(slot, var, JoinTestType::Equal);
     let field_exists = index == 0 && (ordered == matches!(slot, SlotIndex::Ordered(_)));
     let var_bound = bound_var == Some(var);
-    let actual = evaluate_join(&fact, Some(&token), std::slice::from_ref(&test));
+    let actual = evaluate_join(&fact, &values, std::slice::from_ref(&test));
     assert_eq!(actual, field_exists && var_bound);
-    assert!(!evaluate_join(&fact, None, std::slice::from_ref(&test)));
-    assert!(evaluate_join(&fact, None, &[]));
-    assert!(evaluate_join(&fact, Some(&token), &[]));
+    assert!(!evaluate_join(&fact, &(), std::slice::from_ref(&test)));
+    assert!(evaluate_join(&fact, &(), &[]));
+    assert!(evaluate_join(&fact, &values, &[]));
     kani::cover!(actual, "passes");
     kani::cover!(
         field_exists && !var_bound && var > 1,
         "variable beyond the vector"
     );
     std::mem::forget(fact);
-    std::mem::forget(token);
+    std::mem::forget(values);
 }
 
 // ---------------------------------------------------------------------------
@@ -750,20 +732,17 @@ fn any_template_sequence() -> SequencePattern {
 
 /// Reference for `SequencePattern::physical_selector`, written from its
 /// documented contract (sequence.rs: "an ordered single field before the
-/// first capture, or a scalar template slot"): an ordered logical field
-/// `i` of the single ordered segment keeps its selector iff fields `0..=i`
-/// are all single; a template logical field maps to `Template(p)` iff it
-/// is projected by a `TemplateScalar(p)` segment (fields numbered across
-/// the segments in written order); anything else, including a selector of
-/// the other kind, has no physical selector.
+/// first capture, or a template slot"): a logical field `i` of the single
+/// ordered segment keeps its selector iff fields `0..=i` are all single; a
+/// logical field of a template plan maps to `Template(p)` iff it is projected
+/// by a `TemplateScalar(p)` segment (fields numbered across the segments in
+/// written order); a slot keeps its selector iff the plan is one of a
+/// template.
 fn oracle_physical_selector(sequence: &SequencePattern, slot: SlotIndex) -> Option<SlotIndex> {
     let ordered_plan =
         sequence.segments.len() == 1 && sequence.segments[0].source == SequenceSource::Ordered;
     match slot {
-        SlotIndex::Ordered(index) => {
-            if !ordered_plan {
-                return None;
-            }
+        SlotIndex::Ordered(index) if ordered_plan => {
             let fields = &sequence.segments[0].fields;
             let mut position = 0;
             while position <= index {
@@ -774,7 +753,7 @@ fn oracle_physical_selector(sequence: &SequencePattern, slot: SlotIndex) -> Opti
             }
             Some(slot)
         }
-        SlotIndex::Template(index) => {
+        SlotIndex::Ordered(index) => {
             let mut first = 0;
             for segment in &sequence.segments {
                 let end = first + segment.fields.len();
@@ -790,13 +769,14 @@ fn oracle_physical_selector(sequence: &SequencePattern, slot: SlotIndex) -> Opti
             }
             None
         }
+        SlotIndex::Template(_) => (!ordered_plan).then_some(slot),
     }
 }
 
 /// With a sequence plan, `indexable_tests` yields, in order, exactly the plain
-/// `Equal` tests whose logical field has a physical selector (per the
-/// independent `oracle_physical_selector`), paired with that physical
-/// selector. Selectors of the wrong kind for the plan are never indexed.
+/// `Equal` tests whose selector has a physical one (per the independent
+/// `oracle_physical_selector`), paired with that. A template slot is never
+/// indexed for an ordered plan.
 #[kani::proof]
 #[kani::unwind(5)]
 fn indexable_tests_maps_sequence_fields_to_physical_selectors() {
@@ -808,7 +788,7 @@ fn indexable_tests_maps_sequence_fields_to_physical_selectors() {
     };
     let test = || {
         let index: usize = kani::any_where(|index: &usize| *index <= 3);
-        let slot = if ordered == kani::any::<bool>() {
+        let slot = if kani::any() {
             SlotIndex::Ordered(index)
         } else {
             SlotIndex::Template(index)
@@ -825,6 +805,7 @@ fn indexable_tests_maps_sequence_fields_to_physical_selectors() {
     let mut remapped = false;
     let mut skipped = false;
     let mut kept_ordered = false;
+    let mut kept_slot = false;
     let mut wrong_kind = false;
     for test in &tests {
         if test.test_type == JoinTestType::Equal {
@@ -832,11 +813,12 @@ fn indexable_tests_maps_sequence_fields_to_physical_selectors() {
                 Some(physical) => {
                     assert_eq!(actual.next(), Some((physical, test.beta_var)));
                     remapped |= physical != test.alpha_slot;
+                    kept_slot |= matches!(test.alpha_slot, SlotIndex::Template(_));
                     kept_ordered |= ordered && test.alpha_slot != SlotIndex::Ordered(0);
                 }
                 None => {
                     skipped = true;
-                    wrong_kind |= ordered != matches!(test.alpha_slot, SlotIndex::Ordered(_));
+                    wrong_kind |= matches!(test.alpha_slot, SlotIndex::Template(_));
                 }
             }
         }
@@ -848,6 +830,7 @@ fn indexable_tests_maps_sequence_fields_to_physical_selectors() {
         "template field remapped to its physical slot"
     );
     kani::cover!(kept_ordered, "a later ordered single field is indexed");
+    kani::cover!(kept_slot, "a slot beside the plan is indexed");
     kani::cover!(
         skipped && !wrong_kind,
         "an equality on a capture or shifted field is not indexed"
@@ -891,14 +874,10 @@ fn any_capture() -> ([Value; 2], usize, Value) {
 /// one bound value.
 fn check_capture(capture: &[Value], copied: &Value, test_type: JoinTestType, bound: Value) -> bool {
     let fast = check_capture_join(capture, &bound, test_type).passed();
-    let bindings = bindings_of(smallvec::smallvec![Some(ValueRef::new(bound))]);
-    let slow = evaluate_join_fields(
-        |_| Some(copied),
-        Some(&bindings),
-        &[join(FIRST, 0, test_type)],
-    );
+    let values = values_of(bound);
+    let slow = evaluate_join_fields(|_| Some(copied), &values, &[join(FIRST, 0, test_type)]);
     assert_eq!(fast, slow);
-    std::mem::forget(bindings);
+    std::mem::forget(values);
     fast
 }
 

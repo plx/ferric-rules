@@ -10,11 +10,11 @@
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
 use ferric_rules_core::{
     Activation, ActivationId, ActivationSeq, Agenda, AlphaEntryType, AlphaMemory, AlphaMemoryId,
-    AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BindingSet, CompilableCondition,
+    AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BoundValues, CompilableCondition,
     CompilablePattern, ConstantTest, ConstantTestType, ExistsMemory, ExistsMemoryId, Fact,
-    FactBase, FactId, NccMemory, NccMemoryId, NegativeMemory, NegativeMemoryId, NodeId,
-    ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable,
-    TemplateId, Timestamp, Token, TokenId, TokenStore, Value, VarMap,
+    FactBase, FactId, NccGroupKey, NccMemory, NccMemoryId, NegativeMemory, NegativeMemoryId,
+    NodeId, ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol,
+    SymbolTable, TemplateId, Timestamp, Token, TokenId, TokenStore, Value, VarMap,
 };
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -214,6 +214,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            join_key: None,
         }));
     }
 
@@ -237,6 +238,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                join_key: None,
             }),
             CompilableCondition::Pattern(CompilablePattern {
                 fact_variable: None,
@@ -255,6 +257,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                join_key: None,
             }),
             CompilableCondition::Pattern(CompilablePattern {
                 fact_variable: None,
@@ -273,6 +276,7 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                join_key: None,
             }),
         ]),
     );
@@ -355,6 +359,7 @@ fn bench_compiler_validation_symbol_slot_cycle(c: &mut Criterion) {
         path: None,
         walk: None,
         conditions: Vec::new(),
+        join_key: None,
     })];
 
     c.bench_function("compiler_validation_symbol_slot_cycle", |b| {
@@ -512,7 +517,7 @@ fn bench_token_store_reverse_index_cycle(c: &mut Criterion) {
                     let parent = if idx % 8 == 0 { None } else { chain_tail };
                     let token = Token {
                         fact: Some(fact_pool[idx % fact_pool.len()]),
-                        bindings: BindingSet::new(),
+                        values: BoundValues::new(),
                         parent,
                         owner_node: NodeId((idx % 16) as u32),
                     };
@@ -836,6 +841,12 @@ fn bench_beta_negative_memory_store_cycle(c: &mut Criterion) {
     });
 }
 
+/// The key of the group for a value that the conjunction reads.
+fn ncc_group(value: usize) -> NccGroupKey {
+    let value = Value::Integer(i64::try_from(value).unwrap());
+    NccGroupKey::from_iter([Some(ferric_rules_core::binding::ValueRef::new(value))])
+}
+
 fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
     let token_pool = token_ids(512);
 
@@ -844,8 +855,10 @@ fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
             || {
                 let mut beta = BetaNetwork::new(NodeId(100_000));
 
+                let root = beta.root_id();
                 for _ in 0..128 {
-                    let _ = beta.allocate_ncc_memory();
+                    let (bottom, _) = beta.create_predicate_node(root, None);
+                    beta.create_ncc_node(root, bottom, false, vec![], vec![], None);
                 }
 
                 let ncc_memory_ids: Vec<NccMemoryId> = beta.ncc_memory_ids().collect();
@@ -861,23 +874,22 @@ fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
 
                     for &ncc_memory_id in &ncc_memory_ids {
                         if let Some(memory) = beta.get_ncc_memory_mut(ncc_memory_id) {
-                            black_box(memory.add_result(
-                                parent_token_id,
-                                result_token_id,
-                                u64::try_from(round).unwrap(),
-                            ));
-                            black_box(
-                                memory
-                                    .remove_result(result_token_id, u64::try_from(round).unwrap()),
-                            );
-                            memory.set_unblocked(parent_token_id, passthrough_token_id);
-                            black_box(memory.remove_unblocked(parent_token_id));
+                            let key = || ncc_group(round);
+                            memory.enter(key(), parent_token_id);
+                            memory.set_passed(parent_token_id, passthrough_token_id);
+                            black_box(memory.add_result(key(), result_token_id));
+                            black_box(memory.take_passed(parent_token_id));
+                            memory.hold(parent_token_id, result_token_id);
+                            black_box(memory.remove_result(result_token_id));
+                            while memory.release_next(result_token_id).is_some() {
+                                touched += 1;
+                            }
+                            memory.remove_parent(parent_token_id);
                         }
 
-                        touched += beta.get_ncc_memory(ncc_memory_id).map_or(0, |memory| {
-                            memory.result_count(parent_token_id)
-                                + usize::from(memory.get_passthrough(parent_token_id).is_some())
-                        });
+                        touched += beta
+                            .get_ncc_memory(ncc_memory_id)
+                            .map_or(0, |memory| usize::from(memory.has_entered(parent_token_id)));
                     }
                 }
 
@@ -916,10 +928,10 @@ fn bench_beta_exists_memory_store_cycle(c: &mut Criterion) {
 
                     for &exists_memory_id in &exists_memory_ids {
                         if let Some(memory) = beta.get_exists_memory_mut(exists_memory_id) {
-                            black_box(memory.add_support(parent_token_id, fact_id));
+                            black_box(memory.add_support(parent_token_id, fact_id, 0));
                             memory.set_satisfied(parent_token_id, passthrough_token_id);
                             black_box(memory.remove_satisfied(parent_token_id));
-                            black_box(memory.remove_support(parent_token_id, fact_id));
+                            black_box(memory.remove_support(parent_token_id, fact_id, 0));
                         }
 
                         touched += beta
@@ -998,6 +1010,7 @@ fn bench_exists_memory_outer_index_cycle(c: &mut Criterion) {
                     black_box(memory.add_support(
                         token_pool[idx % token_pool.len()],
                         fact_pool[idx % fact_pool.len()],
+                        0,
                     ));
                 }
 
@@ -1018,6 +1031,7 @@ fn bench_exists_memory_outer_index_cycle(c: &mut Criterion) {
                     black_box(memory.remove_support(
                         token_pool[idx % token_pool.len()],
                         fact_pool[idx % fact_pool.len()],
+                        0,
                     ));
                 }
 
@@ -1040,30 +1054,30 @@ fn bench_ncc_memory_outer_index_cycle(c: &mut Criterion) {
             || NccMemory::new(NccMemoryId(0)),
             |mut memory| {
                 for idx in 0..256 {
-                    black_box(memory.add_result(
-                        token_pool[idx],
-                        token_pool[idx + 256],
-                        u64::try_from(idx).unwrap(),
-                    ));
-                }
-
-                for idx in 0..64 {
-                    memory.set_unblocked(token_pool[idx], token_pool[idx + 128]);
+                    black_box(memory.enter(ncc_group(idx), token_pool[idx]));
+                    memory.set_passed(token_pool[idx], token_pool[(idx + 128) % 256]);
                 }
 
                 let mut total = 0usize;
-                for &token_id in token_pool.iter().take(64) {
-                    total += memory.result_count(token_id);
-                    total += usize::from(memory.get_passthrough(token_id).is_some());
+                for idx in 0..256 {
+                    let result = token_pool[idx + 256];
+                    for parent in memory.add_result(ncc_group(idx), result) {
+                        memory.hold(parent, result);
+                        total += usize::from(memory.take_passed(parent).is_some());
+                    }
                 }
                 black_box(total);
 
-                for &result_token_id in token_pool.iter().skip(256).take(256) {
-                    black_box(memory.remove_result(result_token_id, 256));
+                for idx in 0..256 {
+                    let result = token_pool[idx + 256];
+                    black_box(memory.remove_result(result));
+                    while let Some(parent) = memory.release_next(result) {
+                        black_box(parent);
+                    }
                 }
 
-                for &token_id in token_pool.iter().take(64) {
-                    memory.remove_parent_token(token_id);
+                for &token_id in token_pool.iter().take(256) {
+                    memory.remove_parent(token_id);
                 }
 
                 black_box(memory.is_empty());
@@ -1158,7 +1172,7 @@ fn bench_token_cascade_stack(c: &mut Criterion) {
         let mut store = TokenStore::new();
         let root = store.insert(Token {
             fact: None,
-            bindings: BindingSet::new(),
+            values: BoundValues::new(),
             parent: None,
             owner_node: NodeId(0),
         });
@@ -1167,7 +1181,7 @@ fn bench_token_cascade_stack(c: &mut Criterion) {
             for _ in 0..depth {
                 parent = store.insert(Token {
                     fact: None,
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: Some(parent),
                     owner_node: NodeId(1),
                 });

@@ -10,10 +10,10 @@ use smallvec::SmallVec;
 
 use super::{
     check_join_fields, check_split_join_test, get_slot_value, BetaNode, BindingSet, FactId,
-    JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, Place, PredicateMatch, SlotIndex,
-    SplitLengths, TestOutcome, Token, TokenId, UnmatchedFacts, ValueRef, VarId,
+    HeldValues, JoinTest, JoinTestType, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place,
+    PredicateMatch, SplitLengths, TestOutcome, TokenId, Turned, ValueRef,
 };
-use crate::alpha::{check_field_test, field_test_error, AlphaEntryType, AlphaNetwork, AlphaNode};
+use crate::alpha::{check_field_test, field_test_error, AlphaMemoryId, AlphaNode};
 use crate::comparison::non_number;
 use crate::pattern_walk::{
     place_of, Check, FieldView, Marker, WalkEnd, WalkNode, WalkPart, WalkTree, WalkedTest,
@@ -30,9 +30,9 @@ struct Level<'t> {
 }
 
 impl<H: MatchHost> NetworkDrive<H> {
-    /// Walk a fact through a tree and keep the matches it finds. With `enter`,
-    /// they enter the joins in turn with those of other patterns.
-    pub(super) fn walk_patterns(&mut self, tree: &WalkTree, fact_id: FactId, enter: bool) {
+    /// Walk a fact through a tree and keep the matches it finds. Those of the
+    /// arriving fact enter the joins in turn with those of other patterns.
+    pub(super) fn walk_patterns(&mut self, tree: &WalkTree, fact_id: FactId) {
         let mut markers = SmallVec::<[Marker; 4]>::new();
         let mut place = Place::new();
         let mut levels = vec![Level {
@@ -70,9 +70,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 level.nodes = later;
             }
             place.extend(place_of(node, node.step.shape.length_in(&markers)));
-            if enter {
-                self.advance(Some(&place), fact_id);
-            }
+            self.advance(Some(&place), fact_id);
             match self.check_node(node, fact_id, &markers) {
                 TestOutcome::Pass => {}
                 TestOutcome::Fail => continue,
@@ -88,9 +86,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                     continue;
                 }
             }
-            for end in &node.ends {
-                self.end_pattern(end, fact_id, &markers, enter.then_some(&place));
-            }
+            self.end_patterns(&node.ends, fact_id, &markers, &place);
             if !node.children.is_empty() {
                 levels.push(Level {
                     nodes: &node.children,
@@ -98,45 +94,6 @@ impl<H: MatchHost> NetworkDrive<H> {
                     markers: markers.len(),
                     place: place.len(),
                 });
-            }
-        }
-    }
-
-    /// Match the facts that are there before a rule against its new patterns.
-    pub(super) fn match_present_facts(&mut self, unmatched: &UnmatchedFacts) {
-        let UnmatchedFacts { walks, errors } = unmatched;
-        if walks.is_empty() && errors.is_empty() {
-            return;
-        }
-        let mut trees: Vec<(AlphaEntryType, _)> = Vec::new();
-        let memories: Vec<_> = walks.iter().map(|(_, memory)| *memory).collect();
-        for (relation, _) in walks {
-            if trees.iter().all(|(other, _)| other != relation) {
-                let tree = self.alpha.walk_tree(relation, Some(&memories));
-                trees.push((relation.clone(), tree));
-            }
-        }
-        let mut facts: Vec<_> = self
-            .host
-            .facts()
-            .iter()
-            .map(|(id, entry)| {
-                let relation = AlphaEntryType::of(&entry.fact);
-                let tree = trees.iter().find(|(other, _)| *other == relation);
-                (entry.timestamp, id, tree.map(|(_, tree)| tree))
-            })
-            .collect();
-        facts.sort_unstable_by_key(|(timestamp, _, _)| *timestamp);
-        let mut erring = rustc_hash::FxHashMap::<FactId, Vec<NodeId>>::default();
-        for &(fact, test) in errors {
-            erring.entry(fact).or_default().push(test);
-        }
-        for (_, fact, tree) in facts {
-            for test in erring.remove(&fact).into_iter().flatten() {
-                self.report_constant_error(test, fact);
-            }
-            if let Some(tree) = tree {
-                self.walk_patterns(tree, fact, false);
             }
         }
     }
@@ -194,18 +151,14 @@ impl<H: MatchHost> NetworkDrive<H> {
                         }
                     }
                     drop(view);
-                    let token = Token {
-                        fact: Some(fact_id),
-                        bindings,
-                        parent: None,
-                        owner_node: self.beta.root_id(),
-                    };
                     self.host.test(PredicateMatch {
                         rule: *rule,
                         condition_index: expression.condition_index,
+                        node: None,
                         parent_token: None,
                         walked: Some(WalkedTest(part)),
-                        token: &token,
+                        fact: Some(fact_id),
+                        bindings: &bindings,
                     })
                 }
             };
@@ -216,81 +169,86 @@ impl<H: MatchHost> NetworkDrive<H> {
         TestOutcome::Pass
     }
 
-    /// Keep a match of a pattern and let it enter the joins in its `place`.
-    fn end_pattern(
+    /// Keep a match of the patterns that end at one node and let it enter the joins
+    /// in its `place`. Without an arriving fact, only keep it.
+    ///
+    /// These are one pattern to CLIPS, but each has a memory of its own, because
+    /// their fields have other places or they have tests that CLIPS drops.
+    fn end_patterns(
         &mut self,
-        end: &WalkEnd,
+        ends: &[WalkEnd],
         fact_id: FactId,
         markers: &[Marker],
-        place: Option<&Place>,
+        place: &Place,
     ) {
-        let &WalkEnd {
-            memory, pattern, ..
-        } = end;
-        let outcome = self.run_checks(WalkPart::End(end), fact_id, markers);
-        if !outcome.passed() {
-            return;
+        let mut accepted = SmallVec::<[(AlphaMemoryId, Option<SplitLengths>); 1]>::new();
+        for end in ends {
+            let outcome = self.run_checks(WalkPart::End(end), fact_id, markers);
+            if !outcome.passed() {
+                continue;
+            }
+            if end.checks.sequence.is_some() && !self.admits_listed_facts(1, |_| None) {
+                return;
+            }
+            let (rete, facts) = self.host.split();
+            let Some(entry) = facts.get(fact_id) else {
+                return;
+            };
+            let Some(view) = FieldView::new(&end.checks, &entry.fact, markers) else {
+                continue;
+            };
+            let lengths = view.lengths();
+            rete.alpha
+                .accept(end.memory, fact_id, &entry.fact, lengths.clone());
+            accepted.push((end.memory, lengths));
         }
-        let keeps_split = |alpha: &AlphaNetwork| {
-            let memory = alpha.get_memory(memory)?;
-            memory.walk.as_ref()?.plan.sequence.as_ref().map(|_| ())
-        };
-        if self.partial_match_limit.is_some()
-            && keeps_split(&self.alpha).is_some()
-            && !self.admits_listed_facts(1, |_| None)
-        {
-            return;
-        }
-        let (rete, facts) = self.host.split();
-        let Some(entry) = facts.get(fact_id) else {
+        let (Some(arriving), Some(end), false) =
+            (&mut self.arriving, ends.first(), accepted.is_empty())
+        else {
             return;
         };
-        let Some(view) = FieldView::new(&end.checks, &entry.fact, markers) else {
-            return;
-        };
-        let lengths = view.lengths();
-        rete.alpha
-            .accept(memory, fact_id, &entry.fact, lengths.clone());
-        let Some(place) = place else { return };
-        if let Some(arriving) = &mut self.arriving {
-            arriving.place.clone_from(place);
-        }
+        arriving.place.clone_from(place);
+        // Nodes that need no walk can be entered from the same pattern. They read
+        // another memory, but take the match here too, in the order of all nodes.
+        let pattern = end.pattern;
+        let turn = self.take_turn(pattern, place);
         let mut index = self.beta.patterns.node(pattern).subscribers.len();
+        let mut turned = (index > 1).then(Turned::default);
         while index > 0 {
             index -= 1;
             let node = self.beta.patterns.node(pattern).subscribers[index];
-            if self.beta.pattern_entry(node) == Some((pattern, memory)) {
-                match &lengths {
-                    Some(lengths) => self.right_activate_split(node, fact_id, lengths),
-                    None => self.right_activate(node, fact_id),
+            let memory = self.beta.pattern_entry(node).map(|(_, memory)| memory);
+            if let Some((_, lengths)) = accepted.iter().find(|it| Some(it.0) == memory) {
+                self.right_activate(node, fact_id, lengths.as_ref(), turned.as_mut());
+            } else if turn {
+                if let Some(node) = self.pattern_subscriber(pattern, index, fact_id) {
+                    self.right_activate(node, fact_id, None, turned.as_mut());
+                }
+            } else {
+                while let Some(split) =
+                    self.next_split(|split| split.node == node && *split.place == *place)
+                {
+                    self.enter_split(split, fact_id);
                 }
             }
         }
     }
 
-    /// Offer one split of a new fact to the partial matches on the left of a
-    /// pattern node, newest first.
-    fn right_activate_split(&mut self, node: NodeId, fact_id: FactId, lengths: &SplitLengths) {
-        let (rete, facts) = self.host.split();
-        let Some(entry) = facts.get(fact_id) else {
-            return;
+    /// Take the turn of a pattern with one match, which comes at `place`, if it is
+    /// still to come.
+    fn take_turn(&mut self, pattern: PatternNodeId, place: &Place) -> bool {
+        let Some(arriving) = &mut self.arriving else {
+            return false;
         };
-        let parents = rete.right_parent_candidates(node, &entry.fact);
-        match rete.beta.get_node(node) {
-            Some(BetaNode::Join { .. }) => {
-                let owns_batch = self.begin_ncc_result_batch();
-                for parent in parents {
-                    self.join_split(node, parent, fact_id, lengths);
-                }
-                if owns_batch {
-                    self.flush_ncc_result_batch();
-                }
-            }
-            Some(searching) if searching.search().is_some() => {
-                self.search_right(node, &parents, fact_id, Some(lengths));
-            }
-            _ => {}
-        }
+        // Those before it are over, so it is among the next ones.
+        let turns = &mut arriving.turns;
+        let next = turns.iter().rev().take_while(|turn| turn.place == *place);
+        let mut own = next.map(|turn| turn.pattern == pattern && turn.error.is_none());
+        let Some(before) = own.position(|own| own) else {
+            return false;
+        };
+        turns.remove(turns.len() - 1 - before);
+        true
     }
 
     /// Join one accepted split of a fact with a partial match.
@@ -302,36 +260,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         lengths: &SplitLengths,
     ) {
         // An earlier split's propagation can remove the partial match.
-        match self.check_match(node, parent, fact_id, Some(lengths)) {
-            TestOutcome::Pass => {}
-            TestOutcome::Fail => return,
-            TestOutcome::Error => {
-                self.report_join_error(node, parent, fact_id, Some(lengths));
-                return;
-            }
-        }
-        let Some(BetaNode::Join {
-            bindings,
-            fact_binding,
-            ..
-        }) = self.beta.get_node(node)
-        else {
-            return;
-        };
-        let (bindings, address) = (bindings.clone(), self.bound_address(*fact_binding, fact_id));
-        if let Some(mut extracted) =
-            self.extend_bindings(node, parent, fact_id, Some(lengths), &bindings)
-        {
-            if let Some((variable, address)) = address {
-                extracted.set(variable, address);
-            }
-            self.emit_join_match(node, parent, fact_id, extracted, Some(lengths.clone()));
-        }
+        let outcome = self.check_match(node, parent, fact_id, Some(lengths));
+        self.join_compared(node, parent, fact_id, Some(lengths), outcome);
     }
 
     /// Read a fact, or one split of it, as the tests of a pattern node number
     /// its fields.
-    fn view(
+    pub(super) fn view(
         &self,
         node: NodeId,
         fact_id: FactId,
@@ -366,36 +301,17 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return TestOutcome::Fail;
         };
-        let (Some(token), Some(view)) = (
-            self.token_store.get(parent),
+        let (Some(held), Some(view)) = (
+            self.token_store.values_for_tests(parent),
             self.view(node, fact_id, lengths),
         ) else {
             return TestOutcome::Fail;
         };
         tests
             .iter()
-            .map(|test| check_view(&view, &token.bindings, test))
+            .map(|test| check_view(&view, &held, test))
             .find(|outcome| !outcome.passed())
             .unwrap_or(TestOutcome::Pass)
-    }
-
-    /// The bindings of a partial match with the given fields of a fact.
-    pub(super) fn extend_bindings(
-        &self,
-        node: NodeId,
-        parent: TokenId,
-        fact_id: FactId,
-        lengths: Option<&SplitLengths>,
-        fields: &[(SlotIndex, VarId)],
-    ) -> Option<BindingSet> {
-        let mut bindings = self.token_store.get(parent)?.bindings.clone();
-        let view = self.view(node, fact_id, lengths)?;
-        for &(slot, variable) in fields {
-            if let Some(value) = view.get(slot) {
-                bindings.set(variable, ValueRef::new(value.clone()));
-            }
-        }
-        Some(bindings)
     }
 
     /// Report a constant test of the alpha network that is an error.
@@ -437,8 +353,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return;
         };
-        let (Some(token), Some(view)) = (
-            self.token_store.get(parent),
+        let (Some(held), Some(view)) = (
+            self.token_store.values_for_tests(parent),
             self.view(node, fact_id, lengths),
         ) else {
             return;
@@ -447,8 +363,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             let JoinTestType::Compare(comparison) = test.test_type else {
                 return None;
             };
-            let erring = check_view(&view, &token.bindings, test) == TestOutcome::Error;
-            let bound = token.bindings.get(test.beta_var);
+            let erring = check_view(&view, &held, test) == TestOutcome::Error;
+            let bound = held.held(test.beta_var);
             erring.then(|| {
                 comparison.error(
                     view.get(test.alpha_slot).and_then(non_number),
@@ -456,7 +372,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                 )
             })?
         });
-        drop(view);
+        drop((view, held));
         if let Some(error) = error {
             let rules = self.beta.rules_below([node]);
             self.host.comparison_error(error, &rules);
@@ -465,13 +381,13 @@ impl<H: MatchHost> NetworkDrive<H> {
 }
 
 /// Evaluate a join test on a fact or on one split of it.
-fn check_view(view: &FieldView<'_>, bindings: &BindingSet, test: &JoinTest) -> TestOutcome {
+fn check_view(view: &FieldView<'_>, parent: &impl HeldValues, test: &JoinTest) -> TestOutcome {
     match view {
         FieldView::Physical(fact) => check_join_fields(
             |slot| get_slot_value(fact, slot),
-            Some(bindings),
+            parent,
             std::slice::from_ref(test),
         ),
-        FieldView::Split(split) => check_split_join_test(split, bindings, test),
+        FieldView::Split(split) => check_split_join_test(split, parent, test),
     }
 }

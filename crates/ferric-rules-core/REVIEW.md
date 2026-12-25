@@ -12,17 +12,21 @@ regressions, and they rarely show up in a small test.
   - `FxHashMap` / `FxHashSet` / `SlotMap` iteration order;
   - raw `TokenId` / `FactId` comparisons.
 
-  Use timestamps, `ActivationSeq`, `block_order`, beta `NodeId` or `OrderedSet`.
+  Use timestamps, `ActivationSeq`, `block_order`, `TokenStore::birth`, beta
+  `NodeId` or `OrderedSet`. A birth alone does not tell when a node below the token has
+  got it, which decides about the order of a retraction (`rete/copies.rs`).
   FxHash is stable run to run, so this does not show up as flakiness. It shows
   up after a snapshot restore, which rebuilds maps, and after slot reuse. Both
   break the `docs/snapshots.md` promise that a restore preserves later rule
-  behaviour. The established pattern: `remove_cascade` may return its results in
-  any order, and `retract_fact` then sorts them by explicit keys.
+  behaviour. The established pattern: `collect_subtree` may list tokens in any
+  order, and `rete/retract.rs` then sorts what they release by explicit keys
+  (`TransitionKey`).
 
 - **Indexed and scan paths agree.** `collect_candidate_facts` and
-  `collect_candidate_parent_tokens` (`rete.rs`) switch to a hash index at
+  `indexed_parent_tokens` (`rete.rs`) switch to a hash index at
   `INDEX_SCAN_THRESHOLD` (16). Both paths must return the same candidates in the
-  same order: alpha oldest-first, beta newest-first. A change to
+  same order: alpha oldest-first, beta newest-first or in the node's
+  `LateOrder`. A change to
   `values_join_eq`, `AtomKey` or `AtomKey::from_value` must keep "join `Equal` ⇔
   equal `AtomKey`" true; the Kani index lemma in `rete/kani_proofs.rs` states
   it. Otherwise results change only once a memory holds 16 or more entries.
@@ -32,11 +36,20 @@ regressions, and they rarely show up in a small test.
   - calling `request_index_empty` / `request_var_index_empty` on a memory that
     may already be populated (online rule installation reuses populated
     memories);
-  - a new matching path that bypasses `indexable_tests` and
-    `collect_candidate_*`, which silently becomes Θ(N²).
+  - a new matching path that bypasses `indexable_tests` and the indexes, which silently
+    becomes Θ(N²).
 
   The compiler (`compiler.rs`) and activation (`rete.rs`) must pick tests
   through the same `indexable_tests` selection.
+
+- **Nodes that compare alike share the result.** Rules that differ only in a test CE have
+  nodes of their own, but the same comparisons. `rete/compare.rs` makes these once for all
+  nodes that a match enters in one turn, that a partial match enters, or that look for a
+  replacement of a retracted match. If a fact can be split in several ways, that goes for
+  each split that matches (`ComparedMatches`, `FoundSplits`, `FurtherSplits`), because
+  finding them takes a search. A path that compares for each node on its own takes
+  facts x rules. The results are only good as long as neither the facts nor the memory
+  before the nodes change, which depends on the order in which nodes are entered.
 
 - **Native comparisons.** A `Comparison` (`comparison.rs`) must give the result of
   the CLIPS call it replaces, in the alpha form (`ConstantTestType::Compare` and
@@ -45,6 +58,8 @@ regressions, and they rarely show up in a small test.
   - INTEGER sums wrap, and an offset stays on its own operand, because moving it
     changes how FLOATs round;
   - every function but `eq` is true for NaN;
+  - an error names the function in the source, and the first of its arguments that is
+    no number. A comparison with the field on the right is `Comparison::exchanged`;
   - `NotEqual` is not `!Equal`: a call that is an error, such as a sum with a
     non-numeric operand, is `TestOutcome::Error` for both, and `Void` operands
     fail both.
@@ -64,19 +79,39 @@ regressions, and they rarely show up in a small test.
     `rete/search.rs` decides that for negated and existential nodes.
 
 - **Scoping in negated groups.** Variables bound only inside `not` / `exists` /
-  NCC subnetworks must not become visible to later patterns. Only the positive
-  branch extends `bound_vars` in `compiler.rs`, and NCCs work on a clone of the
-  bound set.
+  NCC subnetworks must not become visible to later patterns. Only `Scope::add_pattern`
+  extends the `Scope` in `compiler.rs`, for a positive pattern, and groups work on a
+  clone of it.
+- **What a group is tied to.** `note_pattern` and `note_tests` note all that conditions
+  read and refer to, in the order of CLIPS. If a group starts with another group, they
+  go through the whole outer one before it has nodes (`look_ahead`), because CLIPS
+  compares the inner one on that too, so nothing else may note a read.
+- **Which rules use a node.** No rule ends inside a group, so the terminals below a node
+  are not all of its rules. Code that needs them follows an NCC partner to its node
+  (`rules_below`).
+- **A token holds only what its own join binds** (`Token::values`). Rules share joins,
+  so a join can bind what any number of them read. A token that copied what the
+  tokens before it hold, or what other rules bind, would make memory, snapshots and
+  the assertion of a fact quadratic in the number of rules. Tests and hosts look the
+  rest up through `TokenStore::value`, and a rule gets the values that it reads by
+  its own numbers (`RuleVariables`).
+- **One copy of a large value.** Rules that differ only in a test CE have joins of
+  their own, so a value that each token copied would take facts x width x rules. Tokens
+  get what they bind from `FactValues` (`fact_values.rs`), through `bind_values`. A copy
+  that a test needs is only made if that test reads the value. `FactValues` keeps
+  nothing alive, but it must forget a fact before the fact's ID can mean something else,
+  and when rules go, the facts that no pattern matches any more.
 - **Failure-atomic rule installation.** Every fallible step (validation,
   variable map, node budget) runs before the network is mutated. A new `?` or
   early error return after node construction has started can leave a half-built
   network behind.
-- **No counter wraparound.** `ActivationSeq`, `block_order`, NCC parent ranks,
-  timestamps and node IDs use checked arithmetic. On exhaustion each one either
-  rebases every live holder, suspended ones included, or panics with a
-  documented message.
+- **No counter wraparound.** `ActivationSeq`, `block_order`, timestamps and node
+  IDs use checked arithmetic. On exhaustion each one either rebases every live
+  holder, suspended ones included, or panics with a documented message. The clock of the
+  tokens (`TokenStore::tick`) and the ranks of `NccMemory` count up from 0 in steps of
+  one, and restore validation keeps them below `MAX_TOKEN_COUNTER`.
   - Beta `NodeId`s are never recycled: they are the creation chronology behind
-    "newest subscriber first" and `installation_frontier`. Neither are the
+    "newest subscriber first" and the priming of late rules. Neither are the
     numbers in `pattern_network.rs`, which order patterns.
   - User-input and restore paths use the `try_*` forms (for example
     `FactBase::try_assert_fact`, because `assert_fact` panics).
@@ -84,16 +119,28 @@ regressions, and they rarely show up in a small test.
   `NodeId` or `RuleId` must be cleaned up in all three of `retract_fact`,
   `remove_rules` (including alpha-memory remapping) and `clear_working_memory`.
   It must also be covered by `validate_consistency`. Existing holders show the
-  scale: agenda indexes, beta variable indexes, negative/exists/NCC maps (with
-  `block_order` and `primary_result`) and NCC batches.
+  scale: agenda indexes, the terminals of the rules, beta variable indexes,
+  `late_orders`, token births and entries,
+  negative/exists maps (with `block_order` and `support_order`) and the parents,
+  groups and holding results of NCC memories.
 - **Snapshot state is untrusted input** (`snapshot.rs`).
   - A new field that is not derived, marked `serde(skip)` or given a silent
     `serde(default)`, loses data on restore.
   - A new persisted field without validation lets crafted bytes panic or corrupt
     the engine.
+  - What tokens hold of their facts, what the groups of an NCC node read, and their keys
+    are not persisted. `ReteNetwork::restore` finds them in the facts, the subnetwork and
+    the tokens before anything else is checked. It has to find every read of a condition,
+    so a node that starts to read something in a new way has to be known there, and it
+    has to share what the live network shares, or a restored engine needs more memory.
+    What it copies can be much larger than the snapshot, so it is charged by its size
+    (`Storage`) as well as by the work.
+  - A check that looks at each node on its own takes rules x matches, since rules that
+    differ in a test CE have nodes of their own. What these nodes have in common is
+    checked once (`Comparisons`, `GroupMembers`).
   - Persisted derived indexes must equal a from-scratch rebuild exactly
     (membership, order, no empty buckets). Otherwise `Engine::serialize`, which
-    runs the same restore validation on the live engine before encoding, fails,
+    restores an engine from its bytes before it returns them, fails,
     and a live engine cannot be saved at all.
 - **`AgendaKey` / `StrategyOrd` field order is semantics** (`agenda.rs`, derived
   `Ord`). Reordering fields, inserting one before `seq`, or ending the key on
@@ -112,24 +159,49 @@ regressions, and they rarely show up in a small test.
   The split search in `sequence.rs` goes by captures, of which a pattern can have
   thousands, so it keeps its place in a list. A list of matches that waits to
   enter the network, such as `Arriving::splits`, stays in proportion to the
-  tokens.
+  tokens, and so do the splits that nodes keep for each other (`FoundFacts`).
 - **The limit on partial matches.** Tokens and activations are only created after
-  `admits_partial_match`, in `store_token` and at terminals. The facts that a
-  negative or exists memory lists take as much memory, so they are only added
-  after `admits_listed_facts`, and `release_listed_facts` follows every way in
-  which they go; `validate_consistency` compares the count. When either refuses, the
-  network drops all its matches, so whatever is still propagating must find its
-  token gone and end: nothing may create or index state for a token it no longer
-  finds. Without a limit the check is one branch.
+  `admits_partial_match`, in `store_token` and at terminals. Any number of rules can
+  share the parent of a node, so whatever the node keeps for the parent's tokens has
+  to count as well: the facts that a negative or exists memory lists, and the
+  partial matches and results in an `NccMemory`. A partial match counts once there,
+  whether it is open, held or barred, so a result that takes over what another one
+  held changes nothing. These are only added after `admits_listed_facts`, and
+  `release_listed_facts` follows every way in which they go; `validate_consistency`
+  compares the count. A `LateOrder` does not count. It has a fixed size, and only the
+  installation of a rule adds one. When either check refuses, the network drops all
+  its matches, so whatever is still propagating must find its token gone and end:
+  nothing may create or index state for a token it no longer finds. Without a limit
+  the check is one branch.
+- **Equal keys mean equal tests.** Rules share a node by its `NodeKey` (`compiler.rs`),
+  whose `matching` holds the tests of a join as CLIPS builds them
+  (`CompilablePattern::join_key`). That does not say how a test runs, so its form,
+  native or evaluated, must follow from it alone: not from whether a rule writes it as a
+  constraint or a test CE, on which field, or with which slots beside it. The key holds
+  the native tests as well, and restoring a snapshot compares them with those of the
+  node. A rule with other native tests therefore gets a join of its own, which changes
+  the order of ties. `tests/shared_joins.rs` in the runtime lists conditions that CLIPS
+  shares or not; get new rows from `(watch compilations)` in CLIPS. A key can hold long
+  expressions, and removing a rule can move all keys, so hashing one must not go
+  through these.
+- **Late nodes share what they copied.** The node of a rule that is added later has
+  an order of its own for the matches that were there. It leads to the order that it
+  was copied from (`LateOrder::copied`), also if that node has been removed. No node
+  may keep something for each rule or match before it, in memory or in a snapshot,
+  and a fact that enters it must not go through all the orders behind it
+  (`BetaMemory::arrange`): with one fact and one rule after another, either is
+  quadratic.
 - **The beta root token.** The beta root memory holds exactly one permanent
   empty-prefix token (`seed_root_token`), and `validate_consistency` requires
   it, unless the limit on partial matches was exceeded. Nothing may retract or
   cascade-remove it. A leading `not`, `exists`, `test` or NCC, and an empty-LHS
   rule, start matching only from a left activation by that token:
-  `activate_root_children` at installation and `prime_cleared` on reset. A path
-  that skips either leaves those rules silently never firing. Between
-  `clear_matches` and `prime_cleared`, `unprimed` lists the
-  root's children that wait for it.
+  `prime_rule` at installation and `prime_cleared` on reset. A path that skips
+  either leaves those rules silently never firing. Between `clear_matches` and
+  `prime_cleared`, `unprimed` lists the root's children that wait for it. Whatever
+  happens to their blockers until then, a negation among them passes nothing on. If its
+  test CEs fail when it is primed, it is `barred`: as in CLIPS, no fact changes that
+  before the next reset.
 
 ## Always check
 
@@ -144,9 +216,17 @@ regressions, and they rarely show up in a small test.
     current output, so fixing one means editing or removing it;
   - an update to the "Activation Ordering Contract" in `docs/compatibility.md`.
 - **Online installation.** New node kinds or memories must be populated when
-  facts already exist (`backfill_memory`, `request_index`, `request_var_index`,
-  `initialize_beta_frontier`). Tests should assert facts _before_ loading the
-  rule.
+  facts already exist (`request_index`, `request_var_index`, `rete/install.rs`).
+  `replay_facts` sends the facts through the new pattern nodes one by one, and no
+  join may see a match of a new pattern before that, although its alpha memory
+  can hold the fact already. The opposite goes for a pattern node that an older
+  rule has: whatever memory the new rule reads there, `prime_upward` must find all
+  matches in it, and no test of the pattern may run again. Tests should assert
+  facts _before_ loading the rule.
+- **One turn for a pattern node.** A match enters all nodes below a pattern node in
+  one turn, newest first, whichever of the node's alpha memories they read
+  (`end_patterns`, `enter_pattern`). Every memory must hold it before the first
+  node is entered.
 - **Per-fact or per-token loops.** Check new loops against
   `crates/ferric-rules/tests/scaling_tests.rs`. Those tests are `#[ignore]`, but
   the `scaling.yml` workflow runs `just scaling-check` on PRs to `main` that
@@ -160,9 +240,11 @@ regressions, and they rarely show up in a small test.
   protocol" in `verification/verus/negative_memory.rs`, `exists_memory.rs` and
   `ncc_memory.rs`, and in the abstractions of `beta_memory.rs`. For example:
   `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
-  for each new block order, `set_satisfied` only after `add_support`, and a
-  token's own bindings passed to `insert_indexed` / `remove_indexed`. Only
-  `bind_matched_facts` may add a binding to stored tokens, with
-  `index_late_binding` for every member of each memory that holds them. A new or
+  for each new block order, `set_satisfied` only after `add_support`, a token's
+  own group key when it enters an `NccMemory`, `release_next` for every
+  result that held matches, until it returns none, and what the token store holds for
+  a token passed to `insert_indexed` / `remove_indexed`, so a token leaves the store
+  after its memories. Only `bind_late_values` may add a value to stored tokens, before
+  any memory is asked to index it. A new or
   changed call to a memory operation must keep them, even when no function a
   model cites changes.

@@ -7,36 +7,29 @@ gaps and exact Ferric observations; `.out` always records CLIPS 6.30 behavior.
 A future fix must remove/update its manifest characterization.
 
 The fixes for #320 to #346 resolved the gaps listed below. The manifest still
-characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences),
-ten [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
+characterizes four [accepted permanent output/format divergences](../../../docs/compatibility.md#accepted-utf-8-and-format-divergences)
+and fourteen [CLIPS 6.30 condition defects](../../../docs/compatibility.md#clips-630-condition-defects)
 that Ferric does not copy ([#484](https://github.com/plx/ferric-rules/issues/484), and
 [#522](https://github.com/plx/ferric-rules/issues/522) for
 [two multislots with two multifields each](patterns/522_gap_two_multislots_with_two_multifields.clp)),
 one case of [an action with an evaluation error](procedural/546_gap_action_with_an_error.clp),
 which CLIPS completes and Ferric [does not](../../../docs/compatibility.md#rhs-evaluation-errors),
-two of [sequence expansions that CLIPS handles wrongly](../../../docs/compatibility.md#multifield-functions),
+and two of [sequence expansions that CLIPS handles wrongly](../../../docs/compatibility.md#multifield-functions),
 [nested in an operand](stdlib/546_gap_nested_sequence.clp) and
 [empty in a fact query](queries/546_gap_empty_sequence_in_a_query.clp)
-([#546](https://github.com/plx/ferric-rules/issues/546) for all three), and six equal-salience tie cases. Three involving identical negative/NCC joins record the explicit
-node-sharing boundary left out of [#400](https://github.com/plx/ferric-rules/issues/400);
-the supported shared-positive and blocker-history ordering cases conform. One
-further pre-existing multi-pattern `exists` case records a different network
-topology for independent supports, and one nested NCC case records a transient
-refire that CLIPS performs and Ferric avoids. A sixth tie case records the reset order after the
-oldest of several rules with [the same leading condition is redefined](agenda/485_gap_redefined_first_join_depth.clp),
-tracked in [#479](https://github.com/plx/ferric-rules/issues/479). Historical issue descriptions
-below are not a substitute for its exact observations.
+([#546](https://github.com/plx/ferric-rules/issues/546) for all three).
+Three of the condition defects concern rules that are added over existing facts.
 
-Two auto-focus cases added with [#398](https://github.com/plx/ferric-rules/issues/398)
-record a related late-installation boundary, now tracked in
-[#480](https://github.com/plx/ferric-rules/issues/480):
-[fresh NCC history](modules/398_gap_late_ncc_fresh_parent_first.clp) misses a
-transient focus push from earlier fact order, and a blocked
-[`exists (and ...)` holding a `not`](modules/398_gap_late_exists_conjunction_negation.clp)
-makes a push CLIPS does not. Shared-prefix (with or without a trailing test),
-shared-join, shared-entry, and tested-subnetwork late installation, ordinary
-activation hooks, and a test CE after an NCC that then blocks have separate
-conforming coverage.
+The equal-salience ties of [#400](https://github.com/plx/ferric-rules/issues/400)
+that depend on shared negative joins and on groups of conditions conform since
+[#479](https://github.com/plx/ferric-rules/issues/479), and the focus history of
+late rules since [#480](https://github.com/plx/ferric-rules/issues/480). Two orders
+remain: that of
+[rules that place the `$?` of one pattern differently](patterns/479_gap_join_shared_across_places_of_a_multifield_breadth.clp),
+and that of the matches that a `not` releases if a
+[call decides in which way a fact blocks them](patterns/479_gap_split_that_a_call_decides_on.clp).
+Historical issue descriptions below are not a substitute for the exact observations
+in the manifest.
 
 One [#483](https://github.com/plx/ferric-rules/issues/483) case preserves the
 explicit limit of four nested quantifiers, with its CLIPS golden and the exact,

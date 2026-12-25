@@ -2,7 +2,7 @@
 //!
 //! What is proved, on the production code:
 //!
-//! * `unlinked_token_lifecycle`: for tokens without facts or parents, and
+//! * `unlinked_token_lifecycle_*`: for tokens without facts or parents, and
 //!   for both removal orders, `remove` returns the token exactly once (a
 //!   second removal and `get` return `None`), the other token is untouched,
 //!   a cascade from a childless token removes exactly that token, a reused
@@ -36,7 +36,7 @@
 //! fact-index harness ran for over eleven minutes). Invariant preservation
 //! by `insert`, `remove` and `remove_cascade` for arbitrary stores,
 //! "cascade removes exactly the descendants", "fact retraction
-//! (`tokens_containing` + `retraction_roots` + cascades) removes exactly
+//! (`tokens_containing` + `retraction_roots` + subtrees) removes exactly
 //! the tokens whose parent chain holds the fact", and "`collect_all_facts`
 //! returns the facts of the live parent chain, root first" are proved
 //! unboundedly on a model in verification/verus/core_stores_token_store.rs
@@ -49,7 +49,7 @@ use slotmap::KeyData;
 fn token(fact: Option<FactId>, parent: Option<TokenId>) -> Token {
     Token {
         fact,
-        bindings: BindingSet::new(),
+        values: BoundValues::new(),
         parent,
         owner_node: NodeId(0),
     }
@@ -63,10 +63,14 @@ fn fact_id(raw: u64) -> FactId {
 fn unlinked_lifecycle(remove_first: bool) {
     let mut store = TokenStore::new();
     // Replace (without dropping, see the module documentation) the default
-    // slot map with one that never reallocates in this harness.
+    // slot maps with ones that never reallocate in this harness.
     std::mem::forget(std::mem::replace(
         &mut store.tokens,
         SlotMap::with_capacity_and_key(4),
+    ));
+    std::mem::forget(std::mem::replace(
+        &mut store.births,
+        slotmap::SecondaryMap::with_capacity(4),
     ));
     let a = store.insert(token(None, None));
     let b = store.insert(token(None, None));
@@ -94,11 +98,17 @@ fn unlinked_lifecycle(remove_first: bool) {
     std::mem::forget(store);
 }
 
-/// Tokens without facts or parents: exact, idempotent removal.
+/// Tokens without facts or parents: exact, idempotent removal. (Both orders in
+/// one harness ran out of memory at 9 GB.)
 #[kani::proof]
 #[kani::unwind(4)]
-fn unlinked_token_lifecycle() {
+fn unlinked_token_lifecycle_oldest_first() {
     unlinked_lifecycle(true);
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn unlinked_token_lifecycle_newest_first() {
     unlinked_lifecycle(false);
 }
 

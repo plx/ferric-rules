@@ -1161,7 +1161,7 @@ fn live_engine_reentrant_output_copy_is_rejected() {
 // ---------------------------------------------------------------------------
 
 /// `FerricSerializationFormat::from_raw` accepts exactly the documented C
-/// values (engine.rs:2719-2746, ferric.h `FERRIC_SERIALIZATION_FORMAT_*`
+/// values (engine.rs:2718-2745, ferric.h `FERRIC_SERIALIZATION_FORMAT_*`
 /// assertions): 1 is JSON and 2 is CBOR; every other `u32`, including the
 /// removed codec values 0, 3 and 4, is rejected. Accepted values round-trip
 /// (`as u32`) and map to the runtime format of the same name.

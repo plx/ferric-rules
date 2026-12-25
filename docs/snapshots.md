@@ -27,7 +27,17 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 22. ASCII symbols and strings are stored as text, like UTF-8
+The current schema is 23. Rules share the joins that they share in CLIPS, and a
+snapshot retains what each of them needs from a shared join: which variables it
+binds, which rules a constraint or test CE belongs to, which partial matches a
+result of a negated or existential group holds, what a group is compared on because it
+starts another group, in which order a rule that was
+added over existing facts visits the older matches, and when these reached its joins.
+What a partial match holds of its facts is left out, since restoration finds it in the
+facts. Schema 22 stored a network of
+other joins and is rejected with `UnsupportedVersion(22)`.
+
+ASCII symbols and strings are stored as text, like UTF-8
 ones, and restoration rejects text that is not ASCII. The stored declarations of
 ordered relations name every module that uses one, because each of them can
 conflict with an import. Schema 21 stored ASCII text as arrays of numbers and only
@@ -47,8 +57,7 @@ such constraints for each partial match and is rejected with
 `UnsupportedVersion(19)`.
 
 A join records whether later patterns read the address
-of its fact, and its matches then store that address, which restoration checks
-against the fact and the working-memory epoch. Schema 18 compiled a field that
+of its fact, and its matches then hold that address. Schema 18 compiled a field that
 reads one into a new variable that matches any value, and is rejected with
 `UnsupportedVersion(18)`.
 
@@ -178,7 +187,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`22`) |
+| 8–9 | Little-endian schema version (`23`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -205,6 +214,11 @@ or small integers. The step limit mainly bounds forged payloads of one-byte
 elements. `Engine::serialize` reports either limit as `LimitExceeded`.
 Declared collection lengths do not control allocation capacity, and one above the
 byte cap is rejected before any element is read.
+
+A snapshot has the tests of a condition twice: as the rule evaluates them, and as
+CLIPS compares them, which decides what a rule that is loaded later can share. The
+second form is compact, but rules with many test CEs and constraints reach the byte cap
+at a smaller size of source than others.
 Regression tests cover 50,000 runtime-asserted two-slot
 template facts, 5,000 pending indexed join matches, and a 2,500-rule base in both
 JSON and CBOR, and facts of repeated symbols close to the byte cap in both.
@@ -228,7 +242,7 @@ matching, a bound field that rejects a value prunes every split sharing it:
 `(key ?a) (key ?b) (not (lst $? ?a $? ?b $?))` costs at most about two passes
 over the list for each pair of keys, provided the list does not repeat them.
 Each capture length the split search tries is charged, plus the size of the fact
-whenever a test or binding copies a capture. A join that compares a capture with
+whenever a test copies a capture. A join that compares a capture with
 a bound multifield of the same length is charged for each value it reads, up to
 the first difference, plus one operation per 64 bytes of equally long strings.
 That search still
@@ -239,9 +253,18 @@ validation of a negated or existential multifield pattern searches every fact
 in its alpha memory for every parent token, up to about tokens × facts × splits
 per fact: `(tag ?t) (exists (item (tags $? ?t $?)))` with four-value lists fails
 to save at about 530 tags and 530 items, matching or not.
-Graph validation has a 10,000,000-operation work allowance and a separate equal
-allowance for compiler-cache validation. It charges cross-products and test/index
-widths before evaluating them. Engines with expensive validation or large stored
+Graph validation has a 10,000,000-operation work allowance. Compiler-cache validation
+has a separate equal one, and so has the work before validation that finds what a
+snapshot leaves out: the values of the partial matches and what the groups of
+conditions depend on. What that finds is also limited to 64 MiB of estimated storage,
+including the text of strings, because any number of partial matches can hold a part of
+the same fact: a list of N fields that matches `(l $?a ?x $?b)` takes about N²
+values. A value is charged before it is copied, and a short multifield with room for
+eight fields, so patterns that bind many multislots can reach this limit before that on
+bytes. Validation charges cross-products and
+test/index widths before evaluating them. Rules that differ only in a test CE have
+conditions of their own in the network, but matches are compared and groups are looked at
+once for all of them. Engines with expensive validation or large stored
 state can exceed these persistence bounds; their direct engine API remains usable.
 
 An engine that has discarded its partial matches because they exceeded
@@ -249,8 +272,9 @@ An engine that has discarded its partial matches because they exceeded
 until a reset succeeds. A snapshot with more partial matches than its limit is
 rejected as `InvalidState`.
 
-Writes use a bounded output buffer and the same read limits before returning
-bytes. JSON explicitly rejects non-finite floats. Recommended CBOR preserves
+Writes use a bounded output buffer. Before they return bytes, they restore an engine
+from these with all limits and checks of a read, so what has been saved can be restored.
+JSON explicitly rejects non-finite floats. Recommended CBOR preserves
 NaN payload bits, infinities, negative zero, and signed 64-bit integers.
 Host-owned `ExternalAddress` identities, including nested values, are unsupported
 and rejected rather than changed to null.
@@ -260,10 +284,14 @@ and rejected rather than changed to null.
 Restoration checks symbol pools and value references; fact identities,
 timestamps and indexes; template slot types, allowed values, ranges,
 cardinalities, defaults and indexes; module and construct ownership; runtime
-rule metadata; graph ancestry and memory ownership; exact positive joins and
-their bindings; complete negative/exists support and NCC ownership; the numbers,
-branches and subscribers of pattern nodes; token reverse indexes; activation
-identity, chronology, recency and strategy keys; and compiler-cache references.
+rule metadata; graph ancestry and memory ownership; exact positive joins;
+the variables and tests of shared joins, that each rule finds all
+variables that its tests and actions read, and that it owns the tests that it uses and
+no others; complete negative/exists support and NCC
+ownership; the numbers, branches and subscribers of pattern nodes, and which of
+them came after some facts; token reverse indexes; activation identity,
+chronology, recency and strategy keys; and compiler-cache references, with the
+symbols and templates that the tests there name.
 The splits retained for a constraint must divide their fact, pass the constant
 tests and be in the order in which they were found. It rejects unfinished
 predicate work. Historical predicate outcomes are retained, since re-evaluating
@@ -279,8 +307,7 @@ Decoding creates a separate engine; an error cannot partially replace the caller
 existing engine. Callers receive owned errors distinguishing legacy data, unknown
 version/capabilities, wrong format, limits, checksum failure, codec failure, and
 invalid restored state. Byte, decode-step, nesting, and validation-work overruns
-return `SerializationError::LimitExceeded` on both reads and writes, including
-the write-side read-back check. Invalid references and graph relationships remain
+return `SerializationError::LimitExceeded` on both reads and writes. Invalid references and graph relationships remain
 `InvalidState`, and malformed codec input remains `Decode`. The C and language
 bindings preserve useful diagnostics through their existing snapshot error
 categories.

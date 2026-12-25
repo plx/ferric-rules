@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::alpha::{ConstantTest, ConstantTestType};
+use crate::binding::field;
 use crate::fact::{OrderedFact, TemplateFact};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
 use crate::{Comparison, ComparisonOp, FerricString, StringEncoding, SymbolTable};
@@ -38,27 +39,16 @@ fn pair_plan() -> SequencePattern {
     ])
 }
 
-fn parent(values: impl IntoIterator<Item = Value>) -> BindingSet {
-    let mut bindings = BindingSet::new();
-    for (index, value) in values.into_iter().enumerate() {
-        bindings.set(VarId(u16::try_from(index).unwrap()), ValueRef::new(value));
-    }
-    bindings
+fn parent(values: impl IntoIterator<Item = Value>) -> BoundValues {
+    let values = values.into_iter().map(ValueRef::new);
+    values.map(Some).collect()
 }
 
-fn equality(slot: SlotIndex, variable: u16) -> JoinTest {
+fn equality(slot: SlotIndex, index: u32) -> JoinTest {
     JoinTest {
         alpha_slot: slot,
-        beta_var: VarId(variable),
+        beta_var: field(index),
         test_type: JoinTestType::Equal,
-    }
-}
-
-fn logical_slot(plan: &SequencePattern, index: usize) -> SlotIndex {
-    if plan.is_ordered() {
-        SlotIndex::Ordered(index)
-    } else {
-        SlotIndex::Template(index)
     }
 }
 
@@ -67,35 +57,27 @@ fn logical_slot(plan: &SequencePattern, index: usize) -> SlotIndex {
 fn assert_equivalent(
     fact: &Fact,
     plan: &SequencePattern,
-    parent: &BindingSet,
+    parent: &BoundValues,
     tests: &[JoinTest],
 ) -> Vec<SmallVec<[usize; 2]>> {
     let mut expected = Vec::new();
     let _ = plan.search(fact, &mut |event| {
         if let SplitEvent::Match(split) = event {
-            if evaluate_join_fields(|slot| split.get(slot), Some(parent), tests) {
+            if evaluate_join_fields(|slot| split.get(slot), parent, tests) {
                 let values: Vec<_> = (0..plan.logical_width())
-                    .map(|index| split.get(logical_slot(plan, index)).unwrap().clone())
+                    .map(|index| split.get(SlotIndex::Ordered(index)).unwrap().clone())
                     .collect();
                 expected.push((split.lengths.clone(), values));
             }
         }
         ControlFlow::<()>::Continue(())
     });
-    let extracted: Vec<_> = (0..plan.logical_width())
-        .map(|index| {
-            (
-                logical_slot(plan, index),
-                VarId(u16::try_from(index + 8).unwrap()),
-            )
-        })
-        .collect();
-    let search = |after: Option<&[usize]>, size| {
-        sequence_matches(fact, parent, tests, &extracted, plan, after, size)
-    };
+    let search =
+        |after: Option<&[usize]>, size| sequence_matches(fact, parent, tests, plan, after, size);
     let SplitMatches {
         matches: actual,
         next,
+        ..
     } = search(None, usize::MAX);
     assert_eq!(next, 0);
     // A search that stops and goes on finds the same splits.
@@ -106,39 +88,29 @@ fn assert_equivalent(
             let batch = search(after.map(SmallVec::as_slice), size);
             assert!(batch.matches.len() <= size);
             assert_eq!(batch.next > 0, batch.matches.len() == size);
-            resumed.extend(batch.matches.into_iter().map(|(_, lengths)| lengths));
+            resumed.extend(batch.matches);
             if batch.next == 0 {
                 break;
             }
         }
-        let all: Vec<_> = actual.iter().map(|(_, lengths)| lengths.clone()).collect();
-        assert_eq!(resumed, all, "{fact:?}, {tests:?}");
+        assert_eq!(resumed, actual.to_vec(), "{fact:?}, {tests:?}");
     }
     assert_eq!(actual.len(), expected.len(), "{fact:?}, {tests:?}");
-    for ((bindings, lengths), (expected_lengths, values)) in actual.iter().zip(&expected) {
+    let id = slotmap::SlotMap::<FactId, ()>::with_key().insert(());
+    let mut fact_values = FactValues::default();
+    for (lengths, (expected_lengths, values)) in actual.iter().zip(&expected) {
         assert_eq!(lengths, expected_lengths, "split order changed");
-        for ((_, variable), expected) in extracted.iter().zip(values) {
-            assert!(bindings.get(*variable).unwrap().structural_eq(expected));
-        }
-        for (index, expected) in parent.as_ref().iter().enumerate() {
-            let actual = bindings.get(VarId(u16::try_from(index).unwrap()));
-            match (actual, expected) {
-                (Some(actual), Some(expected)) => assert!(actual.structural_eq(expected)),
-                (None, None) => {}
-                _ => panic!("parent binding changed"),
-            }
+        let places = plan.places(lengths);
+        assert_eq!(places.len(), values.len());
+        for (place, expected) in places.into_iter().zip(values) {
+            let actual = fact_values.get(id, fact, place).unwrap();
+            assert!(actual.structural_eq(expected));
         }
         let split = plan.project(fact, lengths).unwrap();
         assert!(split_matches(&split, parent, tests, plan));
     }
-    let token = Token {
-        fact: None,
-        bindings: parent.clone(),
-        parent: None,
-        owner_node: NodeId(0),
-    };
     assert_eq!(
-        any_split_matches(fact, &token, tests, plan),
+        any_split_matches(fact, parent, tests, plan),
         !expected.is_empty()
     );
     expected.into_iter().map(|(lengths, _)| lengths).collect()
@@ -218,7 +190,7 @@ fn prefix_joins_share_typed_numeric_and_offset_semantics() {
         for test_type in all_comparisons() {
             let test = JoinTest {
                 alpha_slot: SlotIndex::Ordered(1),
-                beta_var: VarId(0),
+                beta_var: field(0),
                 test_type,
             };
             assert_equivalent(&fact, &plan, &parent, &[test]);
@@ -244,7 +216,7 @@ fn joins_against_captures_keep_empty_and_nested_multifield_values() {
     for prefix in [vec![], vec![nested], source] {
         let parent = parent([multifield(prefix), Value::Integer(4)]);
         let matched = assert_equivalent(&fact, &plan, &parent, &tests);
-        if let Value::Multifield(bound) = &**parent.get(VarId(0)).unwrap() {
+        if let Value::Multifield(bound) = &**parent.held(field(0)).unwrap() {
             assert_eq!(matched.len(), usize::from(bound.len() < 3));
         }
     }
@@ -286,17 +258,17 @@ fn prefix_joins_preserve_independent_template_segments_and_deferred_any_tests() 
             },
         ],
         tests: vec![ConstantTest {
-            slot: SlotIndex::Template(1),
+            slot: SlotIndex::Ordered(1),
             test_type: ConstantTestType::Any(vec![
                 vec![ConstantTest {
-                    slot: SlotIndex::Template(1),
-                    test_type: ConstantTestType::EqualSlot(SlotIndex::Template(5)),
+                    slot: SlotIndex::Ordered(1),
+                    test_type: ConstantTestType::EqualSlot(SlotIndex::Ordered(5)),
                 }],
                 vec![ConstantTest {
-                    slot: SlotIndex::Template(1),
+                    slot: SlotIndex::Ordered(1),
                     test_type: ConstantTestType::CompareSlot(
                         Comparison::new(ComparisonOp::Equal, 0, -1),
-                        SlotIndex::Template(5),
+                        SlotIndex::Ordered(5),
                     ),
                 }],
             ]),
@@ -304,12 +276,12 @@ fn prefix_joins_preserve_independent_template_segments_and_deferred_any_tests() 
     };
     assert!(plan.validate().is_ok());
     assert_eq!(
-        assert_equivalent(&fact, &plan, &BindingSet::new(), &[]).len(),
+        assert_equivalent(&fact, &plan, &BoundValues::new(), &[]).len(),
         3
     );
     let tests = [
-        equality(SlotIndex::Template(1), 0),
-        equality(SlotIndex::Template(5), 1),
+        equality(SlotIndex::Ordered(1), 0),
+        equality(SlotIndex::Ordered(5), 1),
     ];
     for first in 0..=3 {
         for second in 0..=4 {
@@ -343,7 +315,7 @@ fn complete_prefix_rejects_invalid_selectors_and_missing_bindings_without_steps(
         assert!(assert_equivalent(
             &fact,
             &plan,
-            &BindingSet::new(),
+            &BoundValues::new(),
             &[equality(SlotIndex::Ordered(0), 0)]
         )
         .is_empty());
@@ -353,7 +325,7 @@ fn complete_prefix_rejects_invalid_selectors_and_missing_bindings_without_steps(
 fn steps_and_matches(
     fact: &Fact,
     plan: &SequencePattern,
-    parent: &BindingSet,
+    parent: &BoundValues,
     tests: &[JoinTest],
     prune: bool,
 ) -> (usize, usize) {
@@ -368,7 +340,7 @@ fn steps_and_matches(
             match event {
                 SplitEvent::Step => steps += 1,
                 SplitEvent::Match(split) => {
-                    if prune || evaluate_join_fields(|slot| split.get(slot), Some(parent), tests) {
+                    if prune || evaluate_join_fields(|slot| split.get(slot), parent, tests) {
                         matches += 1;
                     }
                 }
@@ -560,7 +532,7 @@ fn capture_join_tests_match_materialized_multifield_semantics() {
             for slot in [SlotIndex::Ordered(0), SlotIndex::Ordered(2)] {
                 let test = JoinTest {
                     alpha_slot: slot,
-                    beta_var: VarId(0),
+                    beta_var: field(0),
                     test_type,
                 };
                 assert_equivalent(&fact, &plan, &parent, &[test]);

@@ -36,7 +36,7 @@ fn fact(n: u32) -> FactId {
 #[kani::unwind(5)]
 fn exists_empty_memory_removals_are_noops() {
     let mut mem = ExistsMemory::new(ExistsMemoryId(0));
-    assert_eq!(mem.remove_support(tok(1), fact(1)), (0, false));
+    assert_eq!(mem.remove_support(tok(1), fact(1), 0), (0, false));
     assert_eq!(mem.remove_satisfied(tok(1)), None);
     mem.remove_parent_token(tok(1));
     assert_eq!(mem.support_count(tok(1)), 0);

@@ -3,11 +3,13 @@
 //! Tokens represent partial matches through the beta network. They have stable
 //! identities to support efficient retraction and cascading deletes.
 
+use std::cell::{Cell, RefCell};
+
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
 
-use crate::binding::BindingSet;
+use crate::binding::{BoundField, ValueRef};
 use crate::fact::FactId;
 
 /// Identifier for a node in the Rete network.
@@ -24,16 +26,164 @@ slotmap::new_key_type! {
 ///
 /// Each token stores only the single fact matched at *this* level of the
 /// network (or `None` for pass-through tokens created by Negative/NCC/Exists
-/// nodes). The complete fact list can be reconstructed by walking the parent
-/// chain via [`TokenStore::collect_all_facts`].
+/// nodes) and what its join binds of that fact. The complete fact list can be
+/// reconstructed by walking the parent chain via
+/// [`TokenStore::collect_all_facts`], and [`TokenStore::value`] finds there what
+/// earlier joins bind.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Token {
     /// The fact matched at this level, or `None` for pass-through tokens.
     pub fact: Option<FactId>,
-    pub bindings: BindingSet,
+    /// What the join of this level binds, in its order. A value is missing if the
+    /// fact does not have the field. Snapshots leave this out, as it is in the fact
+    /// ([`ReteNetwork::restore`](crate::ReteNetwork::restore)).
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    pub values: BoundValues,
     pub parent: Option<TokenId>,
     pub owner_node: NodeId,
+}
+
+/// What one join binds of a fact.
+pub type BoundValues = SmallVec<[Option<ValueRef>; 2]>;
+
+/// What a join test reads of the partial match on its left.
+pub(crate) trait HeldValues {
+    fn held(&self, field: BoundField) -> Option<&ValueRef>;
+}
+
+/// The start of a rule, before any fact.
+impl HeldValues for () {
+    fn held(&self, _field: BoundField) -> Option<&ValueRef> {
+        None
+    }
+}
+
+/// Values without a network, for tests of functions that only read them.
+#[cfg(any(test, kani))]
+impl HeldValues for BoundValues {
+    fn held(&self, field: BoundField) -> Option<&ValueRef> {
+        self.get(field.index as usize)?.as_ref()
+    }
+}
+
+/// The values of a token and of those that it extends.
+#[derive(Clone, Copy)]
+pub(crate) struct TokenValues<'s> {
+    store: &'s TokenStore,
+    token: &'s Token,
+}
+
+impl<'s> TokenValues<'s> {
+    /// Read many of the values, those of the latest joins first.
+    pub(crate) fn cursor(self) -> ValueCursor<'s> {
+        ValueCursor {
+            values: self,
+            at: self.token,
+        }
+    }
+}
+
+/// Goes back through a partial match while it reads what this holds, so that all the
+/// values of a rule take only one way through its conditions.
+pub(crate) struct ValueCursor<'s> {
+    values: TokenValues<'s>,
+    at: &'s Token,
+}
+
+impl<'s> ValueCursor<'s> {
+    pub(crate) fn read(&mut self, field: BoundField) -> Option<&'s ValueRef> {
+        // Each join has a greater number than those before it.
+        if self.at.owner_node.0 < field.node.0 {
+            self.at = self.values.token;
+        }
+        while self.at.owner_node != field.node {
+            self.at = self.values.store.before(self.at)?;
+        }
+        self.at.values.get(field.index as usize)?.as_ref()
+    }
+}
+
+impl HeldValues for TokenValues<'_> {
+    #[inline]
+    fn held(&self, field: BoundField) -> Option<&ValueRef> {
+        self.store.value_from(self.token, field)
+    }
+}
+
+/// The values of a partial match for the tests of a node.
+///
+/// A node can compare a field with any number of variables, as in `?y&~?a&~?b&~?c`. They
+/// come in the order of the tests, and the way back to the join that binds one can be as
+/// long as the rule. If tests read values from far back, this remembers the way, so that
+/// it is gone once for all of them. Most rules are short, and there each value is looked
+/// up on its own.
+pub(crate) struct TestValues<'s> {
+    values: TokenValues<'s>,
+    /// Whether something has been read from far back.
+    far: Cell<bool>,
+    /// The tokens from [`Self::NEAR`] steps back on, as far as they have been needed.
+    way: RefCell<SmallVec<[&'s Token; 8]>>,
+    /// The place in `way` that has been read last.
+    last: Cell<usize>,
+}
+
+impl<'s> TestValues<'s> {
+    const NEAR: usize = 4;
+
+    fn token_of(&self, node: NodeId) -> Option<&'s Token> {
+        // Each join has a greater number than those before it.
+        let way = self.way.borrow();
+        if way
+            .first()
+            .is_some_and(|first| first.owner_node.0 >= node.0)
+        {
+            // Many tests read one condition after another.
+            let last = self.last.get();
+            for place in [last.wrapping_sub(1), last + 1] {
+                if let Some(token) = way.get(place).filter(|it| it.owner_node == node) {
+                    self.last.set(place);
+                    return Some(token);
+                }
+            }
+            drop(way);
+            return self.token_far_back(node);
+        }
+        drop(way);
+        let store = self.values.store;
+        let mut token = self.values.token;
+        for _ in 0..Self::NEAR {
+            if token.owner_node == node {
+                return Some(token);
+            }
+            token = store.before(token)?;
+        }
+        if !self.far.replace(true) {
+            return store.token_from(token, node);
+        }
+        self.way.borrow_mut().push(token);
+        self.token_far_back(node)
+    }
+
+    fn token_far_back(&self, node: NodeId) -> Option<&'s Token> {
+        let way = &mut *self.way.borrow_mut();
+        let mut place = way.partition_point(|token| token.owner_node.0 > node.0);
+        while place == way.len() {
+            let next = self.values.store.before(way.last()?)?;
+            way.push(next);
+            place += usize::from(next.owner_node.0 > node.0);
+        }
+        self.last.set(place);
+        way.get(place).copied().filter(|it| it.owner_node == node)
+    }
+}
+
+impl HeldValues for TestValues<'_> {
+    #[inline]
+    fn held(&self, field: BoundField) -> Option<&ValueRef> {
+        let token = self.token_of(field.node)?;
+        token.values.get(field.index as usize)?.as_ref()
+    }
 }
 
 /// Token storage with reverse indices for efficient retraction.
@@ -43,6 +193,9 @@ pub struct Token {
 /// - `parent_to_children`: Maps parent `TokenId` to all its children
 ///
 /// These indices enable efficient cascading deletion when facts are retracted.
+///
+/// Tokens also remember in which order they came, since CLIPS visits and retracts
+/// partial matches by age. A clock that goes on by one each time gives them numbers.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TokenStore {
     pub(crate) tokens: SlotMap<TokenId, Token>,
@@ -58,6 +211,19 @@ pub struct TokenStore {
         serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
     )]
     pub(crate) parent_to_children: HashMap<TokenId, HashSet<TokenId>>,
+    /// When each token was inserted.
+    pub(crate) births: slotmap::SecondaryMap<TokenId, u64>,
+    /// When a token entered some of the nodes below its own, in this order. The nodes
+    /// that it entered next, up to the one of another entry, count as entered at the same
+    /// time. Most tokens have none, as their births tell everything that matters
+    /// (`rete/copies.rs`).
+    pub(crate) entries: slotmap::SparseSecondaryMap<
+        TokenId,
+        SmallVec<[(NodeId, u64); 1]>,
+        rustc_hash::FxBuildHasher,
+    >,
+    /// The time that the next birth or entry gets.
+    pub(crate) next_birth: u64,
 }
 
 impl TokenStore {
@@ -69,6 +235,9 @@ impl TokenStore {
             sequence_matches: slotmap::SparseSecondaryMap::default(),
             fact_to_tokens: HashMap::default(),
             parent_to_children: HashMap::default(),
+            births: slotmap::SecondaryMap::new(),
+            entries: slotmap::SparseSecondaryMap::default(),
+            next_birth: 0,
         }
     }
 
@@ -81,7 +250,9 @@ impl TokenStore {
         let parent = token.parent;
         let fact = token.fact;
 
+        let birth = self.tick();
         let id = self.tokens.insert(token);
+        self.births.insert(id, birth);
 
         // Update fact_to_tokens index (single fact per token)
         if let Some(fact_id) = fact {
@@ -100,6 +271,35 @@ impl TokenStore {
         }
 
         id
+    }
+
+    /// Take the next number of the clock.
+    pub(crate) fn tick(&mut self) -> u64 {
+        let now = self.next_birth;
+        self.next_birth += 1;
+        now
+    }
+
+    /// Note that a token enters a node below its own now.
+    pub(crate) fn note_entry(&mut self, id: TokenId, node: NodeId) {
+        if self.tokens.contains_key(id) {
+            let now = self.tick();
+            if let Some(entries) = self.entries.get_mut(id) {
+                entries.push((node, now));
+            } else {
+                self.entries.insert(id, smallvec::smallvec![(node, now)]);
+            }
+        }
+    }
+
+    /// The entries that have been noted for a token.
+    pub(crate) fn entries_of(&self, id: TokenId) -> &[(NodeId, u64)] {
+        self.entries.get(id).map_or(&[], SmallVec::as_slice)
+    }
+
+    /// The number of entries of all tokens.
+    pub(crate) fn noted_entries(&self) -> usize {
+        self.entries.values().map(SmallVec::len).sum()
     }
 
     /// Insert a positive sequence match while preserving its positional identity.
@@ -127,9 +327,13 @@ impl TokenStore {
     /// Returns the removed token if it existed, or `None` if not found.
     pub fn remove(&mut self, id: TokenId) -> Option<Token> {
         let token = self.tokens.remove(id)?;
+        self.births.remove(id);
         // Only sequence joins record split lengths; skip the lookup otherwise.
         if !self.sequence_matches.is_empty() {
             self.sequence_matches.remove(id);
+        }
+        if !self.entries.is_empty() {
+            self.entries.remove(id);
         }
 
         // Clean up fact_to_tokens index (single fact per token)
@@ -168,27 +372,39 @@ impl TokenStore {
     pub fn remove_cascade(&mut self, root_id: TokenId) -> Vec<(TokenId, Token)> {
         debug_assert!(self.tokens.contains_key(root_id), "root token must exist");
 
-        let mut removed = Vec::new();
-        let mut stack = vec![root_id];
-
-        while let Some(id) = stack.pop() {
-            // Collect children before removing the token
-            if let Some(children) = self.parent_to_children.get(&id) {
-                stack.extend(children.iter().copied());
-            }
-
-            // Remove the token
+        let mut subtree = Vec::new();
+        self.collect_subtree(root_id, &mut subtree);
+        let mut removed = Vec::with_capacity(subtree.len());
+        for id in subtree {
             if let Some(token) = self.remove(id) {
                 removed.push((id, token));
             }
         }
-
         removed
+    }
+
+    /// Append a token and all its descendants to `subtree`, each token before
+    /// its children.
+    pub(crate) fn collect_subtree(&self, root_id: TokenId, subtree: &mut Vec<TokenId>) {
+        let mut next = subtree.len();
+        subtree.push(root_id);
+        while let Some(&id) = subtree.get(next) {
+            subtree.extend(self.children(id));
+            next += 1;
+        }
+    }
+
+    /// When a token was inserted. A later one has a greater number.
+    pub(crate) fn birth(&self, id: TokenId) -> u64 {
+        self.births.get(id).copied().unwrap_or_default()
     }
 
     /// Remove all tokens and clear all indices.
     pub fn clear(&mut self) {
         self.tokens.clear();
+        self.births.clear();
+        self.entries.clear();
+        self.next_birth = 0;
         self.sequence_matches.clear();
         self.fact_to_tokens.clear();
         self.parent_to_children.clear();
@@ -217,6 +433,50 @@ impl TokenStore {
             }
         }
         facts
+    }
+
+    /// What a token, or one that it extends, holds of a fact.
+    #[must_use]
+    pub fn value(&self, id: TokenId, field: BoundField) -> Option<&ValueRef> {
+        self.value_from(self.tokens.get(id)?, field)
+    }
+
+    /// Everything that a token holds, unless it is gone.
+    pub(crate) fn values_of(&self, id: TokenId) -> Option<TokenValues<'_>> {
+        let token = self.tokens.get(id)?;
+        Some(TokenValues { store: self, token })
+    }
+
+    /// Everything that a token holds, for the tests of a node.
+    pub(crate) fn values_for_tests(&self, id: TokenId) -> Option<TestValues<'_>> {
+        Some(TestValues {
+            values: self.values_of(id)?,
+            far: Cell::new(false),
+            way: RefCell::new(SmallVec::new()),
+            last: Cell::new(0),
+        })
+    }
+
+    /// The token that a token extends.
+    #[inline]
+    fn before<'s>(&'s self, token: &'s Token) -> Option<&'s Token> {
+        #[cfg(test)]
+        STEPS.with(|count| count.set(count.get() + 1));
+        self.tokens.get(token.parent?)
+    }
+
+    /// The token of a node among a token and those that it extends.
+    #[inline]
+    fn token_from<'s>(&'s self, mut token: &'s Token, node: NodeId) -> Option<&'s Token> {
+        while token.owner_node != node {
+            token = self.before(token)?;
+        }
+        Some(token)
+    }
+
+    fn value_from<'s>(&'s self, token: &'s Token, field: BoundField) -> Option<&'s ValueRef> {
+        let token = self.token_from(token, field.node)?;
+        token.values.get(field.index as usize)?.as_ref()
     }
 
     /// Return an iterator over all tokens that contain the given fact.
@@ -365,7 +625,41 @@ impl TokenStore {
             }
         }
 
-        // 5. No empty sets exist in the index maps
+        // 5. Every token has a place in the order of insertion
+        let mut births = HashSet::default();
+        crate::snapshot::require!(
+            self.births.len() == self.tokens.len(),
+            "token births do not match the tokens"
+        );
+        crate::snapshot::require!(
+            self.next_birth <= crate::snapshot::MAX_TOKEN_COUNTER,
+            "token births are out of range"
+        );
+        for (token_id, &birth) in &self.births {
+            crate::snapshot::require!(
+                self.tokens.contains_key(token_id)
+                    && birth < self.next_birth
+                    && births.insert(birth),
+                "invalid birth of token {token_id:?}"
+            );
+        }
+        for (token_id, entries) in &self.entries {
+            let token = self.tokens.get(token_id);
+            crate::snapshot::require!(
+                !entries.is_empty() && token.is_some_and(|token| token.fact.is_some()),
+                "entry of token {token_id:?}, which is missing or has no fact"
+            );
+            let mut previous = self.birth(token_id);
+            for &(_, time) in entries {
+                crate::snapshot::require!(
+                    previous < time && time < self.next_birth && births.insert(time),
+                    "invalid entry of token {token_id:?}"
+                );
+                previous = time;
+            }
+        }
+
+        // 6. No empty sets exist in the index maps
         for (fact_id, tokens) in &self.fact_to_tokens {
             crate::snapshot::require!(
                 !tokens.is_empty(),
@@ -390,6 +684,12 @@ impl Default for TokenStore {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// How many steps back through partial matches this thread has made for values.
+    pub(crate) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -397,7 +697,7 @@ mod tests {
     fn make_token(fact: Option<FactId>, parent: Option<TokenId>, owner_node: NodeId) -> Token {
         Token {
             fact,
-            bindings: BindingSet::new(),
+            values: BoundValues::new(),
             parent,
             owner_node,
         }
@@ -443,6 +743,116 @@ mod tests {
         );
         store.clear();
         assert!(store.match_lengths(final_token).is_none());
+    }
+
+    /// The variables of a rule are in the order of `variable_order`, so its cursor goes
+    /// through the conditions once, however many variables there are.
+    #[test]
+    fn a_cursor_goes_back_through_a_match_once() {
+        use crate::beta::variable_order;
+        use crate::binding::VarId;
+        use crate::value::Value;
+
+        let mut store = TokenStore::new();
+        let mut last = None;
+        for node in 0..10_u32 {
+            let values = [node * 10, node * 10 + 1]
+                .map(i64::from)
+                .map(Value::Integer);
+            let mut token = make_token(None, last, NodeId(node));
+            token.values = values.map(ValueRef::new).map(Some).into_iter().collect();
+            last = Some(store.insert(token));
+        }
+        let last = last.unwrap();
+        let field = |node, index| BoundField {
+            node: NodeId(node),
+            index,
+        };
+        let holds = |value: Option<&ValueRef>, expected: u32| matches!(value.map(|it| &**it), Some(Value::Integer(it)) if *it == i64::from(expected));
+        let numbered = (0..)
+            .map(VarId)
+            .zip((0..10).flat_map(|node| [(node, 0), (node, 1)]));
+        let mut fields: Vec<_> = numbered
+            .map(|(variable, (node, index))| (variable, field(node, index)))
+            .collect();
+        fields.sort_by_key(variable_order);
+
+        let mut cursor = store.values_of(last).unwrap().cursor();
+        let mut at = NodeId(10);
+        for (_, field) in fields {
+            assert!(holds(cursor.read(field), field.node.0 * 10 + field.index));
+            assert!(cursor.at.owner_node.0 <= at.0, "never back to a later join");
+            at = cursor.at.owner_node;
+        }
+        // Any other order finds the values too.
+        for (node, index) in [(9, 1), (3, 0), (7, 1), (0, 0), (0, 1)] {
+            assert!(holds(cursor.read(field(node, index)), node * 10 + index));
+        }
+        assert!(cursor.read(field(4, 2)).is_none());
+        assert!(cursor.read(field(20, 0)).is_none());
+        assert!(holds(cursor.read(field(9, 0)), 90));
+    }
+
+    /// However many tests a node has, and in whatever order, the values that they read of a
+    /// partial match take one way through it and a few steps each.
+    #[test]
+    fn many_tests_go_back_through_a_match_once() {
+        use crate::value::Value;
+
+        const NODES: usize = 100;
+        let node = |place: usize| NodeId(u32::try_from(2 * place).unwrap());
+        let mut store = TokenStore::new();
+        let mut last = None;
+        for place in 0..NODES {
+            let mut token = make_token(None, last, node(place));
+            let value = Value::Integer(node(place).0.into());
+            token.values = smallvec::smallvec![Some(ValueRef::new(value))];
+            last = Some(store.insert(token));
+        }
+        let steps = |reads: &[usize]| {
+            let before = STEPS.with(Cell::get);
+            let held = store.values_for_tests(last.unwrap()).unwrap();
+            for &place in reads {
+                let field = |node| BoundField { node, index: 0 };
+                let value = held.held(field(node(place))).map(|it| &**it);
+                let expected = i64::from(node(place).0);
+                assert!(matches!(value, Some(Value::Integer(it)) if *it == expected));
+                // No join has a number in between.
+                assert!(held.held(field(NodeId(node(place).0 + 1))).is_none());
+            }
+            STEPS.with(Cell::get) - before
+        };
+        let forward: Vec<_> = (0..NODES).collect();
+        let backward: Vec<_> = (0..NODES).rev().collect();
+        let mixed: Vec<_> = (0..NODES).map(|place| place * 37 % NODES).collect();
+        for reads in [&forward, &backward, &mixed] {
+            let near = 2 * TestValues::NEAR * reads.len();
+            // The first value from far back is looked up like one from nearby.
+            assert!(steps(reads) <= near + 2 * NODES);
+        }
+    }
+
+    #[test]
+    fn births_follow_insertion_even_if_ids_are_reused() {
+        let mut store = TokenStore::new();
+        let first = store.insert(make_token(None, None, NodeId(0)));
+        let second = store.insert(make_token(None, None, NodeId(0)));
+        store.remove(first);
+        let third = store.insert(make_token(None, None, NodeId(0)));
+        assert!(store.birth(second) < store.birth(third));
+        store.debug_assert_consistency();
+
+        let births = store.births.clone();
+        store.births.remove(second);
+        store.validate_consistency().unwrap_err();
+        store.births.clone_from(&births);
+        store.births[third] = store.births[second];
+        store.validate_consistency().unwrap_err();
+        store.births.clone_from(&births);
+        for next in [store.birth(third), u64::MAX] {
+            store.next_birth = next;
+            store.validate_consistency().unwrap_err();
+        }
     }
 
     #[test]
@@ -880,7 +1290,7 @@ mod proptests {
                     let fid = fact_ids[fact_idx % fact_ids.len()];
                     let t = Token {
                         fact: Some(fid),
-                        bindings: BindingSet::new(),
+                        values: BoundValues::new(),
                         parent: None,
                         owner_node: NodeId(token_count),
                     };
@@ -898,7 +1308,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent: None,
                             owner_node: NodeId(token_count),
                         };
@@ -911,7 +1321,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent: Some(parent_id),
                             owner_node: NodeId(token_count),
                         };
@@ -974,7 +1384,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent: None,
                             owner_node: NodeId(token_count),
                         };
@@ -988,7 +1398,7 @@ mod proptests {
                         if live_vec.is_empty() {
                             let t = Token {
                                 fact: Some(fid),
-                                bindings: BindingSet::new(),
+                                values: BoundValues::new(),
                                 parent: None,
                                 owner_node: NodeId(token_count),
                             };
@@ -1000,7 +1410,7 @@ mod proptests {
                             let parent_id = live_vec[parent_idx % live_vec.len()];
                             let t = Token {
                                 fact: Some(fid),
-                                bindings: BindingSet::new(),
+                                values: BoundValues::new(),
                                 parent: Some(parent_id),
                                 owner_node: NodeId(token_count),
                             };
@@ -1055,7 +1465,7 @@ mod proptests {
                         let fid = fact_ids[fact_idx % fact_ids.len()];
                         let t = Token {
                             fact: Some(fid),
-                            bindings: BindingSet::new(),
+                            values: BoundValues::new(),
                             parent,
                             owner_node: NodeId(token_count),
                         };
@@ -1365,7 +1775,7 @@ mod proptests {
             for i in 0..count {
                 let t = Token {
                     fact: Some(fid),
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: None,
                     owner_node: NodeId(i as u32),
                 };
@@ -1395,7 +1805,7 @@ mod proptests {
             for i in 0..count {
                 let id = store.insert(Token {
                     fact: None,
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: None,
                     owner_node: NodeId(i as u32),
                 });
@@ -1429,7 +1839,7 @@ mod proptests {
             for (i, &fact_id) in fact_ids.iter().enumerate().take(depth) {
                 let t = Token {
                     fact: Some(fact_id),
-                    bindings: BindingSet::new(),
+                    values: BoundValues::new(),
                     parent: parent_id,
                     owner_node: NodeId(i as u32),
                 };

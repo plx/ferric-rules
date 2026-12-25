@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 22;
+const SCHEMA_VERSION: u16 = 23;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -383,7 +383,6 @@ impl Engine {
             return Err(SerializationError::LimitExceeded("partial match"));
         }
         self.validate_serializable()?;
-        self.validate_restored_state()?;
 
         let snapshot = EngineSnapshotRef {
             fact_base: &self.fact_base,
@@ -419,12 +418,14 @@ impl Engine {
         };
 
         let payload = encode(&snapshot, format)?;
-        // Apply the same wire limits to writes: never return bytes that this
-        // build cannot read, including JSON's inability to represent NaN.
-        let _: EngineSnapshotOwned = decode(&payload, format).map_err(|error| match error {
+        // Never return bytes that this build cannot read, be it for a limit or for
+        // JSON's inability to represent NaN. What a restored engine shares or has to
+        // find again differs from this one, so only reading them tells.
+        let restored = decode(&payload, format).map_err(|error| match error {
             SerializationError::LimitExceeded(_) => error,
             _ => SerializationError::Encode(error.to_string()),
         })?;
+        Self::restore(restored)?;
         envelope(payload, format)
     }
 
@@ -443,9 +444,12 @@ impl Engine {
         data: &[u8],
         format: SerializationFormat,
     ) -> Result<Self, SerializationError> {
-        let payload = open_envelope(data, format)?;
-        let snapshot: EngineSnapshotOwned = decode(payload, format)?;
-        let engine = snapshot.into_engine();
+        Self::restore(decode(open_envelope(data, format)?, format)?)
+    }
+
+    fn restore(snapshot: EngineSnapshotOwned) -> Result<Self, SerializationError> {
+        let mut engine = snapshot.into_engine();
+        engine.complete_restored_state()?;
         engine.validate_restored_state()?;
         Ok(engine)
     }
@@ -1122,6 +1126,60 @@ mod tests {
         }
     }
 
+    /// Only a reset bars a match, and only the one before a leading negation with a test
+    /// CE that failed.
+    #[test]
+    fn a_match_is_barred_only_before_a_leading_negation_with_a_test() {
+        type Change = fn(&mut serde_json::Value);
+        fn barred(state: &mut serde_json::Value, memory: usize) -> &mut serde_json::Value {
+            &mut state["rete"]["beta"]["neg_memories"][memory]["barred"]
+        }
+        let engine = Engine::with_rules(
+            "(defglobal ?*on* = 0)
+             (defrule left-alone (not (a)) (test (> ?*on* 0)) =>)
+             (defrule untested (not (b)) =>)
+             (defrule tested (c) (not (a)) (test (> ?*on* 0)) =>)
+             (deffacts d (c))",
+        )
+        .unwrap();
+        let restored = alter_state(&engine, |state| {
+            assert!(!barred(state, 0).is_null());
+            assert!(barred(state, 1).is_null() && barred(state, 2).is_null());
+        });
+        assert!(restored.is_ok());
+        let changes: &[Change] = &[
+            |state| *barred(state, 1) = barred(state, 0).clone(),
+            |state| *barred(state, 2) = barred(state, 0).clone(),
+            |state| {
+                let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+                let tested = |it: &&mut serde_json::Value| it[1]["Negative"]["neg_memory"] == 2;
+                let parent =
+                    nodes.iter_mut().find(tested).unwrap()[1]["Negative"]["parent"].clone();
+                let owned = |it: &&serde_json::Value| it["value"]["owner_node"] == parent;
+                let tokens = state["rete"]["token_store"]["tokens"].as_array().unwrap();
+                let index = tokens.iter().position(|it| owned(&it)).unwrap();
+                let version = tokens[index]["version"].clone();
+                *barred(state, 2) = serde_json::json!({"idx": index, "version": version});
+            },
+            |state| {
+                let unprimed = &state["rete"]["beta"]["neg_memories"][0]["id"];
+                assert_eq!(*unprimed, 0);
+                let nodes = state["rete"]["beta"]["nodes"].as_array().unwrap();
+                let first = nodes.iter().find(|it| it[1]["Negative"]["neg_memory"] == 0);
+                let first = first.unwrap()[0].clone();
+                state["rete"]["unprimed"] = serde_json::json!([first]);
+            },
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let result = alter_state(&engine, change);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "change {index}: {:?}",
+                result.err()
+            );
+        }
+    }
+
     #[test]
     fn compiler_allocator_must_match_runtime_rule_capacity() {
         for source in ["", "(defrule ready (ready) =>)"] {
@@ -1356,9 +1414,10 @@ mod tests {
             Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
         }
         // The last ID can be allocated once; a subsequent load fails without
-        // wrapping onto an existing node. Unconditional rules need one terminal.
+        // wrapping onto an existing node. The first unconditional rule needs a
+        // node for its empty LHS beside its terminal.
         let mut restored = alter_state(&engine, |state| {
-            state["rete"]["beta"]["next_node_id"] = serde_json::json!(u32::MAX - 1);
+            state["rete"]["beta"]["next_node_id"] = serde_json::json!(u32::MAX - 2);
         })
         .unwrap();
         restored
@@ -1534,7 +1593,7 @@ mod tests {
         });
         assert!(matches!(result, Err(SerializationError::InvalidState(_))));
         let result = alter_state(&engine, |state| {
-            state["compiler"]["join_node_cache"][0][1] = serde_json::json!(42);
+            state["compiler"]["shared_nodes"][0][1][0] = serde_json::json!(42);
         });
         assert!(matches!(result, Err(SerializationError::InvalidState(_))));
         // Remove one blocker and its reciprocal link. Local inverse checks still
@@ -1717,7 +1776,7 @@ mod tests {
             .load_str("(assert (item 7) (item 8) (block 7 a) (block 7 b))")
             .unwrap();
         for pointer in [
-            "/compiler/join_node_cache",
+            "/compiler/shared_nodes",
             "/rete/beta/memories/0/tokens",
             "/rete/beta/neg_memories/0/blocked",
             "/rete/alpha/memories/1/slot_indices",
@@ -1847,7 +1906,7 @@ mod tests {
             }))
             .unwrap();
         assert!(
-            matches!(engine.serialize(SerializationFormat::Cbor), Err(SerializationError::InvalidState(message)) if message.contains("ASCII"))
+            matches!(engine.serialize(SerializationFormat::Cbor), Err(SerializationError::Encode(message)) if message.contains("ASCII"))
         );
         let mut engine = Engine::new(EngineConfig::default());
         let mut value = Value::Integer(7);
@@ -1916,7 +1975,7 @@ mod tests {
             assert_eq!(restored.find_facts("second").unwrap().len(), 1);
             assert_eq!(restored.find_facts("third").unwrap().len(), 2);
         }
-        for pointer in ["/compiler/alpha_path_cache", "/compiler/join_node_cache"] {
+        for pointer in ["/compiler/alpha_path_cache", "/compiler/shared_nodes"] {
             let result = alter_state(&engine, |state| {
                 state
                     .pointer_mut(pointer)
@@ -1977,7 +2036,7 @@ mod tests {
             terminals.next().unwrap()["rule"] = first_rule;
         });
         assert!(
-            matches!(result, Err(SerializationError::InvalidState(message)) if message.contains("executable rule ID"))
+            matches!(result, Err(SerializationError::InvalidState(message)) if message.contains("terminal"))
         );
     }
 
@@ -2081,26 +2140,42 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-22 fixture: ordered and template splits,
+    /// Source of the committed schema-23 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
     /// The engine keeps the default UTF-8 encoding, like most stored snapshots.
     fn split_fixture_engine() -> Engine {
         let mut config = EngineConfig::default();
         config.max_partial_matches = NonZeroUsize::new(300);
-        let source = include_str!("../tests/fixtures/snapshots/schema-22.clp");
+        let source = include_str!("../tests/fixtures/snapshots/schema-23.clp");
         let mut engine = Engine::with_rules_config(source, config).unwrap();
         // The limited run suspends in this module and leaves MAIN current.
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
         assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
         assert!(matches!(engine.get_global("seen"), Some(Value::Integer(1))));
+        // The second and third of these have joins that see the older matches in an
+        // order of their own, the last one in an order copied from the second.
+        engine
+            .load_str(
+                "(defrule fixture-share-late
+                   (fixture-share ?late ?) (fixture-share-go ?)
+                   => (printout t \"late \" ?late crlf))
+                 (defrule fixture-share-turned
+                   (fixture-share ?late ?) (fixture-share-turned)
+                   => (printout t \"turned \" ?late crlf))
+                 (assert (fixture-share 4 5))
+                 (defrule fixture-share-again
+                   (fixture-share ?late ?) (fixture-share-again)
+                   => (printout t \"again \" ?late crlf))",
+            )
+            .unwrap();
         engine
     }
 
-    /// Source of the second committed schema-22 fixture, for the text that only
+    /// Source of the second committed schema-23 fixture, for the text that only
     /// an ASCII-mode engine stores.
     fn ascii_fixture_engine() -> Engine {
         Engine::with_rules_config(
-            include_str!("../tests/fixtures/snapshots/schema-22-ascii.clp"),
+            include_str!("../tests/fixtures/snapshots/schema-23-ascii.clp"),
             EngineConfig::ascii(),
         )
         .unwrap()
@@ -2405,7 +2480,7 @@ mod tests {
                 )]
             )
         };
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         let original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         let live = original.rete.partial_matches();
         for &format in SerializationFormat::ALL {
@@ -2493,8 +2568,151 @@ mod tests {
     }
 
     #[test]
-    fn a_run_continued_after_restore_keeps_its_module() {
+    fn committed_schema_twenty_two_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(22))
+        ));
+    }
+
+    #[test]
+    fn restored_groups_and_shared_joins_fire_in_the_order_of_clips() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
+        let restored = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+        let mut engines = vec![restored];
+        for &format in SerializationFormat::ALL {
+            let again = engines[0].serialize(format).unwrap();
+            engines.push(Engine::deserialize(&again, format).unwrap());
+        }
+        for mut engine in engines {
+            engine.run(RunLimit::Unlimited).unwrap();
+            engine.clear_output_channel("t");
+            // `-a` retracts the fact `(fixture-lid a)`.
+            let mut output = |source: &str| {
+                if let Some(lid) = source.strip_prefix('-') {
+                    let lids = engine.find_facts("fixture-lid").unwrap();
+                    let has_name = |fact: &Fact| {
+                        let Fact::Ordered(fact) = fact else {
+                            return false;
+                        };
+                        matches!(fact.fields[..], [Value::Symbol(name)]
+                            if engine.resolve_core_symbol(name) == Some(lid))
+                    };
+                    let lid = lids.iter().find(|(_, fact)| has_name(fact)).unwrap().0;
+                    engine.retract(lid).unwrap();
+                } else {
+                    engine.load_str(source).unwrap();
+                }
+                engine.run(RunLimit::Unlimited).unwrap();
+                let output = engine.get_output("t").unwrap_or_default().to_owned();
+                engine.clear_output_channel("t");
+                engine.rete().debug_assert_consistency();
+                output.replace('\n', ",")
+            };
+            // The outputs are those of CLIPS 6.30.
+            assert_eq!(
+                output("(assert (fixture-share 3 9)) (assert (fixture-share-go z))"),
+                "first 1 z,third 7 z,late 1,first 2 z,third 8 z,late 2,\
+                 first 4 z,third 5 z,late 4,first 3 z,third 9 z,late 3,\
+                 second 1 7 z,fourth 1 7,second 2 8 z,fourth 2 8,\
+                 second 4 5 z,fourth 4 5,second 3 9 z,fourth 3 9,\
+                 some 2,some 1,some 4,some 3,"
+            );
+            assert_eq!(output("-a"), "");
+            assert_eq!(output("-b"), "none 3,none 4,none 1,none 2,");
+            assert_eq!(
+                output("(assert (fixture-lid b))"),
+                "some 1,some 2,some 4,some 3,"
+            );
+            assert_eq!(
+                output("(assert (fixture-share-turned)) (assert (fixture-share-again))"),
+                "again 4,again 1,again 2,again 3,turned 2,turned 1,turned 4,turned 3,"
+            );
+            let twice = engine.find_facts("fixture-twice").unwrap()[0].0;
+            engine.retract(twice).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(engine.get_output("t"), Some("supported\ntwo\none\n"));
+        }
+    }
+
+    /// Every state of these programs can be saved, and the restored engine goes on
+    /// as CLIPS 6.30 does, whose output they expect.
+    #[test]
+    fn matches_kept_back_by_test_ces_survive_restore() {
+        // Rules, the commands after them, and the output.
+        let programs = [
+            // A fact blocks matches that a test CE has kept back until then.
+            [
+                "(defglobal ?*limit* = 0)
+                 (defrule r (a ?x) (not (b)) (test (< ?x ?*limit*)) =>
+                   (printout t \"r \" ?x \",\"))",
+                "(assert (a 1) (a 2) (a 3)); (bind ?*limit* 3); (assert (a 1.5));
+                 (bind ?*limit* 10); (assert (b)); (assert (a 4)); (retract 5); (run)",
+                "r 1.5,r 3,r 2,r 1,r 4,",
+            ],
+            // A result does not hold a match while the test CE after the group
+            // fails, and a younger one does later.
+            [
+                "(defglobal ?*g* = 2)
+                 (defrule r (a ?x) (not (and (d ?) (e))) (test (> ?*g* 1)) =>
+                   (printout t \"r \" ?x \",\"))",
+                "(assert (e)); (assert (a 1)); (bind ?*g* 0); (assert (a 2)); (assert (d 1));
+                 (assert (a 3)); (run); (bind ?*g* 2); (assert (d 2)); (assert (a 4));
+                 (retract 4); (run); (retract 6); (run)",
+                "r 1,r 2,r 1,r 4,r 3,",
+            ],
+            [
+                "(defglobal ?*g* = 0)
+                 (defrule r (a ?x) (exists (d ?) (e)) (test (> ?*g* 1)) =>
+                   (printout t \"r \" ?x \",\"))",
+                "(assert (e)); (assert (a 1)); (assert (d 1)); (assert (a 2)); (run);
+                 (bind ?*g* 2); (assert (d 2)); (assert (a 3)); (bind ?*g* 0); (run);
+                 (assert (a 4)); (retract 3); (retract 5); (run); (bind ?*g* 2);
+                 (assert (d 3)); (run)",
+                "r 3,r 1,r 2,r 1,r 2,r 3,r 4,",
+            ],
+            // The matches of a group go from one result to the next, and matches
+            // that a test CE rules out for good stay out of it.
+            [
+                "(defrule none (a ?x) (not (and (b ?) (c))) (test (<> ?x 0)) =>
+                   (printout t \"none \" ?x \",\"))
+                 (defrule some (a ?x) (exists (b ?) (c)) (test (<> ?x 0)) =>
+                   (printout t \"some \" ?x \",\"))",
+                "(set-strategy breadth); (assert (a 0)); (assert (c)); (assert (b 1));
+                 (assert (a 1) (a 2)); (assert (b 2)); (assert (a 3)); (assert (b 3));
+                 (retract 3); (assert (a 4)); (retract 6); (assert (a 5)); (run);
+                 (retract 8); (run); (assert (b 4)); (run)",
+                "some 1,some 2,some 3,some 4,some 5,none 5,none 3,none 2,none 1,none 4,\
+                 some 5,some 4,some 3,some 2,some 1,",
+            ],
+        ];
+        for [rules, commands, expected] in programs {
+            for format in SerializationFormat::ALL {
+                let mut engine = Engine::with_rules(rules).unwrap();
+                let mut output = String::new();
+                for command in commands.split(';').map(str::trim) {
+                    if command == "(run)" {
+                        engine.run(RunLimit::Unlimited).unwrap();
+                        output += engine.get_output("t").unwrap_or_default();
+                        engine.clear_output_channel("t");
+                    } else {
+                        engine.eval_str(command).unwrap();
+                    }
+                    engine.rete().debug_assert_consistency();
+                    let saved = engine.serialize(*format).unwrap_or_else(|error| {
+                        panic!("{rules} cannot be saved after {command}: {error}")
+                    });
+                    engine = Engine::deserialize(&saved, *format).unwrap();
+                }
+                assert_eq!(output, expected, "{format:?} {rules}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_continued_after_restore_keeps_its_module() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
@@ -2520,9 +2738,9 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_twenty_two_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    fn committed_schema_twenty_three_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
     ) {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -2629,7 +2847,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_evaluates_global_initializers_only_on_reset() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         let symbol = |engine: &Engine, name: &str| match engine.get_global(name) {
             Some(Value::Symbol(symbol)) => engine.resolve_core_symbol(*symbol).unwrap().to_owned(),
             other => panic!("expected a symbol in {name}: {other:?}"),
@@ -2742,7 +2960,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -2783,7 +3001,7 @@ mod tests {
             "newest\nsplit 1\nlater split 1\nsplit 2\nlater split 2\nsplit 3\nlater split 3\n",
         ]
         .concat();
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             engine.run(RunLimit::Unlimited).unwrap();
@@ -2926,9 +3144,6 @@ mod tests {
                     shorten(&mut join["sequence"]);
                 }
             }
-            for entry in state["compiler"]["join_node_cache"].as_array_mut().unwrap() {
-                shorten(&mut entry[0]["sequence"]);
-            }
         });
         assert!(
             matches!(&result, Err(SerializationError::InvalidState(message))
@@ -2940,7 +3155,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -2961,7 +3176,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -2991,7 +3206,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_functions_and_offsets_of_native_comparisons() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3010,7 +3225,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_addresses_that_later_patterns_join_on() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3073,7 +3288,7 @@ mod tests {
     // one would not show a changed layout.
     #[test]
     fn committed_utf8_snapshot_retains_strings_and_symbols() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(engine.config.string_encoding, StringEncoding::Utf8);
         assert!(engine.create_string("\u{e9}").is_ok());
@@ -3083,7 +3298,7 @@ mod tests {
 
     #[test]
     fn committed_ascii_snapshot_retains_strings_and_symbols() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22-ascii.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23-ascii.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(engine.config.string_encoding, StringEncoding::Ascii);
         assert!(engine.create_string("\u{e9}").is_err());
@@ -3148,7 +3363,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_keeps_what_the_pattern_network_found() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3188,6 +3403,969 @@ mod tests {
             restored.run(RunLimit::Unlimited).unwrap();
             assert_eq!(restored.get_output("t"), Some("none above 2\n"));
         }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn snapshots_reject_groups_and_shared_joins_that_do_not_fit_the_matches() {
+        type Change = fn(&mut serde_json::Value);
+
+        fn node<'a>(state: &'a mut serde_json::Value, kind: &str) -> &'a mut serde_json::Value {
+            let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+            let found = nodes.iter_mut().find(|it| !it[1][kind].is_null());
+            &mut found.unwrap()[1][kind]
+        }
+        /// The results of a group that has some, and its open matches.
+        fn group(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
+            let has_results = |it: &&mut serde_json::Value| !it[0].as_array().unwrap().is_empty();
+            let groups = groups.as_array_mut().unwrap();
+            groups.iter_mut().find(has_results).unwrap()
+        }
+        /// The result that holds matches, and those matches.
+        fn held(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            &mut state["rete"]["beta"]["ncc_memories"][0]["held"][0]
+        }
+        /// The order in which a late rule sees the matches of a shared join.
+        fn late(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let memories = state["rete"]["beta"]["memories"].as_array_mut().unwrap();
+            let is_late = |it: &&mut serde_json::Value| {
+                it["late_orders"]
+                    .as_array()
+                    .is_some_and(|it| !it.is_empty())
+            };
+            &mut memories.iter_mut().find(is_late).unwrap()["late_orders"][0][1]
+        }
+        /// Where the rule `third` finds its variables, which its actions read.
+        fn variables(state: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+            let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+            let third = |it: &&mut serde_json::Value| it[1]["Terminal"]["rule"] == 3;
+            let terminal = &mut nodes.iter_mut().find(third).unwrap()[1]["Terminal"];
+            terminal["variables"]["fields"].as_array_mut().unwrap()
+        }
+
+        let mut engine = Engine::with_rules(
+            "(defrule first (item ?x ?y) (test (< (+ ?x 0) ?y)) (go) =>)
+             (defrule second (item ? ?b) (key ?b) =>)
+             (defrule third (item ?a ?b) (test (< (+ ?a 0) ?b)) (key ?a)
+               => (printout t ?a ?b))
+             (defrule group (item ? ?y) (not (and (part ?y ?p) (lid ?p))) =>)",
+        )
+        .unwrap();
+        for fact in [
+            "part 9 a", "part 9 b", "lid a", "lid b", "item 1 9", "item 2 9", "item 3 8",
+        ] {
+            engine.load_str(&format!("(assert ({fact}))")).unwrap();
+        }
+        engine
+            .load_str("(defrule late (item ?x ?y) (go) =>)")
+            .unwrap();
+        engine.debug_assert_consistency();
+        assert!(alter_state(&engine, |_| ()).is_ok());
+
+        let changes: &[(&str, Change)] = &[
+            ("a group whose result is gone", |state| {
+                group(state)[0].as_array_mut().unwrap().remove(0);
+            }),
+            ("results in another order", |state| {
+                group(state)[0].as_array_mut().unwrap().reverse();
+            }),
+            ("a result in a group of its own", |state| {
+                let result = group(state)[0].as_array_mut().unwrap().pop();
+                let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
+                let groups = groups.as_array_mut().unwrap();
+                groups.push(serde_json::json!([[result], []]));
+            }),
+            ("a result in two groups", |state| {
+                let results = group(state)[0].clone();
+                let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
+                let mut groups = groups.as_array_mut().unwrap().iter_mut();
+                let other = groups.find(|it| it[0].as_array().unwrap().is_empty());
+                other.unwrap()[0] = results;
+            }),
+            ("an empty group", |state| {
+                let groups = &mut state["rete"]["beta"]["ncc_memories"][0]["groups"];
+                let groups = groups.as_array_mut().unwrap();
+                groups.push(serde_json::json!([[], []]));
+            }),
+            ("a match that no result holds", |state| {
+                let held = held(state)[1].as_array_mut().unwrap().remove(0);
+                group(state)[1] = serde_json::json!([held]);
+            }),
+            ("a match that is held and open", |state| {
+                let held = held(state)[1][0].clone();
+                group(state)[1] = serde_json::json!([held]);
+            }),
+            ("a match without its group", |state| {
+                held(state)[1].as_array_mut().unwrap().remove(0);
+            }),
+            ("a younger result that holds matches", |state| {
+                held(state)[0] = group(state)[0][1].clone();
+            }),
+            ("a match that holds others", |state| {
+                held(state)[0] = held(state)[1][0].clone();
+            }),
+            ("a rank that repeats", |state| {
+                let parents = &mut state["rete"]["beta"]["ncc_memories"][0]["parents"];
+                parents[1][1] = parents[0][1].clone();
+            }),
+            ("ranks without room", |state| {
+                state["rete"]["beta"]["ncc_memories"][0]["next_rank"] = serde_json::json!(u64::MAX);
+            }),
+            ("a held match that goes on", |state| {
+                let held = held(state)[1][0].clone();
+                let parents = &mut state["rete"]["beta"]["ncc_memories"][0]["parents"];
+                let parents = parents.as_array_mut().unwrap();
+                let held_parent = parents.iter_mut().find(|it| it[0] == held);
+                held_parent.unwrap()[2] = held;
+            }),
+            ("an existential group", |state| {
+                node(state, "Ncc")["exists"] = serde_json::json!(true);
+            }),
+            ("a group that ends before it starts", |state| {
+                let parent = node(state, "Ncc")["parent"].clone();
+                node(state, "NccPartner")["parent"] = parent;
+            }),
+            ("a join that binds a field twice", |state| {
+                let bindings = node(state, "Join")["bindings"].as_array_mut().unwrap();
+                bindings.push(bindings[0].clone());
+            }),
+            ("a rule that reads an unbound variable", |state| {
+                variables(state)[0][1][1] = serde_json::json!(40);
+            }),
+            ("a rule with one variable twice", |state| {
+                let again = variables(state)[1].clone();
+                variables(state).push(again);
+            }),
+            ("a rule that lacks a variable of its actions", |state| {
+                assert_eq!(variables(state).len(), 2);
+                variables(state).pop();
+            }),
+            ("a rule without its terminal", |state| {
+                let terminals = &mut state["rete"]["beta"]["terminals"];
+                terminals.as_array_mut().unwrap().pop();
+            }),
+            ("a rule with the terminal of another", |state| {
+                let terminals = &mut state["rete"]["beta"]["terminals"];
+                let other = terminals[0][1].clone();
+                terminals[0][1] = terminals[1][1].clone();
+                terminals[1][1] = other;
+            }),
+            ("a birth that repeats", |state| {
+                let births = &mut state["rete"]["token_store"]["births"];
+                let live: Vec<_> = (0..births.as_array().unwrap().len())
+                    .filter(|&it| !births[it]["value"].is_null())
+                    .collect();
+                births[live[0]]["value"] = births[live[1]]["value"].clone();
+            }),
+            ("births without room", |state| {
+                state["rete"]["token_store"]["next_birth"] = serde_json::json!(u64::MAX);
+            }),
+            ("a late order without its original", |state| {
+                late(state)["copied"] = serde_json::json!(1000);
+            }),
+            ("a late order that is its own original", |state| {
+                let memories = state["rete"]["beta"]["memories"].as_array_mut().unwrap();
+                for memory in memories {
+                    for order in memory["late_orders"].as_array_mut().unwrap() {
+                        order[1]["copied"] = order[0].clone();
+                    }
+                }
+            }),
+            ("a late order with a step to nowhere", |state| {
+                late(state)["skipped"] = serde_json::json!(1000);
+            }),
+            ("a late order with a wrong number of originals", |state| {
+                late(state)["depth"] = serde_json::json!(7);
+            }),
+            ("a late order from the wrong side", |state| {
+                late(state)["from_right"] = serde_json::json!(true);
+            }),
+            (
+                "a late order of a removed node that nothing copied",
+                |state| {
+                    let beta = &mut state["rete"]["beta"];
+                    let removed = beta["next_node_id"].as_u64().unwrap();
+                    beta["next_node_id"] = serde_json::json!(removed + 1);
+                    let memories = beta["memories"].as_array_mut().unwrap();
+                    for memory in memories {
+                        let orders = memory["late_orders"].as_array_mut().unwrap();
+                        if let Some(mut order) = orders.first().cloned() {
+                            order[0] = serde_json::json!(removed);
+                            orders.push(order);
+                        }
+                    }
+                },
+            ),
+            ("a late order from the future", |state| {
+                late(state)["since"] = serde_json::json!(u64::MAX);
+            }),
+            ("a late order with the time of a birth", |state| {
+                let births = &state["rete"]["token_store"]["births"];
+                let births = births.as_array().unwrap().iter();
+                let last = births.filter_map(|it| it["value"].as_u64()).max();
+                late(state)["since"] = serde_json::json!(last);
+            }),
+            ("a late order of a foreign node", |state| {
+                let memories = state["rete"]["beta"]["memories"].as_array_mut().unwrap();
+                for memory in memories {
+                    for order in memory["late_orders"].as_array_mut().unwrap() {
+                        order[0] = serde_json::json!(0);
+                    }
+                }
+            }),
+        ];
+        for (change, alter) in changes {
+            let result = alter_state(&engine, alter);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_)))
+                    || (*change == "a join that binds a field twice"
+                        && matches!(result, Err(SerializationError::Decode(_)))),
+                "{change}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    #[test]
+    fn snapshots_reject_entries_of_tokens_that_do_not_fit_the_network() {
+        type Change = fn(&mut serde_json::Value);
+
+        /// The one entry of a token, as the node and the time.
+        fn entry(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let entries = state["rete"]["token_store"]["entries"].as_array_mut();
+            let mut entries = entries.unwrap().iter_mut().map(|it| &mut it["value"]);
+            let entry = entries.find(|it| !it.is_null()).unwrap();
+            assert_eq!(entry.as_array().unwrap().len(), 1);
+            entry
+        }
+
+        let mut engine = Engine::with_rules(
+            "(defrule one (not (and (a ?) (b ?))) =>)
+             (defrule two (not (and (a ?) (b ?) (b ?))) =>)",
+        )
+        .unwrap();
+        engine.load_str("(assert (a 3) (b 3))").unwrap();
+        assert!(alter_state(&engine, |_| ()).is_ok());
+        let changes: &[(&str, Change)] = &[
+            ("an entry of a node elsewhere", |state| {
+                entry(state)[0][0] = state["rete"]["beta"]["root_id"].clone();
+            }),
+            ("an entry before the birth of the token", |state| {
+                entry(state)[0][1] = serde_json::json!(0);
+            }),
+            ("an entry from the future", |state| {
+                entry(state)[0][1] = state["rete"]["token_store"]["next_birth"].clone();
+            }),
+            ("an entry with the time of a birth", |state| {
+                let time = entry(state)[0][1].as_u64().unwrap();
+                entry(state)[0][1] = serde_json::json!(time - 1);
+            }),
+            ("two entries of one node", |state| {
+                let mut again = entry(state)[0].clone();
+                let next = &mut state["rete"]["token_store"]["next_birth"];
+                again[1] = next.clone();
+                *next = serde_json::json!(next.as_u64().unwrap() + 1);
+                entry(state).as_array_mut().unwrap().push(again);
+            }),
+            ("no entry", |state| {
+                entry(state).as_array_mut().unwrap().clear();
+            }),
+        ];
+        for (change, alter) in changes {
+            let result = alter_state(&engine, alter);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{change}: {:?}",
+                result.err()
+            );
+        }
+        // Without the rule, no token enters its node.
+        engine.eval_str("(undefrule one)").unwrap();
+        assert!(alter_state(&engine, |state| {
+            let entries = state["rete"]["token_store"]["entries"].as_array();
+            let none = |it: &serde_json::Value| it["value"].is_null();
+            assert!(entries.unwrap().iter().all(none));
+        })
+        .is_ok());
+    }
+
+    /// A snapshot does not store what a group reads of the facts before it. A restored
+    /// engine finds it in the conditions of the group, also before there is any match.
+    #[test]
+    fn restored_groups_know_which_matches_they_concern() {
+        let conditions = [
+            "(a ?x) (not (and (b ?x) (c ?x)))",
+            "(a ?x) (exists (b ?y) (c ?z) (test (eq (+ ?y ?z) (* 2 ?x))))",
+            "(a ?x) (not (and (b ?) (not (and (b ?x) (c ?x)))))",
+            "(a ?x) (not (and (b ?y) (not (and (b ?y) (c ?z&:(evenp (- ?z ?x)))))))",
+            "?f <- (a ?x) (not (and (b ?) (r ?g&:(eq (fact-index ?g) (fact-index ?f)))))",
+            "?f <- (a ?x) (not (and (b ?) (r ?f)))",
+            "(a ?x) (not (and (b ?) (not (c ?x)) (test (> (abs ?x) 1))))",
+            "(a $?m) (not (and (b ?y) (c ?y) (test (member$ ?y ?m))))",
+            "(a $? ?x $?) (b ?x) (not (and (c ?y) (d ?z&:(eq (+ ?y ?z) (+ ?x 0)))))",
+        ];
+        let facts = [
+            "(a 1)", "(a 2)", "(b 1)", "(c 1)", "(b 3)", "(c 3)", "(c 2)", "(d 0)", "(b 2)",
+            "(a 3)",
+        ];
+        for conditions in conditions {
+            let rules = |engine: &mut Engine, names: &[&str]| {
+                for name in names {
+                    // The second one has the same conditions under other names.
+                    let conditions = if *name == "other" {
+                        conditions.replace("?x", "?u").replace("?y", "?v")
+                    } else {
+                        conditions.to_owned()
+                    };
+                    let rule = format!(
+                        "(defrule {name} ?first <- {conditions} =>
+                           (printout t {name} (fact-index ?first) crlf))"
+                    );
+                    let rule = rule.replace("?first <- ?f <- ", "?f <- ");
+                    let rule = if conditions.starts_with("?f") {
+                        rule.replace("?first", "?f")
+                    } else {
+                        rule
+                    };
+                    engine.load_str(&rule).unwrap();
+                }
+            };
+            let act = |mut engine: Engine, save: bool| {
+                for fact in facts {
+                    if save {
+                        engine = alter_state(&engine, |_| ()).unwrap();
+                    }
+                    engine.load_str(&format!("(assert {fact})")).unwrap();
+                }
+                engine
+                    .eval_str(
+                        "(do-for-all-facts ((?a a)) (neq ?a:implied (create$ 2)) (assert (r ?a)))",
+                    )
+                    .unwrap();
+                engine.debug_assert_consistency();
+                engine.run(RunLimit::Unlimited).unwrap();
+                engine
+                    .eval_str("(do-for-fact ((?c c)) TRUE (retract ?c))")
+                    .unwrap();
+                engine.run(RunLimit::Unlimited).unwrap();
+                engine.get_output("t").unwrap_or_default().to_owned()
+            };
+            let engine = |removed: bool| {
+                let mut engine = Engine::new(EngineConfig::utf8());
+                // This one has a test of a group outside of any, so it comes first there.
+                let path = "?f <- (a ?x) (b ?) (r ?g&:(eq (fact-index ?g) (fact-index ?f)))";
+                engine
+                    .load_str(&format!("(defrule path {path} =>)"))
+                    .unwrap();
+                rules(&mut engine, &["one", "other"]);
+                if removed {
+                    engine.eval_str("(undefrule one)").unwrap();
+                }
+                engine
+            };
+            for removed in [false, true] {
+                let expected = act(engine(removed), false);
+                assert!(expected.contains("other"), "{conditions}: {expected}");
+                assert_eq!(act(engine(removed), true), expected, "{conditions}");
+            }
+        }
+    }
+
+    /// What tells which rules share a test, and who runs it, decides about matches only
+    /// when rules or facts come and go. A snapshot has to be right about it all the same.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn snapshots_reject_tests_and_patterns_that_do_not_belong_to_their_rules() {
+        type Change = fn(&mut serde_json::Value);
+
+        /// The rules that own a test at the first node or memory that has one.
+        fn owners(entries: &mut serde_json::Value) -> Option<&mut Vec<serde_json::Value>> {
+            match entries {
+                serde_json::Value::Object(fields) => {
+                    if fields.contains_key("owners") {
+                        return fields["owners"].as_array_mut();
+                    }
+                    fields.values_mut().find_map(owners)
+                }
+                serde_json::Value::Array(entries) => entries.iter_mut().find_map(owners),
+                _ => None,
+            }
+        }
+        fn test_owners(state: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+            owners(&mut state["rete"]["beta"]["nodes"]).unwrap()
+        }
+        fn walk_owners(state: &mut serde_json::Value) -> &mut Vec<serde_json::Value> {
+            owners(&mut state["rete"]["alpha"]["memories"]).unwrap()
+        }
+        /// What a pattern node keeps about the facts before it.
+        fn late(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let nodes = state["rete"]["beta"]["patterns"]["nodes"].as_array_mut();
+            let mut nodes = nodes.unwrap().iter_mut().map(|node| &mut node[1]["late"]);
+            nodes.find(|late| !late.is_null()).unwrap()
+        }
+        /// Let the first template in the keys of tests be an unknown one.
+        fn forget_template(keys: &mut serde_json::Value) -> bool {
+            if keys[0] == 9 && !keys[1]["idx"].is_null() {
+                keys[1]["idx"] = serde_json::json!(9);
+                return true;
+            }
+            match keys {
+                serde_json::Value::Object(fields) => fields.values_mut().any(forget_template),
+                serde_json::Value::Array(items) => items.iter_mut().any(forget_template),
+                _ => false,
+            }
+        }
+        /// Change the first value under a name in the keys of tests.
+        fn change(keys: &mut serde_json::Value, name: &str, new: &serde_json::Value) -> bool {
+            match keys {
+                serde_json::Value::Object(fields) => {
+                    if let Some(value) = fields.get_mut(name) {
+                        *value = new.clone();
+                        return true;
+                    }
+                    fields.values_mut().any(|field| change(field, name, new))
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter_mut().any(|item| change(item, name, new))
+                }
+                _ => false,
+            }
+        }
+
+        let mut engine = Engine::with_rules(
+            "(deftemplate t (slot s))
+             (defrule one (a ?x) (test (or (neq ?x foo) (any-factp ((?f t)) (eq ?f:s ?x)))) =>)
+             (defrule two (a ?y) (test (or (neq ?y foo) (any-factp ((?f t)) (eq ?f:s ?y)))) =>)
+             (defrule split-one (l $? ?x&:(any-factp ((?f t)) (eq ?f:s ?x)) $?) =>)
+             (defrule split-two (l $? ?y&:(any-factp ((?f t)) (eq ?f:s ?y)) $?) (a ?) =>)
+             (defrule plain (a ?) (c) =>)",
+        )
+        .unwrap();
+        engine.load_str("(assert (a 1))").unwrap();
+        engine.load_str("(defrule late (a ?x) (b ?x) =>)").unwrap();
+        engine.debug_assert_consistency();
+        assert!(alter_state(&engine, |_| ()).is_ok());
+
+        let changes: &[(&str, Change)] = &[
+            ("a rule that does not own its test", |state| {
+                assert_eq!(test_owners(state).len(), 2);
+                test_owners(state).pop();
+            }),
+            ("a rule that owns the test of others", |state| {
+                let mut foreign = test_owners(state)[0].clone();
+                foreign["rule"] = serde_json::json!(5);
+                foreign["variables"]["fields"] = serde_json::json!([]);
+                test_owners(state).push(foreign);
+            }),
+            ("a rule that owns a test twice", |state| {
+                let again = test_owners(state)[1].clone();
+                test_owners(state).push(again);
+            }),
+            ("a test that lacks one of its variables", |state| {
+                assert_eq!(test_owners(state).len(), 2);
+                test_owners(state)[1]["variables"]["fields"] = serde_json::json!([]);
+            }),
+            ("a pattern test that lacks one of its variables", |state| {
+                let test = &mut walk_owners(state)[1]["expressions"][0];
+                assert_eq!(test["variables"].as_array().unwrap().len(), 1);
+                test["variables"] = serde_json::json!([]);
+            }),
+            ("a rule that does not own its pattern", |state| {
+                assert_eq!(walk_owners(state).len(), 2);
+                walk_owners(state).pop();
+            }),
+            ("a rule that owns the pattern of others", |state| {
+                let mut foreign = walk_owners(state)[0].clone();
+                foreign["rule"] = serde_json::json!(5);
+                walk_owners(state).push(foreign);
+            }),
+            ("a pattern that waits for later facts", |state| {
+                late(state)["before"] = serde_json::json!(3);
+            }),
+            ("a late pattern without earlier facts", |state| {
+                late(state)["before"] = serde_json::json!(0);
+            }),
+            ("a pattern that came after its rule", |state| {
+                late(state)["installation"] = serde_json::json!(u32::MAX);
+            }),
+            ("a pattern that came before all rules", |state| {
+                late(state)["installation"] = serde_json::json!(0);
+            }),
+            ("a join test with an unknown symbol", |state| {
+                let keys = &mut state["compiler"]["shared_nodes"];
+                assert!(change(keys, "Symbol", &serde_json::json!({"Utf8": 999})));
+            }),
+            ("a join test with an unknown template", |state| {
+                let keys = &mut state["compiler"]["shared_nodes"];
+                assert!(forget_template(keys));
+            }),
+            ("a pattern test with an unknown template", |state| {
+                let keys = &mut state["rete"]["beta"]["patterns"]["tree"];
+                let keys = keys.as_array_mut().unwrap().iter_mut();
+                let mut tests = keys.map(|edge| &mut edge[0]["key"]["tests"]);
+                assert!(tests.any(forget_template));
+            }),
+        ];
+        for (change, alter) in changes {
+            let result = alter_state(&engine, alter);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{change}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    /// A rule can have thousands of test CEs at one join. The check of what they read goes
+    /// through the variables there once for all of them, and none can be listed twice.
+    #[test]
+    fn the_tests_of_a_join_are_checked_together() {
+        let variables: Vec<_> = (0..300).map(|it| format!(" ?v{it}")).collect();
+        let tests: Vec<_> = (0..300)
+            .map(|it| format!("(test (evenp ?v{it}))"))
+            .collect();
+        let (variables, tests) = (variables.concat(), tests.concat());
+        let engine = Engine::with_rules(&format!("(defrule r (a{variables}) {tests} =>)")).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let info = engine.rule_info.iter().flatten().next().unwrap();
+        engine
+            .rete
+            .validate_snapshot_rules_checked(
+                |_| {
+                    Some(ferric_rules_core::RuleMetadata {
+                        salience: info.salience,
+                        complexity: info.complexity,
+                        conditions: info.test_conditions.len(),
+                    })
+                },
+                |_, conditions, variables| {
+                    checks.set(checks.get() + 1);
+                    assert_eq!(variables.len(), 300);
+                    assert!(conditions.map_or(true, |it| it.len() == 300));
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(checks.get(), 2, "one for the actions and one for the tests");
+
+        let result = alter_state(&engine, |state| {
+            let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+            let join = nodes.iter_mut().find(|it| !it[1]["Join"].is_null());
+            let owner = &mut join.unwrap()[1]["Join"]["host_tests"]["owners"][0];
+            owner["conditions"] = serde_json::json!(vec![0; 1000]);
+        });
+        assert!(matches!(result, Err(SerializationError::InvalidState(_))));
+    }
+
+    /// Snapshots hold the tests of all nodes that rules can share as lists without names.
+    #[test]
+    fn every_part_of_a_test_is_read_back() {
+        use ferric_rules_core::{
+            AtomKey, ExpressionToken, FieldAccess, NodeId, StringEncoding, SymbolTable, TemplateId,
+        };
+
+        let mut symbols = SymbolTable::new();
+        let name = symbols.intern_symbol("x", StringEncoding::Ascii).unwrap();
+        let template = slotmap::SlotMap::<TemplateId, ()>::with_key().insert(());
+        let fields = [
+            FieldAccess::Slot(3),
+            FieldAccess::Offset {
+                slot: 1,
+                begin: Some(2),
+                end: None,
+            },
+            FieldAccess::Constraint { slot: 4, field: 5 },
+        ];
+        let mut tokens = vec![
+            ExpressionToken::Constant(AtomKey::Integer(-7)),
+            ExpressionToken::Constant(AtomKey::FloatBits(7)),
+            ExpressionToken::Variable(name),
+            ExpressionToken::Address,
+            ExpressionToken::Global("M::g".to_owned()),
+            ExpressionToken::Local(2),
+            ExpressionToken::Call {
+                function: "+".to_owned(),
+                arguments: 3,
+            },
+            ExpressionToken::List(2),
+            ExpressionToken::Template(template),
+            ExpressionToken::SlotComparison {
+                slot: 1,
+                other: 2,
+                negated: true,
+            },
+            ExpressionToken::FieldCount {
+                slot: 1,
+                minimum: 2,
+                exact: false,
+            },
+            ExpressionToken::Bound {
+                join: NodeId(100_001),
+                field: None,
+            },
+        ];
+        for field in fields {
+            tokens.push(ExpressionToken::Field(field));
+            tokens.push(ExpressionToken::Bound {
+                join: NodeId(100_002),
+                field: Some(field),
+            });
+            tokens.push(ExpressionToken::FieldConstant {
+                field,
+                constant: AtomKey::Integer(1),
+                negated: false,
+            });
+        }
+        for token in tokens {
+            let text = serde_json::to_string(&token).unwrap();
+            let read: ExpressionToken = serde_json::from_str(&text).unwrap();
+            assert_eq!(read, token, "{text}");
+        }
+        for wrong in [
+            "[]",
+            "[13]",
+            "[14,1]",
+            "[4,0]",
+            "[7,\"+\"]",
+            "[1,[3,0]]",
+            "[1,[0]]",
+            "{}",
+        ] {
+            serde_json::from_str::<ExpressionToken>(wrong).unwrap_err();
+        }
+    }
+
+    /// The form in which rules compare their tests takes no more than two thirds of the
+    /// room in a snapshot that the rules with the form that they evaluate take.
+    #[test]
+    fn the_tests_that_rules_compare_take_little_room() {
+        let rules: Vec<_> = (0..50)
+            .map(|it| {
+                format!(
+                    "(defrule r{it} (order ?id ?t&:(or (evenp (+ ?t {it})) (oddp (+ ?t 1))))
+                       (test (and (> (+ ?t {it}) 100) (< (- ?t {it}) 900))) =>)"
+                )
+            })
+            .collect();
+        let engine = Engine::with_rules(&rules.concat()).unwrap();
+        for &format in SerializationFormat::ALL {
+            let compared = encode(&engine.compiler, format).unwrap().len();
+            let evaluated = encode(&engine.rule_info, format).unwrap().len();
+            assert!(
+                3 * compared < 2 * evaluated,
+                "{compared} and {evaluated} bytes"
+            );
+        }
+    }
+
+    /// The key of a node tells which rules can share it. A node that tests something else,
+    /// or a key that depends on other rules, would show only when rules come or go.
+    #[test]
+    fn snapshots_reject_nodes_that_do_not_fit_their_keys() {
+        type Change = fn(&mut serde_json::Value);
+
+        /// The second join of the rule `r`, which compares its field with that of the
+        /// first one.
+        fn join(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+            let compares = |it: &&mut serde_json::Value| {
+                it[1]["Join"]["tests"]
+                    .as_array()
+                    .is_some_and(|it| !it.is_empty())
+            };
+            &mut nodes.iter_mut().find(compares).unwrap()[1]["Join"]
+        }
+        fn replace(
+            value: &mut serde_json::Value,
+            old: &serde_json::Value,
+            new: &serde_json::Value,
+        ) {
+            if value == old {
+                *value = new.clone();
+                return;
+            }
+            if let Some(fields) = value.as_object_mut() {
+                for field in fields.values_mut() {
+                    replace(field, old, new);
+                }
+            }
+            for item in value.as_array_mut().into_iter().flatten() {
+                replace(item, old, new);
+            }
+        }
+
+        let engine = Engine::with_rules(
+            "(defglobal ?*on* = 1)
+             (defrule other (z ?w) =>)
+             (defrule r (p ?x ?z) (q ?y&:(> ?y ?x)) =>)
+             (defrule own (not (and (test (> ?*on* 0)) (q ?))) =>)
+             (deffacts d (p 5 0))",
+        )
+        .unwrap();
+        assert!(alter_state(&engine, |_| ()).is_ok());
+        let changes: &[(&str, Change)] = &[
+            ("a join without its comparison", |state| {
+                join(state)["tests"] = serde_json::json!([]);
+            }),
+            ("a join with another comparison", |state| {
+                let test = &mut join(state)["tests"][0]["test_type"];
+                assert_eq!(test["Compare"]["op"], "GreaterThan");
+                test["Compare"]["op"] = serde_json::json!("LessThan");
+            }),
+            ("a join that compares another value", |state| {
+                // The rule reads the second field of `p` nowhere, so let the join bind it.
+                let parent = join(state)["parent"].clone();
+                let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+                let first = nodes.iter_mut().find(|it| it[0] == parent).unwrap();
+                let bindings = first[1]["Join"]["bindings"].as_array_mut().unwrap();
+                assert_eq!(bindings.len(), 2);
+                join(state)["tests"][0]["beta_var"][1] = serde_json::json!(1);
+            }),
+            ("a key that reads a join of another rule", |state| {
+                let parent = join(state)["parent"].clone();
+                let mut nodes = state["rete"]["beta"]["nodes"].as_array().unwrap().iter();
+                let other = nodes.find(|it| !it[1]["Join"].is_null() && it[0] != parent);
+                let other = other.unwrap()[0].clone();
+                let nodes = state["compiler"]["shared_nodes"].as_array_mut().unwrap();
+                let key = nodes.iter_mut().find(|it| it[0][0] == parent).unwrap();
+                replace(&mut key[0][2][2], &parent, &other);
+            }),
+            ("a group that another rule does not share", |state| {
+                let nodes = state["compiler"]["shared_nodes"].as_array_mut().unwrap();
+                let own = |it: &&mut serde_json::Value| !it[0][2][2]["Own"].is_null();
+                let key = nodes.iter_mut().find(own).unwrap();
+                assert_eq!(key[0][2][2]["Own"], serde_json::json!([3, []]));
+                key[0][2][2]["Own"][0] = serde_json::json!(2);
+            }),
+        ];
+        for (change, alter) in changes {
+            let result = alter_state(&engine, alter);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{change}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    /// Rules that differ only in a test CE have nodes of their own, but the checks of a
+    /// snapshot compare matches and look at the values of groups once for all of them.
+    /// Otherwise engines such as these exceed the limit on this work, when they are saved
+    /// or, if the checks differ, only when they are read.
+    #[test]
+    fn engines_with_many_rules_that_differ_in_a_test_ce_can_be_saved() {
+        fn numbered(range: std::ops::Range<usize>, text: impl Fn(usize) -> String) -> String {
+            range.map(text).collect()
+        }
+        let wide = numbered(0..1000, |it| format!(" {it}"));
+        let [slots, ones] = [
+            numbered(0..200, |it| format!(" ?v{it}")),
+            numbered(0..200, |_| " 1".to_owned()),
+        ];
+        let programs = [
+            // Many matches to compare, of which there is none.
+            (
+                numbered(0..20, |rule| {
+                    format!(
+                        "(defrule j{rule} (a ?x) (b ?y&:(> ?y ?x)) (test (< (+ ?y {rule}) 0)) =>)
+                         (defrule n{rule} (a ?x) (not (b ?y&:(> ?y ?x))) (test (< (+ ?x {rule}) 0)) =>)"
+                    )
+                }),
+                numbered(0..500, |it| format!("(a {}) (b {it})", 1000 + it)),
+            ),
+            // Groups that read a long list from many matches of one fact.
+            (
+                numbered(0..100, |rule| {
+                    format!(
+                        "(defrule r{rule} (item ?i) (data 1 $?x) (not (and (bad) (worse 1 $?x)))
+                           (test (<> ?i {rule})) =>)"
+                    )
+                }),
+                numbered(0..100, |it| format!("(item {it})"))
+                    + &format!("(data 1{wide}) (worse 1{wide}) (bad)"),
+            ),
+            // Groups that read many fields.
+            (
+                numbered(0..100, |rule| {
+                    format!(
+                        "(defrule r{rule} (a ?x{slots}) (not (and (b ?x{slots}) (c)))
+                           (test (<> ?x {rule})) =>)"
+                    )
+                }),
+                numbered(0..150, |it| format!("(a {it}{ones}) (b {it}{ones})")) + "(c)",
+            ),
+        ];
+        for (rules, facts) in programs {
+            let mut engine = Engine::with_rules(&rules).unwrap();
+            engine.load_str(&format!("(assert {facts})")).unwrap();
+            let format = SerializationFormat::Cbor;
+            let saved = engine.serialize(format).unwrap();
+            let restored = Engine::deserialize(&saved, format).unwrap();
+            assert_eq!(restored.agenda_len(), engine.agenda_len());
+            assert_eq!(restored.serialize(format).unwrap().len(), saved.len());
+        }
+    }
+
+    /// What partial matches hold of their facts is not in a snapshot, so a small one could
+    /// stand for any amount of it. Here each way to split a list has parts of its own.
+    #[test]
+    fn restored_partial_matches_hold_a_limited_amount() {
+        for (fields, length, fits) in [
+            // Short strings, which each part has once more.
+            (600, 60, true),
+            (1000, 60, false),
+            // Long ones, whose parts take little work.
+            (30, 50_000, true),
+            (60, 50_000, false),
+        ] {
+            let mut engine = Engine::with_rules("(defrule r (l $?a ?x $?b) =>)").unwrap();
+            let string = Value::String(engine.create_string(&"x".repeat(length)).unwrap());
+            engine.assert_ordered("l", vec![string; fields]).unwrap();
+            for &format in SerializationFormat::ALL {
+                let saved = engine.serialize(format);
+                if fits {
+                    let restored = Engine::deserialize(&saved.unwrap(), format).unwrap();
+                    assert_eq!(restored.agenda_len(), fields);
+                } else {
+                    assert!(
+                        matches!(
+                            saved,
+                            Err(SerializationError::LimitExceeded(
+                                "64 MiB partial match value"
+                            ))
+                        ),
+                        "{fields} strings of {length}: {:?}",
+                        saved.err()
+                    );
+                }
+            }
+        }
+    }
+
+    /// The results of a group that starts another group can have to agree on what only the
+    /// rest of the outer one reads. A snapshot cannot claim that for anything else.
+    #[test]
+    fn a_group_that_starts_a_group_keeps_what_it_is_tied_to() {
+        let mut engine = Engine::with_rules(
+            "(defrule r (a ?x ?y) (exists (exists (t ?) (c ?y)) (b ?x)) =>)
+             (deffacts seed (a 1 1) (a 2 1) (t 1) (c 1) (b 1))",
+        )
+        .unwrap();
+        engine.reset().unwrap();
+        // The outer group reads both fields itself, the inner one only the second.
+        let alter = |change: &dyn Fn(&mut serde_json::Value)| {
+            alter_state(&engine, |state| {
+                let nodes = state["rete"]["beta"]["nodes"].as_array_mut().unwrap();
+                let groups = nodes.iter_mut().filter_map(|node| {
+                    let tied = node[1].get_mut("Ncc")?.get_mut("tied")?;
+                    (*tied != serde_json::json!([])).then_some(tied)
+                });
+                groups.for_each(change);
+            })
+        };
+        let tied = std::cell::RefCell::new(Vec::new());
+        let same = alter(&|field| tied.borrow_mut().push(field.clone()));
+        assert!(same.is_ok());
+        let tied = tied.into_inner();
+        assert!(!tied.is_empty() && tied.iter().all(|it| *it == tied[0]));
+        let field = &tied[0][0];
+        assert_eq!(tied[0], serde_json::json!([field]));
+        let unbound = serde_json::json!([field[0], 2]);
+        let result = alter(&|tied| *tied = serde_json::json!([field, unbound]));
+        assert!(matches!(result, Err(SerializationError::InvalidState(_))));
+    }
+
+    /// A group that starts a rule with a test CE belongs to this rule alone, also if it is
+    /// the first condition of other groups.
+    #[test]
+    fn groups_that_start_with_a_test_can_be_saved_within_others() {
+        for conditions in [
+            "(not (and (test (> ?*on* 0)) (a ?)))",
+            "(not (and (not (and (test (> ?*on* 0)) (a ?))) (b ?)))",
+            "(exists (and (not (and (exists (and (test (> ?*on* 0)) (a ?))) (b ?))) (c ?)))
+             (not (and (test (> ?*on* 0)) (not (and (a ?) (test (> ?*on* 0)) (b ?)))))",
+        ] {
+            let mut engine = Engine::with_rules(&format!(
+                "(defglobal ?*on* = 1) (deffacts seed (a 1) (b 1) (c 1))
+                 (defrule one {conditions} =>) (defrule two {conditions} (c ?) =>)"
+            ))
+            .unwrap();
+            for &format in SerializationFormat::ALL {
+                engine.reset().unwrap();
+                let saved = engine.serialize(format).unwrap();
+                let agenda = engine.agenda_len();
+                engine = Engine::deserialize(&saved, format).unwrap();
+                engine.debug_assert_consistency();
+                assert_eq!(engine.agenda_len(), agenda);
+            }
+        }
+    }
+
+    /// A rule that is added behind a shared join keeps the order in which it saw the
+    /// matches there. That must not repeat what the rules before it keep.
+    #[test]
+    fn late_rules_take_space_in_proportion_to_their_number() {
+        let size = |rules: usize| {
+            let mut engine = Engine::with_rules("(defrule first (item ?x) (go) =>)").unwrap();
+            for rule in 0..rules {
+                let source = format!("(defrule late{rule} (item ?x) (k{rule} ?x) =>)");
+                engine.load_str(&source).unwrap();
+                engine.load_str(&format!("(assert (item {rule}))")).unwrap();
+            }
+            engine.serialize(SerializationFormat::Cbor).unwrap().len()
+        };
+        let [small, medium, large] = [50, 100, 200].map(size);
+        assert!(
+            large - medium <= (medium - small) * 5 / 2,
+            "{small}, {medium}, {large} bytes"
+        );
+    }
+
+    /// Rules that read different slots share the join of the template, and so do rules
+    /// with one variable and with hundreds. What the join binds for one of them must not
+    /// be repeated in the matches of the others.
+    #[test]
+    fn matches_take_no_space_for_what_other_rules_read() {
+        let size = |source: &str, facts: &mut dyn Iterator<Item = String>| {
+            let mut engine = Engine::with_rules(source).unwrap();
+            for fact in facts {
+                engine.load_str(&format!("(assert ({fact}))")).unwrap();
+            }
+            engine.debug_assert_consistency();
+            engine.serialize(SerializationFormat::Cbor).unwrap().len()
+        };
+
+        let rules_and_slots = |count: usize| {
+            let slots = (0..count).map(|slot| format!("(slot s{slot} (default {slot}))"));
+            let rules = (0..count)
+                .map(|it| format!("(defrule r{it} (item (s{it} ?x)) (limit {it} ?x) =>)"));
+            let source = format!(
+                "(deftemplate item (slot id) {}) {}",
+                slots.collect::<String>(),
+                rules.collect::<String>()
+            );
+            let limits = (0..count).map(|it| format!("limit {it} {it}"));
+            let items = (0..10).map(|id| format!("item (id {id})"));
+            size(&source, &mut limits.chain(items))
+        };
+        let [small, medium, large] = [30, 60, 120].map(rules_and_slots);
+        assert!(
+            large - medium <= (medium - small) * 5 / 2,
+            "{small}, {medium}, {large} bytes"
+        );
+
+        let facts = |facts: usize, variables: usize| {
+            let names = (0..variables).map(|name| format!(" ?c{name}"));
+            let source = format!(
+                "(defrule wide (item ?id ?) (config{}) =>)
+                 (defrule narrow (item ? ?v) (key ?v) =>)",
+                names.collect::<String>()
+            );
+            size(&source, &mut (0..facts).map(|it| format!("item {it} {it}")))
+        };
+        let [narrow, wide] = [1, 500].map(|names| facts(120, names) - facts(20, names));
+        assert_eq!(narrow, wide);
     }
 
     #[test]
@@ -3259,7 +4437,8 @@ mod tests {
                 node(state, "Negative")["search"] = serde_json::Value::Null;
             }),
             ("a foreign condition of a search", |state| {
-                node(state, "Exists")["search"]["conditions"][0][1] = serde_json::json!(9);
+                let owner = &mut node(state, "Exists")["search"]["matching"]["owners"][0];
+                owner["conditions"][0] = serde_json::json!(9);
             }),
             ("a support without its chronology", |state| {
                 state["rete"]["beta"]["exists_memories"][0]["support_order"] =
@@ -3292,39 +4471,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_reject_a_join_address_with_forged_metadata() {
-        let engine = Engine::with_rules(
-            "(deffacts seed (item 1))
-             (defrule r ?f <- (item ?) (holder ?f) =>)",
-        )
-        .unwrap();
-        for (field, value) in [
-            ("epoch", engine.fact_epoch - 1),
-            ("timestamp", 0),
-            ("public_index", 0),
-        ] {
-            let mut found = 0;
-            let result = alter_state(&engine, |state| {
-                let tokens = state["rete"]["token_store"]["tokens"]
-                    .as_array_mut()
-                    .unwrap();
-                for token in tokens {
-                    let address = "/value/bindings/addresses/0/Inline/FactAddress";
-                    if let Some(address) = token.pointer_mut(address) {
-                        address[field] = serde_json::json!(value);
-                        found += 1;
-                    }
-                }
-            });
-            assert_eq!(found, 1, "{field}");
-            assert!(
-                matches!(result, Err(SerializationError::InvalidState(_))),
-                "{field}"
-            );
-        }
-    }
-
-    #[test]
     fn snapshots_reject_inconsistent_and_out_of_range_rule_complexity() {
         let engine = Engine::with_rules(
             "(deffacts seed (item 7))
@@ -3351,7 +4497,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-22.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-23.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -3475,13 +4621,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-22 fixtures; run explicitly after a schema change"]
-    fn regenerate_schema_twenty_two_fixtures() {
+    #[ignore = "regenerates the committed schema-23 fixtures; run explicitly after a schema change"]
+    fn regenerate_schema_twenty_three_fixtures() {
         let directory =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/snapshots");
         for (name, engine) in [
-            ("schema-22.cbor", split_fixture_engine()),
-            ("schema-22-ascii.cbor", ascii_fixture_engine()),
+            ("schema-23.cbor", split_fixture_engine()),
+            ("schema-23-ascii.cbor", ascii_fixture_engine()),
         ] {
             let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
             std::fs::write(directory.join(name), bytes).unwrap();
@@ -3829,21 +4975,61 @@ mod tests {
         }
     }
 
+    /// A snapshot leaves out what tokens hold of their facts. A restored engine finds the
+    /// fields, the splits of multifields and the addresses again, and shares one copy of a
+    /// large value among all tokens like the engine that was saved.
     #[test]
-    fn sequence_projection_bindings_are_validated_after_restore() {
-        let engine = split_fixture_engine();
-        let result = alter_state(&engine, |state| {
-            let slots = state["rete"]["token_store"]["tokens"]
-                .as_array_mut()
-                .unwrap();
-            let token = slots
-                .iter_mut()
-                .find(|slot| slot["value"]["fact"].is_object())
-                .unwrap();
-            token["value"]["bindings"]["bindings"][0] =
-                serde_json::json!({"Inline": {"Integer": 42}});
-        });
-        assert!(matches!(result, Err(SerializationError::InvalidState(_))));
+    fn restored_matches_hold_the_values_of_their_facts() {
+        use ferric_rules_core::binding::ValueRef;
+
+        fn values(engine: &Engine) -> Vec<ValueRef> {
+            let rete = engine.rete();
+            let memories = rete.beta.memory_ids();
+            let memories = memories.filter_map(|id| rete.beta.get_memory(id));
+            let tokens = memories.flat_map(ferric_rules_core::BetaMemory::iter);
+            let tokens = tokens.filter_map(|id| rete.token_store.get(id));
+            tokens
+                .flat_map(|token| token.values.iter().flatten().cloned())
+                .collect()
+        }
+        fn copies(values: &[ValueRef]) -> usize {
+            let shared = values.iter().filter_map(|value| match value {
+                ValueRef::Shared(shared) => Some(Arc::as_ptr(shared)),
+                ValueRef::Inline(_) => None,
+            });
+            shared.collect::<std::collections::HashSet<_>>().len()
+        }
+
+        let wide = " 7".repeat(100);
+        let mut engine = Engine::with_rules(
+            "(deftemplate t (slot a) (multislot b))
+             (defrule one ?f <- (item ?x $?y) (test (<> ?x 1)) (t (a ?x) (b $? ?z $?w)) =>
+               (printout t ?f ?y ?z ?w))
+             (defrule two ?f <- (item ?x $?y) (test (<> ?x 2)) (holder ?f) =>
+               (printout t ?y))",
+        )
+        .unwrap();
+        engine
+            .load_str(&format!(
+                "(assert (item 3{wide}) (item 4 a b) (t (a 3) (b 7{wide})))"
+            ))
+            .unwrap();
+        let expected = values(&engine);
+        assert!(expected.len() > 200);
+        for &format in SerializationFormat::ALL {
+            let bytes = engine.serialize(format).unwrap();
+            if format == SerializationFormat::Json {
+                let state: serde_json::Value =
+                    serde_json::from_slice(&bytes[HEADER_LEN..]).unwrap();
+                let tokens = state["rete"]["token_store"]["tokens"].as_array().unwrap();
+                assert!(tokens.iter().all(|it| it["value"]["values"].is_null()));
+            }
+            let restored = values(&Engine::deserialize(&bytes, format).unwrap());
+            assert_eq!(restored.len(), expected.len());
+            let mut pairs = restored.iter().zip(&expected);
+            assert!(pairs.all(|(a, b)| a.structural_eq(b)));
+            assert_eq!(copies(&restored), copies(&expected));
+        }
     }
 
     #[test]
@@ -3930,12 +5116,11 @@ mod tests {
             if message.contains("invalid logical field"))
         );
         let invalid_cache = alter_state(&engine, |state| {
-            state["compiler"]["join_node_cache"][0][0]["sequence"]["segments"][0]["fields"][0] =
-                serde_json::json!("Single");
+            state["compiler"]["shared_nodes"][0][0][1]["Join"][1] = serde_json::json!(99);
         });
         assert!(
             matches!(invalid_cache, Err(SerializationError::InvalidState(message))
-            if message.contains("cached join node mismatch"))
+            if message.contains("cached beta node mismatch"))
         );
     }
 
@@ -4008,8 +5193,6 @@ mod tests {
                     .unwrap();
                 join["sequence"]["segments"][0]["source"]["TemplateSlot"] =
                     serde_json::json!(source);
-                state["compiler"]["join_node_cache"][0][0]["sequence"]["segments"][0]["source"]
-                    ["TemplateSlot"] = serde_json::json!(source);
             });
             assert!(
                 matches!(result, Err(SerializationError::InvalidState(message))
@@ -4366,7 +5549,6 @@ mod tests {
                 .unwrap();
             let terminal_id = terminal[0].as_u64().unwrap();
             let parent = terminal[1]["Terminal"]["parent"].as_u64().unwrap();
-            let rule = terminal[1]["Terminal"]["rule"].clone();
             beta_body_mut(nodes, terminal_id)["parent"] = serde_json::json!(id);
             let children = beta_body_mut(nodes, parent)["children"]
                 .as_array_mut()
@@ -4375,7 +5557,7 @@ mod tests {
                 .iter_mut()
                 .find(|child| child.as_u64() == Some(terminal_id))
                 .unwrap() = serde_json::json!(id);
-            nodes.push(serde_json::json!([id, {"Predicate": {"parent": parent, "rule": rule, "condition_index": 0, "own_join": false, "memory": memory, "children": [terminal_id]}}]));
+            nodes.push(serde_json::json!([id, {"Predicate": {"parent": parent, "host_tests": null, "memory": memory, "children": [terminal_id]}}]));
             let memories = beta["memories"].as_array_mut().unwrap();
             let mut empty = memories.last().unwrap().clone();
             empty["id"] = serde_json::json!(memory);
@@ -4560,9 +5742,9 @@ mod tests {
                     swap(node);
                 }
             }
-            for entry in state["compiler"]["join_node_cache"].as_array_mut().unwrap() {
-                swap(&mut entry[0]["parent"]);
-                swap(&mut entry[1]);
+            for entry in state["compiler"]["shared_nodes"].as_array_mut().unwrap() {
+                swap(&mut entry[0][0]);
+                entry[1].as_array_mut().unwrap().iter_mut().for_each(swap);
             }
         });
         assert!(

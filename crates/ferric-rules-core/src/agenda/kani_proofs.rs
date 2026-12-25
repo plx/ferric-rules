@@ -504,13 +504,8 @@ fn add_to_empty_agenda_is_indexed() {
     assert_eq!(agenda.ordering.first_key_value(), Some((&key, &id)));
     assert!(agenda.id_to_key.get(id) == Some(&key));
     assert_eq!(agenda.token_to_activations.len(), 1);
-    assert_eq!(
-        agenda
-            .token_to_activations
-            .get(&token(0))
-            .map(SmallVec::as_slice),
-        Some(&[id][..])
-    );
+    let indexed = agenda.token_to_activations.get(&token(0)).unwrap();
+    assert!(indexed.len() == 1 && indexed.contains(&id));
     assert!(stored.activation_seq < agenda.next_seq);
     kani::cover!(start == u64::MAX);
 }

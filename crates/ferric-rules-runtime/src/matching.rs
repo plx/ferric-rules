@@ -7,15 +7,16 @@
 //! can read the engine but not change facts, rules or focus
 //! (`allow_engine_effects` is off).
 
+use ferric_rules_core::{BindingSet, RuleId};
 use ferric_rules_core::{
-    AtomKey, ComparisonError, ExpressionKey, ExpressionToken, FactAddress, FactBase, FactId,
-    MatchHost, NetworkDrive, PredicateMatch, ReteNetwork, TestOutcome,
+    ComparisonError, FactAddress, FactBase, FactId, MatchHost, NetworkDrive, PredicateMatch,
+    ReteNetwork, TestOutcome,
 };
-use ferric_rules_core::{RuleId, Token};
 
-use crate::actions::{self, ActionError, CompiledTestCondition};
+use crate::actions::{self, ActionError};
+use crate::callable_names::is_extension;
 use crate::engine::{rule_index_get, Engine};
-use crate::evaluator::{has_specialized_parser, is_builtin_callable, EvalError, RuntimeExpr};
+use crate::evaluator::{has_specialized_parser, is_builtin_callable, is_fixed, EvalError};
 use crate::fact_address::make_fact_address;
 use crate::modules::ModuleId;
 use crate::qualified_name::parse_qualified_name;
@@ -63,6 +64,12 @@ impl MatchHost for EngineHost<'_> {
         }
     }
 
+    fn is_fixed(&self, rule: RuleId, condition_index: u32) -> bool {
+        rule_index_get(&self.0.rule_info, rule)
+            .and_then(|info| info.test_conditions.get(condition_index as usize))
+            .is_some_and(|actions::CompiledTestCondition::Expr(test)| is_fixed(test))
+    }
+
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
         let error = EvalError::TypeError {
             function: error.function.to_owned(),
@@ -71,16 +78,6 @@ impl MatchHost for EngineHost<'_> {
             span: None,
         };
         self.0.report_condition_error(rules, error.into());
-    }
-
-    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
-        let info = rule_index_get(&self.0.rule_info, rule)?;
-        let module = *rule_index_get(&self.0.rule_modules, rule)?;
-        let tests = condition_indices.iter().map(|&index| {
-            let CompiledTestCondition::Expr(test) = info.test_conditions.get(index as usize)?;
-            test_key(self.0, test, module)
-        });
-        ExpressionKey::conjunction(tests.collect::<Option<Vec<_>>>()?)
     }
 
     fn auto_focus(&mut self, rule: RuleId) {
@@ -94,76 +91,59 @@ impl MatchHost for EngineHost<'_> {
     }
 }
 
-/// Identify a test expression that reads no partial match. Returns `None` for a
-/// form that is not compared here, such as a query or a procedural body.
-fn test_key(engine: &Engine, expression: &RuntimeExpr, module: ModuleId) -> Option<ExpressionKey> {
-    Some(match expression {
-        RuntimeExpr::Literal(value) => {
-            ExpressionKey::new(ExpressionToken::Constant(AtomKey::from_value(value)?))
-        }
-        RuntimeExpr::GlobalVar { name, .. } => {
-            ExpressionKey::new(ExpressionToken::Global(global_name(engine, module, name)?))
-        }
-        RuntimeExpr::Call { name, args, .. } => {
-            let arguments = args
-                .iter()
-                .map(|argument| test_key(engine, argument, module))
-                .collect::<Option<_>>()?;
-            ExpressionKey::call(&function_name(engine, module, name)?, arguments)
-        }
-        _ => return None,
-    })
-}
-
 /// How an [`ExpressionKey`] names the function that `module` calls `name`.
+///
+/// Rules of all modules share a test with the same key, so only a function that no
+/// module can define goes by its bare name. Returns `None` if the call does not name
+/// exactly one construct.
 pub(crate) fn function_name(engine: &Engine, module: ModuleId, name: &str) -> Option<String> {
-    if is_builtin_callable(name) || has_specialized_parser(name) {
+    if (is_builtin_callable(name) && !is_extension(name)) || has_specialized_parser(name) {
         return Some(name.to_owned());
     }
-    ["deffunction", "defgeneric"]
-        .into_iter()
-        .find_map(|kind| definition(engine, module, kind, name))
+    // As when the call runs, a generic function comes before a deffunction.
+    let generic = definitions(engine, module, "defgeneric", name);
+    single(if generic.is_empty() {
+        definitions(engine, module, "deffunction", name)
+    } else {
+        generic
+    })
 }
 
 /// How an [`ExpressionKey`] names the global that `module` calls `name`.
 pub(crate) fn global_name(engine: &Engine, module: ModuleId, name: &str) -> Option<String> {
-    definition(engine, module, "defglobal", name)
+    single(definitions(engine, module, "defglobal", name))
 }
 
-/// The qualified name of what `module` calls `name`. Returns `None` if that is
-/// not exactly one construct.
-fn definition(
-    engine: &Engine,
-    module: ModuleId,
-    construct_type: &str,
-    name: &str,
-) -> Option<String> {
-    let name = parse_qualified_name(name).ok()?;
+fn single(mut names: Vec<String>) -> Option<String> {
+    let name = names.pop();
+    name.filter(|_| names.is_empty())
+}
+
+/// The qualified names of what `name` can mean in `module`.
+fn definitions(engine: &Engine, module: ModuleId, construct_type: &str, name: &str) -> Vec<String> {
+    let Ok(name) = parse_qualified_name(name) else {
+        return Vec::new();
+    };
     let local_name = name.local_name();
     let mut owners = match construct_type {
         "defglobal" => engine.globals.modules_for_name(local_name),
         "deffunction" => engine.functions.modules_for_name(local_name),
         _ => engine.generics.modules_for_name(local_name),
     };
-    let named_module = match name.module_name() {
-        Some(qualifier) => Some(engine.module_registry.get_by_name(qualifier)?),
-        None => owners.contains(&module).then_some(module),
-    };
-    owners.retain(|&owner| match named_module {
-        Some(named_module) => owner == named_module,
-        None => {
-            engine
-                .module_registry
-                .is_construct_visible(module, owner, construct_type, local_name)
-        }
-    });
-    match owners[..] {
-        [owner] => Some(format!(
-            "{}::{local_name}",
-            engine.module_registry.module_name(owner)?
-        )),
-        _ => None,
+    let modules = &engine.module_registry;
+    if let Some(qualifier) = name.module_name() {
+        let owner = modules.get_by_name(qualifier);
+        owners.retain(|&it| Some(it) == owner);
+    } else if owners.contains(&module) {
+        owners = vec![module];
+    } else {
+        owners.retain(|&it| modules.is_construct_visible(module, it, construct_type, local_name));
     }
+    let names = owners.into_iter().filter_map(|owner| {
+        let owner = modules.module_name(owner)?;
+        Some(format!("{owner}::{local_name}"))
+    });
+    names.collect()
 }
 
 impl Engine {
@@ -183,7 +163,7 @@ impl Engine {
         self.host.remove(id);
         self.retracted_facts
             .unlink(self.fact_epoch, &entry, &mut self.fact_base);
-        self.drive().retract_fact(id, &entry.fact);
+        self.drive().retract_fact(&entry);
         self.retracted_facts.keep(self.fact_epoch, &entry);
         if self.config.action_loop_budget_is_active() {
             self.retired_facts
@@ -209,12 +189,15 @@ impl Engine {
     /// Where CLIPS would have no error, the condition just fails.
     #[cold]
     fn report_condition_error(&mut self, rules: &[RuleId], error: ActionError) -> TestOutcome {
-        let mut names: Vec<_> = rules
+        // The variants of a rule with `or` have one name, but not always
+        // neighbouring IDs.
+        let mut seen = rustc_hash::FxHashSet::default();
+        let names: Vec<_> = rules
             .iter()
-            .filter_map(|&rule| Some(rule_index_get(&self.rule_info, rule)?.name.clone()))
+            .filter_map(|&rule| Some(&rule_index_get(&self.rule_info, rule)?.name))
+            .filter(|&name| seen.insert(name))
+            .cloned()
             .collect();
-        // The variants of a rule with `or` have one name.
-        names.dedup();
         ferric_event!(
             warn,
             rules = ?names,
@@ -261,10 +244,10 @@ impl Engine {
             )));
         };
         // A predicate sees only the facts already matched at its position.
-        // Later pattern addresses remain unbound in this private token copy.
+        // Later pattern addresses remain unbound in this private copy.
         // The graph retains its original pass-through bindings. Conditions
         // that cannot read an address skip the copy entirely.
-        let mut bound_token: Option<Token> = None;
+        let mut with_addresses: Option<BindingSet> = None;
         let matched = candidate.parent_token.filter(|_| {
             info.condition_reads_fact_addresses(
                 condition_index,
@@ -273,9 +256,10 @@ impl Engine {
             )
         });
         if let Some(matched) = matched {
-            let facts = self.rete.token_store.collect_all_facts(matched);
+            let mut facts = self.rete.token_store.collect_all_facts(matched);
+            facts.extend(candidate.fact);
             actions::bind_fact_addresses(
-                bound_token.insert(candidate.token.clone()),
+                with_addresses.insert(candidate.bindings.clone()),
                 info.as_ref(),
                 &facts,
                 &self.symbol_table,
@@ -291,10 +275,41 @@ impl Engine {
             current_module,
         };
         actions::evaluate_test_condition(
-            bound_token.as_ref().unwrap_or(candidate.token),
+            with_addresses.as_ref().unwrap_or(candidate.bindings),
             info.as_ref(),
             condition,
             &mut context,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_conditions_that_compute_from_their_variables_are_fixed() {
+        for (test, fixed) in [
+            ("(> (+ ?x 1) 2)", true),
+            ("(and (numberp ?x) (not (eq ?x 3)))", true),
+            ("(> ?x ?*limit*)", false),
+            ("(> ?x (random))", false),
+            ("(or (> ?x 1) (big ?x))", false),
+            ("(any-factp ((?f b)) (> ?x 1))", false),
+            ("(printout t ?x)", false),
+        ] {
+            let mut engine = Engine::with_rules(&format!(
+                "(defglobal ?*limit* = 1)
+                 (deffunction big (?x) (> ?x 1))
+                 (defrule r (a ?x) (not (and (b) (c))) (test {test}) =>)"
+            ))
+            .unwrap();
+            let has_test = |it: &Option<_>| it.is_some();
+            let rule = engine.rule_info.iter().position(has_test).unwrap();
+            let rule = RuleId(rule.try_into().unwrap());
+            let host = EngineHost(&mut engine);
+            assert_eq!(host.is_fixed(rule, 0), fixed, "{test}");
+            assert!(!host.is_fixed(rule, 1), "no such condition");
+        }
     }
 }

@@ -5,38 +5,159 @@
 
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use crate::alpha::SlotIndex;
 use crate::symbol::Symbol;
+use crate::token::NodeId;
 use crate::value::Value;
 
 /// Variable identifier within a rule or pattern.
 ///
 /// `VarIds` are assigned sequentially starting from 0 when variables are
-/// encountered during pattern compilation. The highest ones stand for the
-/// addresses of matched facts instead.
+/// encountered during pattern compilation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VarId(pub u16);
 
-impl VarId {
-    /// The first fact address. There is one for each condition of a rule.
-    #[allow(clippy::cast_possible_truncation)] // The limit is far below `u16::MAX`.
-    pub(crate) const FIRST_FACT_ADDRESS: u16 =
-        u16::MAX - (crate::compiler::MAX_RULE_CONDITIONS as u16 - 1);
+/// A value that partial matches hold: what a join binds of the fact that it
+/// matches.
+///
+/// Rules share joins, and each calls and numbers its variables as it likes. What
+/// the network reads is therefore named by the join that binds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(from = "(NodeId, u32)", into = "(NodeId, u32)")
+)]
+pub struct BoundField {
+    /// The join. In the tests on a match of a negated or existential pattern, it
+    /// can also be the node of that pattern.
+    pub node: NodeId,
+    /// The place of the value among those that the node binds.
+    pub index: u32,
+}
 
-    /// The variable that holds the address of the fact matched by the positive
-    /// pattern with `position` others before it, if a rule can have so many. It
-    /// does not depend on what a rule calls the address or its other variables,
-    /// so rules that differ in these can still share the pattern's join.
-    pub(crate) fn fact_address(position: u16) -> Option<Self> {
-        Self::FIRST_FACT_ADDRESS.checked_add(position).map(Self)
+/// Something bound, for tests that do not care by which node.
+#[cfg(any(test, kani))]
+pub(crate) const fn field(index: u32) -> BoundField {
+    BoundField {
+        node: NodeId(0),
+        index,
+    }
+}
+
+impl From<(NodeId, u32)> for BoundField {
+    fn from((node, index): (NodeId, u32)) -> Self {
+        Self { node, index }
+    }
+}
+
+impl From<BoundField> for (NodeId, u32) {
+    fn from(field: BoundField) -> Self {
+        (field.node, field.index)
+    }
+}
+
+/// What a node binds of each fact that it matches, in the order in which rules have
+/// come to need it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoundSlots {
+    /// The fields, with `None` for the address of the fact.
+    slots: Vec<Option<SlotIndex>>,
+    /// The place of each slot once there are too many to search.
+    places: FxHashMap<Option<SlotIndex>, u32>,
+}
+
+impl BoundSlots {
+    const SEARCHED: usize = 8;
+
+    /// Where a slot is, if the node binds it.
+    pub(crate) fn place(&self, slot: Option<SlotIndex>) -> Option<u32> {
+        if self.places.is_empty() {
+            let place = self.slots.iter().position(|&bound| bound == slot)?;
+            return u32::try_from(place).ok();
+        }
+        self.places.get(&slot).copied()
     }
 
-    fn fact_position(self) -> Option<usize> {
-        self.0
-            .checked_sub(Self::FIRST_FACT_ADDRESS)
-            .map(usize::from)
+    /// Bind one more slot, unless it is bound already. Returns its place, and
+    /// whether it is new.
+    pub(crate) fn add(&mut self, slot: Option<SlotIndex>) -> (u32, bool) {
+        if let Some(place) = self.place(slot) {
+            return (place, false);
+        }
+        let place = u32::try_from(self.slots.len());
+        let place = place.expect("a fact has fewer fields than 32-bit numbers");
+        self.slots.push(slot);
+        if self.slots.len() > Self::SEARCHED {
+            if self.places.is_empty() {
+                self.places = self.slots.iter().copied().zip(0..).collect();
+            } else {
+                self.places.insert(slot, place);
+            }
+        }
+        (place, true)
+    }
+
+    /// Whether something is bound at a place.
+    pub(crate) fn has(&self, place: u32) -> bool {
+        (place as usize) < self.slots.len()
+    }
+
+    /// All slots, with `None` for the address of the fact.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = Option<SlotIndex>> + '_ {
+        self.slots.iter().copied()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+/// The slot at a place, with `None` for the address of the fact.
+impl std::ops::Index<usize> for BoundSlots {
+    type Output = Option<SlotIndex>;
+
+    fn index(&self, place: usize) -> &Option<SlotIndex> {
+        &self.slots[place]
+    }
+}
+
+impl FromIterator<Option<SlotIndex>> for BoundSlots {
+    fn from_iter<I: IntoIterator<Item = Option<SlotIndex>>>(slots: I) -> Self {
+        let mut bound = Self::default();
+        for slot in slots {
+            bound.add(slot);
+        }
+        bound
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for BoundSlots {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.slots.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for BoundSlots {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let slots = Vec::<Option<SlotIndex>>::deserialize(deserializer)?;
+        let count = slots.len();
+        let bound: Self = slots.into_iter().collect();
+        if bound.len() != count {
+            return Err(serde::de::Error::custom("node binds a field twice"));
+        }
+        Ok(bound)
     }
 }
 
@@ -141,16 +262,72 @@ pub enum ValueRef {
     /// Symbol, Integer, Float, `ExternalAddress`, Void — no heap alloc needed.
     Inline(Value),
     /// String, Multifield — heap-allocated data, share via Arc.
-    Shared(Arc<Value>),
+    Shared(Arc<SharedValue>),
+}
+
+/// A value that any number of partial matches hold, with its hash once something has
+/// asked for it.
+#[derive(Debug)]
+pub struct SharedValue {
+    value: Value,
+    hash: OnceLock<u64>,
+}
+
+impl SharedValue {
+    #[must_use]
+    pub fn new(value: Value) -> Self {
+        Self {
+            value,
+            hash: OnceLock::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for SharedValue {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.value
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for SharedValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.value.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for SharedValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Value::deserialize(deserializer).map(Self::new)
+    }
 }
 
 impl ValueRef {
     /// Wrap a `Value`, choosing inline or shared storage automatically.
     pub fn new(value: Value) -> Self {
         match &value {
-            Value::String(_) | Value::Multifield(_) => Self::Shared(Arc::new(value)),
+            Value::String(_) | Value::Multifield(_) => {
+                Self::Shared(Arc::new(SharedValue::new(value)))
+            }
             _ => Self::Inline(value),
         }
+    }
+
+    /// A hash that agrees with [`Value::structural_eq`]. A shared value goes through its
+    /// contents only for the first one.
+    pub(crate) fn structural_hash(&self) -> u64 {
+        match self {
+            Self::Inline(value) => value.structural_hash(),
+            Self::Shared(shared) => *shared.hash.get_or_init(|| shared.value.structural_hash()),
+        }
+    }
+
+    /// Whether two references are to one shared value, which then need not be compared.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::Shared(a), Self::Shared(b)) if Arc::ptr_eq(a, b))
     }
 }
 
@@ -181,10 +358,7 @@ impl std::ops::Deref for ValueRef {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BindingSet {
-    pub(crate) bindings: SmallVec<[Option<ValueRef>; 4]>,
-    /// The values of [`VarId::fact_address`] variables by position. Only
-    /// matches of a pattern whose address a later one joins on have any.
-    pub(crate) addresses: Option<Arc<[Option<ValueRef>]>>,
+    bindings: SmallVec<[Option<ValueRef>; 4]>,
 }
 
 impl BindingSet {
@@ -193,31 +367,21 @@ impl BindingSet {
     pub fn new() -> Self {
         Self {
             bindings: SmallVec::new(),
-            addresses: None,
         }
     }
 
     /// Get the value bound to a variable, if any.
     #[must_use]
     pub fn get(&self, var: VarId) -> Option<&ValueRef> {
-        match self.bindings.get(var.0 as usize) {
-            Some(binding) => binding.as_ref(),
-            None => self.addresses.as_ref()?.get(var.fact_position()?)?.as_ref(),
-        }
+        self.bindings
+            .get(var.0 as usize)
+            .and_then(|binding| binding.as_ref())
     }
 
     /// Bind a variable to a value.
     ///
     /// Extends the binding vector if necessary to accommodate the `VarId`.
     pub fn set(&mut self, var: VarId, value: ValueRef) {
-        if let Some(position) = var.fact_position() {
-            let bound = self.addresses.as_deref().unwrap_or_default();
-            let mut addresses = bound.to_vec();
-            addresses.resize(bound.len().max(position + 1), None);
-            addresses[position] = Some(value);
-            self.addresses = Some(addresses.into());
-            return;
-        }
         let idx = var.0 as usize;
         if idx >= self.bindings.len() {
             self.bindings.resize(idx + 1, None);
@@ -238,17 +402,9 @@ impl BindingSet {
                 }
             }
         }
-        let addresses = other.addresses.as_deref().unwrap_or_default();
-        for (position, maybe_val) in (0..).zip(addresses) {
-            if let (Some(var), Some(val)) = (VarId::fact_address(position), maybe_val) {
-                if self.get(var).is_none() {
-                    self.set(var, val.clone());
-                }
-            }
-        }
     }
 
-    /// Returns the number of rule variables that can be addressed (including unbound slots).
+    /// Returns the number of variables that can be addressed (including unbound slots).
     #[must_use]
     pub fn capacity(&self) -> usize {
         self.bindings.len()
@@ -257,19 +413,12 @@ impl BindingSet {
     /// Returns the number of variables that are actually bound.
     #[must_use]
     pub fn bound_count(&self) -> usize {
-        self.values().count()
-    }
-
-    /// The bound values, fact addresses included.
-    pub(crate) fn values(&self) -> impl Iterator<Item = &ValueRef> {
-        let addresses = self.addresses.as_deref().unwrap_or_default();
-        self.bindings.iter().chain(addresses).flatten()
+        self.bindings.iter().filter(|b| b.is_some()).count()
     }
 
     /// Remove every binding, keeping the allocated capacity for reuse.
     pub fn clear(&mut self) {
         self.bindings.clear();
-        self.addresses = None;
     }
 }
 
@@ -364,6 +513,29 @@ mod tests {
         let _ = vm.name(VarId(0));
     }
 
+    // --- BoundSlots tests ---
+
+    #[test]
+    fn bound_slots_keep_their_places_however_many_there_are() {
+        let mut bound = BoundSlots::default();
+        assert!(bound.is_empty() && bound.place(None).is_none());
+        for index in 0..100 {
+            // The address of the fact is among them.
+            let slot = (index != 20).then_some(SlotIndex::Ordered(index as usize));
+            assert_eq!(bound.place(slot), None);
+            assert_eq!(bound.add(slot), (index, true));
+            assert_eq!(bound.add(slot), (index, false));
+        }
+        assert_eq!(bound.len(), 100);
+        for (place, slot) in (0..).zip(bound.iter()) {
+            assert_eq!(bound.place(slot), Some(place));
+            assert!(bound.has(place));
+        }
+        assert!(!bound.has(100));
+        assert_eq!(bound.place(Some(SlotIndex::Template(1))), None);
+        assert_eq!(bound.iter().collect::<BoundSlots>(), bound);
+    }
+
     // --- BindingSet tests ---
 
     #[test]
@@ -402,48 +574,6 @@ mod tests {
         assert_eq!(bs.bound_count(), 1);
         assert!(bs.get(VarId(0)).is_none());
         assert!(bs.get(VarId(5)).is_some());
-    }
-
-    #[test]
-    fn fact_addresses_have_variables_of_their_own() {
-        let last = VarId(u16::MAX);
-        assert_eq!(VarId::fact_address(63), Some(last));
-        assert_eq!(VarId::fact_address(64), None);
-        let (first, third) = (
-            VarId::fact_address(0).unwrap(),
-            VarId::fact_address(2).unwrap(),
-        );
-
-        let mut bindings = BindingSet::new();
-        assert!(bindings.get(first).is_none());
-        bindings.set(VarId(1), ValueRef::new(Value::Integer(1)));
-        bindings.set(third, ValueRef::new(Value::Integer(3)));
-        assert!(bindings.get(first).is_none());
-        assert!(bindings.get(last).is_none());
-        assert!(matches!(
-            bindings.get(third).map(|value| &**value),
-            Some(Value::Integer(3))
-        ));
-        // They take no room among the rule's variables.
-        assert_eq!(bindings.capacity(), 2);
-        assert_eq!(bindings.bound_count(), 2);
-
-        let mut other = bindings.clone();
-        other.set(first, ValueRef::new(Value::Integer(4)));
-        other.set(third, ValueRef::new(Value::Integer(5)));
-        bindings.extend_from(&other);
-        let values: Vec<_> = [first, third]
-            .into_iter()
-            .map(|var| match **bindings.get(var).unwrap() {
-                Value::Integer(value) => value,
-                _ => panic!("expected an integer"),
-            })
-            .collect();
-        assert_eq!(values, [4, 3]);
-
-        bindings.clear();
-        assert!(bindings.get(third).is_none());
-        assert_eq!(bindings.bound_count(), 0);
     }
 
     #[test]

@@ -7,11 +7,16 @@
 //! built here repeats that for the source constraints: it decides the order in
 //! which patterns match a fact, not what they match, so it follows CLIPS even
 //! where CLIPS ignores part of a constraint.
+//!
+//! The key of a test CE, or of a constraint that calls a function, decides more:
+//! rules with equal keys share one evaluation of the test. Two tests that can have
+//! different outcomes must never have the same key.
 
 use std::collections::HashMap;
 
 use ferric_rules_core::{
-    AtomKey, ExpressionKey, ExpressionToken, FieldAccess, PatternNodeKey, PatternPath, Symbol,
+    AtomKey, ExpressionKey, ExpressionToken, FieldAccess, JoinedField, PathVariable,
+    PatternNodeKey, PatternPath, Symbol,
 };
 use ferric_rules_parser::{Atom, Constraint, LiteralKind, SExpr};
 
@@ -33,10 +38,28 @@ pub(crate) struct FieldPlacement {
     /// The position on the path of the node that tests the field. CLIPS drops a
     /// field that needs no test.
     pub(crate) node: Option<usize>,
-    /// For each part of the constraint between `&` that CLIPS tests in its
-    /// pattern network, what makes the test the same as another. A `|` is one
-    /// part. The others need no test, or one in the join network.
-    pub(crate) parts: Vec<Option<ExpressionKey>>,
+    /// How CLIPS tests each part of the constraint between `&`. A `|` is one
+    /// part.
+    pub(crate) parts: Vec<PartTest>,
+}
+
+/// Where a part of a field constraint is tested, and what makes the test the same
+/// as another.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PartTest {
+    /// It binds a variable or accepts everything.
+    None,
+    Pattern(ExpressionKey),
+    /// With the partial match of the earlier patterns that it refers to, or because it
+    /// reads the address of the fact.
+    Join(JoinedTest),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct JoinedTest {
+    pub(crate) key: ExpressionKey,
+    /// See [`ferric_rules_core::FieldKey::reads`].
+    pub(crate) reads: Vec<Symbol>,
 }
 
 /// What the pattern network tests on one field.
@@ -51,14 +74,6 @@ enum FieldTests {
     },
 }
 
-/// Where a connected constraint is tested.
-enum ConstraintTest {
-    Nowhere,
-    Pattern(ExpressionKey),
-    /// With the partial match of the earlier patterns that it refers to.
-    Join,
-}
-
 /// A constraint's place in its slot.
 #[derive(Clone, Copy)]
 struct Field {
@@ -67,6 +82,27 @@ struct Field {
     number: usize,
     /// How CLIPS reads the value that the constraint matches.
     access: FieldAccess,
+    /// Whether no multifield comes before it in its slot, or none after it.
+    at_end: bool,
+}
+
+impl Field {
+    /// How CLIPS compares the field with one of an earlier pattern.
+    fn compared(self, is_multifield: bool) -> JoinedField {
+        let fixed = !matches!(self.access, FieldAccess::Constraint { .. });
+        JoinedField {
+            access: self.access,
+            fixed: fixed && !is_multifield,
+        }
+    }
+
+    /// How CLIPS compares a field of a later pattern with this one.
+    fn referred(self, is_multifield: bool) -> JoinedField {
+        JoinedField {
+            access: self.access,
+            fixed: self.at_end && !is_multifield,
+        }
+    }
 }
 
 /// A variable that a query or loop binds.
@@ -91,36 +127,48 @@ struct PathBuilder<'e> {
     module: ModuleId,
     /// The latest field to bind each variable of the pattern.
     bound: HashMap<String, FieldAccess>,
+    /// Where each variable is among [`PatternPath::variables`].
+    places: HashMap<Symbol, usize>,
     /// The variables of the queries and loops around the current part of an
     /// expression, outermost first.
     locals: Vec<Local>,
     /// Whether the current expression refers to a variable that neither the
     /// pattern nor the expression binds, so an earlier pattern must.
     joined: bool,
+    address: Option<Symbol>,
     path: PatternPath,
 }
 
+impl JoinedTest {
+    fn new(key: ExpressionKey, reads: Vec<Symbol>) -> Self {
+        // CLIPS tests this one without the join, so no test there is the same.
+        let key = if reads.is_empty() {
+            ExpressionKey::list(vec![key])
+        } else {
+            key
+        };
+        Self { key, reads }
+    }
+}
+
 impl Engine {
+    /// Identify the expression of a test CE. The variables that conditions of the
+    /// rule bind keep their names.
+    pub(crate) fn test_key(&mut self, expression: &SExpr) -> Result<ExpressionKey, LoadError> {
+        PathBuilder::new(self).expression(expression)
+    }
+
     /// Build the path of a pattern from its slots in source order, and place the
     /// constraints of each slot on it.
+    /// `address` is the name for the address of the fact.
     pub(crate) fn pattern_path(
         &mut self,
         slots: &[PatternSlot<'_>],
         ordered: bool,
+        address: Option<Symbol>,
     ) -> Result<(PatternPath, Vec<Vec<FieldPlacement>>), LoadError> {
-        let module = self.module_registry.current_module();
-        let mut builder = PathBuilder {
-            engine: self,
-            module,
-            bound: HashMap::new(),
-            locals: Vec::new(),
-            joined: false,
-            path: PatternPath {
-                nodes: Vec::new(),
-                variables: Vec::new(),
-                shared: true,
-            },
-        };
+        let mut builder = PathBuilder::new(self);
+        builder.address = address;
         let mut nodes_before_last_multislot = 0;
         let mut placements = Vec::with_capacity(slots.len());
         for slot in slots {
@@ -145,7 +193,24 @@ impl Engine {
     }
 }
 
-impl PathBuilder<'_> {
+impl<'e> PathBuilder<'e> {
+    fn new(engine: &'e mut Engine) -> Self {
+        Self {
+            module: engine.module_registry.current_module(),
+            engine,
+            bound: HashMap::new(),
+            places: HashMap::new(),
+            locals: Vec::new(),
+            joined: false,
+            address: None,
+            path: PatternPath {
+                nodes: Vec::new(),
+                variables: Vec::new(),
+                shared: true,
+            },
+        }
+    }
+
     fn slot(&mut self, slot: &PatternSlot<'_>) -> Result<Vec<FieldPlacement>, LoadError> {
         let index = slot.index;
         let mut placements = Vec::with_capacity(slot.constraints.len());
@@ -154,6 +219,7 @@ impl PathBuilder<'_> {
                 slot: index,
                 number: 0,
                 access: FieldAccess::Slot(index),
+                at_end: true,
             };
             if let Some(constraint) = slot.constraints.first() {
                 let (tests, parts) = self.field_tests(constraint, field)?;
@@ -209,6 +275,7 @@ impl PathBuilder<'_> {
                 slot: index,
                 number,
                 access,
+                at_end: from_start || from_end,
             };
 
             let (tests, parts) = self.field_tests(constraint, field)?;
@@ -232,6 +299,7 @@ impl PathBuilder<'_> {
                 slot: index,
                 number: 1,
                 access: FieldAccess::Slot(index),
+                at_end: true,
             };
             self.push(field, None, FieldTests::Nothing, Some(field_count(0, true)));
         } else if let Some(last) = self.path.nodes[first_node..].last().map(|node| node.field) {
@@ -287,7 +355,7 @@ impl PathBuilder<'_> {
         &mut self,
         constraint: &Constraint,
         field: Field,
-    ) -> Result<(FieldTests, Vec<Option<ExpressionKey>>), LoadError> {
+    ) -> Result<(FieldTests, Vec<PartTest>), LoadError> {
         // Only a variable that starts the field binds it; the constraints that
         // it is connected to then refer to this field.
         let variable = |constraint: &Constraint| match constraint {
@@ -320,23 +388,27 @@ impl PathBuilder<'_> {
         let mut in_pattern = true;
         let mut disjuncts = Vec::new();
         let mut constants = Vec::new();
-        let mut keys = vec![None; usize::from(binding.is_some())];
+        let mut placed = vec![PartTest::None; usize::from(binding.is_some())];
         let mut identity = Vec::new();
+        let mut reads = Vec::new();
         for conjuncts in alternatives {
             let mut tests = Vec::with_capacity(conjuncts.len());
             for part in conjuncts {
                 let test = self.constraint_test(part, field)?;
                 if single {
-                    keys.push(match &test {
-                        ConstraintTest::Pattern(key) => Some(key.clone()),
-                        ConstraintTest::Nowhere | ConstraintTest::Join => None,
-                    });
+                    placed.push(test.clone());
                 }
                 match test {
-                    ConstraintTest::Nowhere => {}
-                    ConstraintTest::Pattern(key) => tests.push(key),
+                    PartTest::None => {}
+                    PartTest::Pattern(key) => tests.push(key),
                     // Alternatives are tested together, a conjunct alone.
-                    ConstraintTest::Join => in_pattern &= single,
+                    PartTest::Join(test) => {
+                        if !single {
+                            in_pattern = false;
+                            tests.push(test.key);
+                            reads.extend(test.reads);
+                        }
+                    }
                 }
                 if let Constraint::Literal(literal) = part {
                     let value = ExpressionToken::Constant(self.constant(&literal.value)?);
@@ -353,7 +425,12 @@ impl PathBuilder<'_> {
             disjuncts.clear();
         }
         if !single {
-            keys.push(in_pattern.then(|| ExpressionKey::call("or", identity)));
+            let key = ExpressionKey::call("or", identity);
+            placed.push(if in_pattern {
+                PartTest::Pattern(key)
+            } else {
+                PartTest::Join(JoinedTest::new(key, reads))
+            });
         }
         let mut test = match disjuncts.len() {
             0 | 1 => disjuncts.pop(),
@@ -363,9 +440,9 @@ impl PathBuilder<'_> {
         if let Some(previous) = previous {
             let same = comparison(field.access, previous, false);
             test = ExpressionKey::conjunction([same].into_iter().chain(test));
-        } else if let Some(name) = binding {
-            let symbol = self.symbol(&name)?;
-            self.path.variables.push((symbol, field.access));
+        }
+        if let Some(name) = binding {
+            self.bind(&name, field, Engine::constraint_is_multifield(constraint))?;
         }
         let constant = ExpressionKey::conjunction(constants).filter(|_| single);
         let tests = match (constant, test) {
@@ -376,23 +453,42 @@ impl PathBuilder<'_> {
             (None, Some(test)) => FieldTests::Expression(test),
             (None, None) => FieldTests::Nothing,
         };
-        Ok((tests, keys))
+        Ok((tests, placed))
+    }
+
+    /// Note that a field starts with a variable.
+    fn bind(&mut self, name: &str, field: Field, is_multifield: bool) -> Result<(), LoadError> {
+        let name = self.symbol(name)?;
+        let last = field.referred(is_multifield);
+        let variables = &mut self.path.variables;
+        let place = *self.places.entry(name).or_insert(variables.len());
+        if let Some(known) = variables.get_mut(place) {
+            known.last = last;
+        } else {
+            variables.push(PathVariable {
+                name,
+                first: field.compared(is_multifield),
+                last,
+            });
+        }
+        Ok(())
     }
 
     fn constraint_test(
         &mut self,
         constraint: &Constraint,
         field: Field,
-    ) -> Result<ConstraintTest, LoadError> {
+    ) -> Result<PartTest, LoadError> {
         let (constraint, negated) = match constraint {
             Constraint::Not(inner, _) => (inner.as_ref(), true),
             other => (other, false),
         };
         let equality = if negated { "neq" } else { "eq" };
+        self.joined = false;
         let key = match constraint {
             Constraint::Literal(literal) => {
                 let constant = self.constant(&literal.value)?;
-                Some(match field.access {
+                match field.access {
                     FieldAccess::Constraint { .. } => ExpressionKey::call(
                         equality,
                         vec![
@@ -405,21 +501,32 @@ impl PathBuilder<'_> {
                         constant,
                         negated,
                     }),
-                })
+                }
             }
-            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => self
-                .bound
-                .get(name)
-                .map(|&other| comparison(field.access, other, negated)),
-            Constraint::Predicate(expression, _) => {
-                let test = self.pattern_expression(expression)?;
-                test.map(|test| {
-                    if negated {
-                        ExpressionKey::call("not", vec![test])
+            Constraint::Variable(name, _) | Constraint::MultiVariable(name, _) => {
+                if let Some(&other) = self.bound.get(name) {
+                    comparison(field.access, other, negated)
+                } else {
+                    self.joined = true;
+                    let is_multifield = matches!(constraint, Constraint::MultiVariable(..));
+                    let variable = self.symbol(name)?;
+                    let field = field.compared(is_multifield);
+                    let key = ExpressionKey::comparison(field, variable, negated);
+                    if self.address == Some(variable) {
+                        // CLIPS looks for it among the earlier facts, unlike a call.
+                        ExpressionKey::list(vec![key])
                     } else {
-                        test
+                        key
                     }
-                })
+                }
+            }
+            Constraint::Predicate(expression, _) => {
+                let test = self.expression(expression)?;
+                if negated {
+                    ExpressionKey::call("not", vec![test])
+                } else {
+                    test
+                }
             }
             Constraint::ReturnValue(expression, _) => {
                 // CLIPS reads this field through its captures even if its
@@ -431,26 +538,19 @@ impl PathBuilder<'_> {
                         field: field.number,
                     },
                 };
-                let value = self.pattern_expression(expression)?;
-                value.map(|value| {
-                    let field = ExpressionKey::new(ExpressionToken::Field(access));
-                    ExpressionKey::call(equality, vec![field, value])
-                })
+                let value = self.expression(expression)?;
+                let field = ExpressionKey::new(ExpressionToken::Field(access));
+                ExpressionKey::call(equality, vec![field, value])
             }
-            _ => return Ok(ConstraintTest::Nowhere),
+            _ => return Ok(PartTest::None),
         };
-        Ok(key.map_or(ConstraintTest::Join, ConstraintTest::Pattern))
-    }
-
-    /// Identify an expression, or return `None` if it refers to a variable of
-    /// an earlier pattern.
-    fn pattern_expression(
-        &mut self,
-        expression: &SExpr,
-    ) -> Result<Option<ExpressionKey>, LoadError> {
-        self.joined = false;
-        let key = self.expression(expression)?;
-        Ok((!self.joined).then_some(key))
+        Ok(if self.joined {
+            let earlier = key.variables().filter(|&name| self.address != Some(name));
+            let reads = earlier.collect();
+            PartTest::Join(JoinedTest::new(key, reads))
+        } else {
+            PartTest::Pattern(key)
+        })
     }
 
     fn expression(&mut self, expression: &SExpr) -> Result<ExpressionKey, LoadError> {
@@ -606,9 +706,10 @@ impl PathBuilder<'_> {
                 if let Some(&field) = self.bound.get(name) {
                     return Ok(ExpressionKey::new(ExpressionToken::Field(field)));
                 }
-                // The key is dropped, so any token does.
                 self.joined = true;
-                return Ok(ExpressionKey::new(ExpressionToken::List(0)));
+                return Ok(ExpressionKey::new(ExpressionToken::Variable(
+                    self.symbol(name)?,
+                )));
             }
             Atom::GlobalVar(name) => return Ok(self.global(name)),
             // CLIPS turns this into the call.
@@ -634,7 +735,8 @@ impl PathBuilder<'_> {
     }
 
     /// The name of a construct that is not defined yet, as if it will be in
-    /// the rule's module.
+    /// the rule's module. A function that Ferric adds to those of CLIPS counts as
+    /// such, because a definition can replace it there.
     fn unresolved(&self, name: &str) -> String {
         let module = self.engine.module_registry.module_name(self.module);
         format!("{}::{name}", module.unwrap_or_default())
@@ -720,9 +822,11 @@ mod tests {
         };
         match &rule.patterns[0] {
             // The parser takes `(t)` for an ordered pattern.
-            Pattern::Ordered(ordered) if ordered.relation == "t" => engine.pattern_path(&[], false),
+            Pattern::Ordered(ordered) if ordered.relation == "t" => {
+                engine.pattern_path(&[], false, None)
+            }
             Pattern::Ordered(ordered) => {
-                engine.pattern_path(&[slot(0, true, &ordered.constraints)], true)
+                engine.pattern_path(&[slot(0, true, &ordered.constraints)], true, None)
             }
             Pattern::Template(template) => {
                 let index = |name: &str| ["a", "m", "b"].iter().position(|slot| *slot == name);
@@ -737,7 +841,7 @@ mod tests {
                         )
                     })
                     .collect();
-                engine.pattern_path(&slots, false)
+                engine.pattern_path(&slots, false, None)
             }
             other => panic!("unexpected pattern {other:?}"),
         }
@@ -859,6 +963,11 @@ mod tests {
                 "(r ?x&:(any-factp ((?f t)) (progn$ (?f:a (create$ 1 2)) (> ?f:a ?x))))",
                 "(r ?x&:(any-factp ((?f t)) (progn$ (?f:b (create$ 1 2)) (> ?f:a ?x))))",
             ),
+            // A loop over `?f` does not hide the slot of a query member `?f`.
+            (
+                "(r ?f:a&:(any-factp ((?f t)) (progn$ (?f (create$ 1)) (= ?f:a 1))))",
+                "(r ?f:a&:(any-factp ((?g t)) (progn$ (?f (create$ 1)) (= ?f:a 1))))",
+            ),
             (
                 "(r ?x&:(foreach ?e (create$ 1 2) (> ?e ?x)))",
                 "(r ?x&:(progn$ (?e (create$ 1 2)) (> ?e ?x)))",
@@ -900,7 +1009,8 @@ mod tests {
         }
         let fields = |pattern| {
             let path = path(&mut engine(), pattern);
-            let fields = path.variables.into_iter().map(|(_, field)| field);
+            let variables = path.variables.into_iter();
+            let fields = variables.map(|variable| variable.first.access);
             fields.collect::<Vec<_>>()
         };
         let offset = |begin, end| FieldAccess::Offset {

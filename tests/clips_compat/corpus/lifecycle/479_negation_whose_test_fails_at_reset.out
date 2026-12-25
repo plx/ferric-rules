@@ -1,0 +1,27 @@
+  test tested
+  test forall
+  test group
+  test not
+  test plain
+after the reset
+  test plain
+  test forall
+  test not
+  test group
+first
+  test plain
+  test tested
+  test forall
+  test not
+  test group
+second
+  test plain
+gone
+plain
+all gone
+  test tested
+  test forall
+  test group
+  test not
+  test plain
+after the reset

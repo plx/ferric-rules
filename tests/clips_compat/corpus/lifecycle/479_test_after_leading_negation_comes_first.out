@@ -1,0 +1,25 @@
+old 2
+old 1
+  test none
+  test both
+  test both
+  test both
+added
+item 2 is gone
+  test both
+  test none
+  test both
+item 3
+  test both
+  test both
+  test none
+  test both
+  test both
+item 4
+item 4 is gone
+  test both
+  test none
+item 3 is gone
+none
+both
+item 1 is gone

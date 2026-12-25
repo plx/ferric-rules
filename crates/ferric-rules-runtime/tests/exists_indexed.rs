@@ -40,8 +40,14 @@ fn existential_support_preserves_order_across_indexing_and_backfill() {
                     // Attach the existential node to a populated, shared prefix.
                     engine.load_str(RULE).unwrap();
                 }
+                // As in CLIPS 6.30, a node that is new to existing matches visits
+                // them oldest first, so the newest activation is the last one.
+                let mut ids: Vec<_> = (0..size).filter(|id| id % 3 == 1).collect();
+                if online {
+                    ids.reverse();
+                }
                 let mut expected = String::new();
-                for id in (0..size).filter(|id| id % 3 == 1) {
+                for id in ids {
                     write!(expected, "{id} ").unwrap();
                 }
                 let count = (0..size).filter(|id| id % 3 == 1).count();

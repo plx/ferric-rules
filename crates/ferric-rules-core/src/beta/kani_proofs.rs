@@ -4,13 +4,11 @@
 //!
 //! * `beta_memory_refines_insertion_sequence`: for every sequence of 5
 //!   `insert` / `remove` / `clear` operations over two tokens, `BetaMemory`
-//!   (without NCC ranks or variable indices) agrees after every step with an
+//!   (without variable indices) agrees after every step with an
 //!   independent model, a duplicate-free list in insertion order: `contains`,
 //!   `len`, `is_empty`, `iter` (newest first) and the member order (oldest
 //!   first) match. Covers show that every transition of `OrderedSet`'s
-//!   two-endpoint representation is reached. The harness also calls
-//!   `validate_ncc_parent_ranks`, but ranks are never enabled here, so that
-//!   check is trivially `Ok` and proves nothing about ranks.
+//!   two-endpoint representation is reached.
 //! * `compact_memories_is_order_preserving_renumbering`: for 4 memories and
 //!   every retention mask (all 16), `compact_memories` keeps exactly the
 //!   retained memories in their original order, renumbers them densely from
@@ -31,21 +29,17 @@
 //! harness for the root-ID overflow defect after 321 s.
 //! (`BetaNetwork::new(NodeId(u32::MAX))` used to compute `root + 1` unchecked,
 //! so release builds allocated `NodeId(0)` next; it now panics with a
-//! documented message, covered by the unit tests in beta.rs.) NCC parent ranks
-//! are not covered either: a harness inserting a second member into a
-//! one-member ranked memory (two insertions into the rank table) did not
-//! finish within 20 minutes, and neither did a review variant that started
-//! from an empty rank table created with spare capacity (no resize) and a
-//! symbolic counter, inserting two tokens (the symbolic counter makes every
-//! insertion branch into the rebase path). Variable-index maintenance
+//! documented message, covered by the unit tests in beta.rs.) Variable-index
+//! maintenance
 //! (`insert_indexed`/`remove_indexed`, `request_var_index`) and populated
 //! networks need several hash-table insertions, including into tables nested
 //! in map values, which did not finish within 20 minutes in comparable
-//! harnesses (see negative/kani_proofs.rs). The rank invariant (including the
-//! renumbering at counter exhaustion) and the variable index's agreement with
-//! a naive scan are proved without bounds on a model in
-//! verification/verus/beta_memory.rs. `JoinTest`/`JoinTestType` are plain
-//! data with derived traits and carry no logic to verify.
+//! harnesses (see negative/kani_proofs.rs). The variable index's agreement with
+//! a naive scan is proved without bounds on a model in
+//! verification/verus/beta_memory.rs. `LateOrder` is covered by unit and property
+//! tests only (late_order_tests.rs).
+//! `JoinTest`/`JoinTestType` are plain data with derived traits and carry no logic
+//! to verify.
 
 use super::*;
 
@@ -139,8 +133,8 @@ fn step(memory: &mut BetaMemory, model: &mut ListModel, tokens: &[TokenId; 2]) {
         assert_eq!(iter.next(), Some(tok(model.items[0])));
     }
     assert_eq!(iter.next(), None);
-    // The underlying member order, oldest first, is what rank backfill
-    // (`enable_ncc_parent_ranks`) and `request_var_index` traverse.
+    // The underlying member order, oldest first, is what `request_var_index`
+    // traverses.
     let mut members = memory.tokens.iter();
     if model.len >= 1 {
         assert_eq!(members.next(), Some(&tok(model.items[0])));
@@ -149,9 +143,6 @@ fn step(memory: &mut BetaMemory, model: &mut ListModel, tokens: &[TokenId; 2]) {
         assert_eq!(members.next(), Some(&tok(model.items[1])));
     }
     assert_eq!(members.next(), None);
-    // Ranks are not enabled on this memory, so this is the trivial `None`
-    // path of `validate_ncc_parent_ranks`.
-    assert!(memory.validate_ncc_parent_ranks().is_ok());
 }
 
 #[kani::proof]
@@ -187,7 +178,7 @@ struct Tagged {
 #[kani::proof]
 #[kani::unwind(6)]
 fn compact_memories_is_order_preserving_renumbering() {
-    // Callers pass one retention flag per memory (beta.rs:649-652,
+    // Callers pass one retention flag per memory (beta.rs:953-956,
     // `retain_nodes`). A symbolic memory count (0..=4, via `truncate`) made
     // CBMC run out of memory during propositional reduction, so the count is
     // fixed at 4.
@@ -236,7 +227,8 @@ fn empty_network(next_node_id: u32) -> BetaNetwork {
         next_ncc_memory_id: 0,
         next_exists_memory_id: 0,
         patterns: PatternNetwork::default(),
-        ncc_entry_waits: None,
+        late_bindings: Vec::new(),
+        terminals: HashMap::default(),
     }
 }
 

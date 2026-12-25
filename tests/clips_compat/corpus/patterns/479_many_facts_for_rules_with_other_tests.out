@@ -1,0 +1,98 @@
+join-even 0 2
+join-even 0 4
+join-low 0 2
+join-low 0 4
+join-odd 1 2
+join-low 1 2
+join-even 2 4
+join-odd 1 4
+join-odd 3 4
+join-low 1 4
+seen-odd 39 2
+seen-odd 39 21
+seen-odd 39 22
+seen-odd 39 23
+seen-odd 39 24
+seen-odd 39 25
+seen-odd 39 26
+seen-odd 39 27
+seen-odd 39 28
+seen-odd 39 29
+seen-odd 39 30
+seen-odd 39 31
+seen-odd 39 32
+seen-odd 39 33
+seen-odd 39 34
+seen-odd 39 35
+seen-odd 39 36
+seen-odd 39 37
+seen-odd 39 38
+seen-odd 39 39
+seen-even 2 2
+seen-even 4 2
+seen-even 6 2
+seen-even 8 2
+seen-even 10 2
+seen-even 12 2
+seen-even 14 2
+seen-even 16 2
+seen-even 18 2
+seen-even 20 2
+seen-odd 3 2
+seen-odd 5 2
+seen-odd 7 2
+seen-odd 9 2
+seen-odd 11 2
+seen-odd 13 2
+seen-odd 15 2
+seen-odd 17 2
+seen-odd 19 2
+some-odd 39
+none-even 0
+some-even 2
+some-even 4
+some-even 6
+some-even 8
+some-even 10
+some-even 12
+some-even 14
+some-even 16
+some-even 18
+some-even 20
+some-odd 3
+some-odd 5
+some-odd 7
+some-odd 9
+some-odd 11
+some-odd 13
+some-odd 15
+some-odd 17
+some-odd 19
+none-odd 1
+split-one 39 21
+split-one 39 3
+split-one 39 2
+split-two 39 1
+split-two 19 1
+split-two 20 1
+split-one 20 2
+take-back
+none-odd 19
+none-odd 17
+none-odd 15
+none-odd 13
+none-odd 11
+none-odd 9
+none-odd 7
+none-odd 5
+none-odd 3
+none-even 20
+none-even 18
+none-even 16
+none-even 14
+none-even 12
+none-even 10
+none-even 8
+none-even 6
+none-even 4
+none-even 2

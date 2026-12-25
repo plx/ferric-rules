@@ -5,17 +5,23 @@
 
 #[cfg(test)]
 mod activation_order_tests;
+mod compare;
+mod copies;
 #[cfg(test)]
 mod fact_address_tests;
+mod install;
+mod ncc;
+mod retract;
 mod search;
 #[cfg(test)]
 mod sequence_prefix_tests;
 #[cfg(test)]
-mod test_host;
+pub(crate) mod test_host;
 mod walk;
 #[cfg(test)]
 mod walk_tests;
 
+use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -25,41 +31,55 @@ use std::sync::Arc;
 
 use crate::tracing_support::ferric_span;
 
+use compare::{Entered, FirstPlaces, FoundFacts, FurtherKey, FurtherSplits, Replacing, Turned};
+use copies::LastMatches;
+use install::Installation;
+pub use install::RulePriming;
+pub(crate) use install::UnmatchedFacts;
+pub(crate) use ncc::group_key;
+use retract::{PendingReleases, Transition, TransitionKey};
+
 use crate::agenda::{Activation, ActivationId, ActivationSeq, Agenda, RecencyTag};
 use crate::alpha::{
     get_slot_value, AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNetwork, SlotIndex, Withdrawal,
 };
 use crate::beta::{
-    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, JoinTest, JoinTestType, RuleId,
+    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType, RuleId,
 };
-use crate::binding::{BindingSet, ValueRef, VarId};
+use crate::binding::{BindingSet, BoundField, BoundSlots, ValueRef};
 use crate::comparison::{ComparisonError, TestOutcome};
-use crate::fact::{Fact, FactBase, FactId, Timestamp};
+use crate::fact::{Fact, FactBase, FactEntry, FactId, Timestamp};
+use crate::fact_values::{FactValues, ValuePlace};
 use crate::ordered_set::OrderedSet;
-use crate::pattern_network::{ExpressionKey, PatternNodeId, Place};
-use crate::pattern_walk::WalkedTest;
-use crate::sequence::{SequencePattern, SplitEvent, SplitView};
+use crate::pattern_network::{PatternNodeId, Place};
+use crate::pattern_walk::{WalkTree, WalkedTest};
+use crate::sequence::{slot_extent, SequencePattern, SplitEvent, SplitView};
 use crate::strategy::ConflictResolutionStrategy;
-use crate::token::{NodeId, Token, TokenId, TokenStore};
+use crate::token::{BoundValues, HeldValues, NodeId, Token, TokenId, TokenStore};
 use crate::value::{AtomKey, FactAddress, Value};
 
 /// A partial match that has reached a match-time condition: a test CE, or a
 /// field constraint that needs the host.
 #[derive(Clone, Copy, Debug)]
 pub struct PredicateMatch<'t> {
-    /// The rule that owns the condition.
+    /// The rule whose form of the condition to evaluate. Others can share it.
     pub rule: RuleId,
     /// Its index among that rule's match-time conditions.
     pub condition_index: u32,
+    /// The beta node that evaluates the condition, or `None` if it reads a single
+    /// fact alone.
+    pub node: Option<NodeId>,
     /// The latest partial match in the network's token store that the condition
     /// can read, or `None` if it reads a single fact alone.
     pub parent_token: Option<TokenId>,
-    /// The part of a pattern that a condition on a single fact belongs to. Other
-    /// rules can share it; see [`ReteNetwork::rules_with_condition`].
+    /// The part of a pattern that a condition on a single fact belongs to.
     pub walked: Option<WalkedTest<'t>>,
-    /// A copy of the bindings to evaluate with, so the host can stay mutably
-    /// borrowed.
-    pub token: &'t Token,
+    /// The fact that a positive pattern adds to this partial match if the
+    /// condition passes.
+    pub fact: Option<FactId>,
+    /// Copies of the values that the condition reads, numbered as the rule does, so
+    /// the host can stay mutably borrowed.
+    pub bindings: &'t BindingSet,
 }
 
 /// The owner of a network, its facts and its match-time conditions.
@@ -91,14 +111,17 @@ pub trait MatchHost {
     /// error concerns all of [`ReteNetwork::rules_with_condition`].
     fn test(&mut self, candidate: PredicateMatch<'_>) -> TestOutcome;
 
+    /// Whether a match-time condition of a rule depends on nothing but the partial
+    /// match and has no effect that can be seen, so that its outcome for one partial
+    /// match never changes. The network then need not evaluate it again. A host
+    /// that does not know answers `false`.
+    fn is_fixed(&self, _rule: RuleId, _condition_index: u32) -> bool {
+        false
+    }
+
     /// A comparison in a condition of `rules`, which the network evaluates
     /// itself, was an error.
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]);
-
-    /// Identify the one expression that CLIPS compiles a rule's consecutive
-    /// test CEs into, so rules that have the same one can be recognized.
-    /// Return `None` for an expression that is not comparable.
-    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey>;
 
     /// A rule registered with [`ReteNetwork::set_rule_auto_focus`] created an
     /// activation. The notice stands even if the activation is later removed.
@@ -126,52 +149,16 @@ impl<H: MatchHost + ?Sized> MatchHost for &mut H {
         (**self).test(candidate)
     }
 
+    fn is_fixed(&self, rule: RuleId, condition_index: u32) -> bool {
+        (**self).is_fixed(rule, condition_index)
+    }
+
     fn comparison_error(&mut self, error: ComparisonError, rules: &[RuleId]) {
         (**self).comparison_error(error, rules);
     }
 
-    fn test_identity(&self, rule: RuleId, condition_indices: &[u32]) -> Option<ExpressionKey> {
-        (**self).test_identity(rule, condition_indices)
-    }
-
     fn auto_focus(&mut self, rule: RuleId) {
         (**self).auto_focus(rule);
-    }
-}
-
-/// The matching a newly built rule still needs.
-///
-/// Building a rule's nodes and matching them against existing facts are
-/// separate steps: matching can evaluate test CEs, so it runs through
-/// [`NetworkDrive::prime_rule`] once the compiler has let go of the network.
-#[must_use = "a rule matches nothing until it is primed"]
-#[derive(Debug)]
-pub struct RulePriming(Priming);
-
-#[derive(Debug)]
-enum Priming {
-    /// New children of the beta root, in a network that holds no facts.
-    RootChildren(Vec<NodeId>),
-    /// Every node from this ID on, in a network that already holds matches.
-    Frontier(NodeId, UnmatchedFacts),
-}
-
-/// What building a rule leaves to the host about the facts that are there.
-#[derive(Debug, Default)]
-pub(crate) struct UnmatchedFacts {
-    /// New walked patterns, whose memories are still empty.
-    pub(crate) walks: Vec<(AlphaEntryType, AlphaMemoryId)>,
-    /// Facts for which a constant test of a new pattern is an error.
-    pub(crate) errors: Vec<(FactId, NodeId)>,
-}
-
-impl RulePriming {
-    pub(crate) fn root_children(children: Vec<NodeId>) -> Self {
-        Self(Priming::RootChildren(children))
-    }
-
-    pub(crate) fn frontier(first_new_node: NodeId, unmatched: UnmatchedFacts) -> Self {
-        Self(Priming::Frontier(first_new_node, unmatched))
     }
 }
 
@@ -206,45 +193,7 @@ impl MatchHost for Hostless<'_> {
 
     fn comparison_error(&mut self, _error: ComparisonError, _rules: &[RuleId]) {}
 
-    fn test_identity(&self, _rule: RuleId, _condition_indices: &[u32]) -> Option<ExpressionKey> {
-        None
-    }
-
     fn auto_focus(&mut self, _rule: RuleId) {}
-}
-
-/// A removed primary NCC result awaiting chronological migration or unblocking.
-#[derive(Clone, Copy)]
-pub(crate) struct NccResultRetraction {
-    pub(crate) order: u64,
-    memory: crate::ncc::NccMemoryId,
-    node: NodeId,
-    parent: TokenId,
-    result: TokenId,
-}
-
-#[derive(Clone, Copy)]
-struct PendingNccResult {
-    partner: NodeId,
-    result: TokenId,
-    ncc: NodeId,
-    parent: TokenId,
-}
-
-#[derive(Default)]
-struct PendingNccParent {
-    results: usize,
-    deferred_left: bool,
-}
-
-#[derive(Default)]
-pub(crate) struct NccResultBatch {
-    results: Vec<PendingNccResult>,
-    parents: rustc_hash::FxHashMap<(NodeId, TokenId), PendingNccParent>,
-    reserved_orders: rustc_hash::FxHashMap<(NodeId, TokenId), u64>,
-    /// Reservations of enclosing drains, set aside while a nested drain runs.
-    /// They stay live, so counter rebasing must renumber them too.
-    suspended_reserved: Vec<rustc_hash::FxHashMap<(NodeId, TokenId), u64>>,
 }
 
 /// Capture lengths, which identify one of several matches of a fact.
@@ -270,6 +219,8 @@ struct Arriving {
     splits: BinaryHeap<SplitMatch>,
     /// Orders partial matches by age for `splits`.
     arrivals: i64,
+    /// The splits that nodes have looked for last, for others that compare alike.
+    further: HashMap<FurtherKey, FurtherSplits>,
 }
 
 /// What a pattern with constant tests does with the arriving fact.
@@ -283,28 +234,23 @@ struct Turn {
 /// A coming match of the arriving fact with a partial match on the left of a
 /// node. The greatest one enters the join network first.
 struct SplitMatch {
-    place: Place,
+    /// Nodes that compare alike have the same one, not only an equal one.
+    place: Arc<Place>,
     node: NodeId,
     /// Greater for a newer partial match.
     arrival: i64,
     parent: TokenId,
-    /// What a join adds to the partial match. A negative or exists node only
-    /// needs to know that there is a match, so it gets its first one alone.
-    extension: Option<(BindingSet, SplitLengths)>,
-    /// How many further matches with the same partial match to queue when this
-    /// one enters. Zero if there are no more or they are queued already.
+    /// How it splits the fact. A negative or exists node gets the first match, and a
+    /// further one only if the test CEs behind the node do not let that one decide.
+    lengths: SplitLengths,
+    /// How many further matches with the same partial match a join is to queue when
+    /// this one enters. Zero if there are no more or they are queued already.
     next_batch: usize,
-}
-
-impl SplitMatch {
-    fn rank(&self) -> (Reverse<&Place>, u32, i64) {
-        (Reverse(&self.place), self.node.0, self.arrival)
-    }
 }
 
 impl PartialEq for SplitMatch {
     fn eq(&self, other: &Self) -> bool {
-        self.rank() == other.rank()
+        self.cmp(other).is_eq()
     }
 }
 
@@ -318,64 +264,13 @@ impl PartialOrd for SplitMatch {
 
 impl Ord for SplitMatch {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.rank().cmp(&other.rank())
-    }
-}
-
-/// What a retraction releases. The place is that of the match which held it.
-enum Transition {
-    Negative(NodeId, TokenId),
-    Ncc(NccResultRetraction),
-    Exists(NodeId, TokenId),
-}
-
-/// Transitions run from the last match of the fact to its first, and those of
-/// one match by kind and then from the newest block to the oldest.
-type TransitionKey = (Reverse<Place>, u8, Reverse<u64>);
-
-/// The two lists of first joins that CLIPS primes on reset, in that order.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PrimeList {
-    /// Joins with nothing on their right: an empty LHS or leading test CEs.
-    Right,
-    /// Leading negations.
-    Left,
-}
-
-/// What rules have in common when CLIPS lets them share a primed first join.
-#[derive(PartialEq, Eq, Hash)]
-struct FirstJoin<'a> {
-    /// The leading negation, empty for a join with nothing on its right.
-    negation: SmallVec<[NegatedCondition<'a>; 1]>,
-    /// The test CEs that start the LHS or follow the negation, if there are any.
-    tests: Option<ExpressionKey>,
-}
-
-/// A part of a leading negation. Parts are compared by structure because each
-/// rule has negative and NCC nodes of its own.
-#[derive(PartialEq, Eq, Hash)]
-enum NegatedCondition<'a> {
-    Pattern {
-        node_kind: std::mem::Discriminant<BetaNode>,
-        pattern: PatternNodeId,
-        alpha_memory: AlphaMemoryId,
-        tests: &'a [JoinTest],
-        bindings: &'a [(SlotIndex, VarId)],
-        /// What the tests and bindings select fields from.
-        sequence: Option<&'a SequencePattern>,
-        /// What the host evaluates for each match.
-        evaluated: Option<ExpressionKey>,
-    },
-    /// The conditions up to the matching start form a negated conjunction.
-    NccEnd,
-    NccStart,
-}
-
-/// The child of a node that has exactly one.
-fn only_child(children: &[NodeId]) -> Option<NodeId> {
-    match children {
-        [child] => Some(*child),
-        _ => None,
+        let place = if Arc::ptr_eq(&self.place, &other.place) {
+            Ordering::Equal
+        } else {
+            other.place.cmp(&self.place)
+        };
+        let node = |split: &Self| (split.node.0, split.arrival);
+        place.then_with(|| node(self).cmp(&node(other)))
     }
 }
 
@@ -409,8 +304,6 @@ pub struct ReteNetwork {
     pub(crate) disabled_rules: std::collections::HashSet<crate::beta::RuleId>,
     #[cfg_attr(feature = "serde", serde(skip, default))]
     pub(crate) auto_focus_rules: rustc_hash::FxHashSet<RuleId>,
-    #[cfg_attr(feature = "serde", serde(skip, default))]
-    pub(crate) pending_ncc_results: Option<NccResultBatch>,
     pub(crate) next_block_order: u64,
     /// The beta root's children that can match without a fact and that a reset
     /// has yet to visit, in its order. Empty except between
@@ -424,10 +317,16 @@ pub struct ReteNetwork {
     #[cfg_attr(feature = "serde", serde(skip, default))]
     partial_match_limit_exceeded: bool,
     /// How many facts the negative and exists memories list for their partial
-    /// matches, and how many splits the alpha memories keep. Only counted while
-    /// there is a limit.
+    /// matches, how many partial matches and results the NCC memories hold,
+    /// how many splits the alpha memories keep, and how many
+    /// [entries](TokenStore::entries) the tokens have. Only counted while there is a
+    /// limit.
     #[cfg_attr(feature = "serde", serde(skip, default))]
     listed_facts: usize,
+    /// Where to find the large values that tokens hold. A value that this does not know
+    /// is copied once more.
+    #[cfg_attr(feature = "serde", serde(skip, default))]
+    pub(crate) fact_values: FactValues,
 }
 
 impl ReteNetwork {
@@ -457,12 +356,12 @@ impl ReteNetwork {
             agenda,
             disabled_rules: std::collections::HashSet::new(),
             auto_focus_rules: rustc_hash::FxHashSet::default(),
-            pending_ncc_results: None,
             next_block_order: 0,
             unprimed: OrderedSet::default(),
             partial_match_limit: None,
             partial_match_limit_exceeded: false,
             listed_facts: 0,
+            fact_values: FactValues::default(),
         };
         rete.seed_root_token();
         rete
@@ -470,9 +369,11 @@ impl ReteNetwork {
 
     /// Bound the partial matches that the network holds at a time: its tokens,
     /// without the one that stands for the empty LHS prefix, and activations.
-    /// A negative or exists node lists facts that match a token, and a pattern
-    /// with a call keeps every split of a fact that it accepts. Both can take as
-    /// much memory as a join would, so each of those counts as well.
+    /// A negative or exists node lists facts that match a token, an NCC node lists
+    /// the tokens and results that reach it, and a walked pattern keeps every split
+    /// of a fact that it accepts. A token can also have to know when it entered some
+    /// nodes. All of these can take as much memory as a
+    /// join would, so each of them counts as well.
     /// `None` lifts the bound.
     ///
     /// An operation that would exceed the limit does not say so. Ask
@@ -483,7 +384,7 @@ impl ReteNetwork {
     pub fn set_partial_match_limit(&mut self, limit: Option<NonZeroUsize>) {
         self.partial_match_limit = limit;
         self.listed_facts = match limit {
-            Some(_) => self.beta.listed_facts() + self.alpha.kept_splits(),
+            Some(_) => self.listed_matches(),
             None => 0,
         };
     }
@@ -497,9 +398,15 @@ impl ReteNetwork {
         self.partial_match_limit_exceeded
     }
 
+    /// What [`Self::listed_facts`] counts.
+    fn listed_matches(&self) -> usize {
+        self.beta.listed_facts() + self.alpha.kept_splits() + self.token_store.noted_entries()
+    }
+
     /// What counts towards the limit: tokens, activations and, while there is a
-    /// limit, the facts that negative and exists nodes list for a token and the
-    /// splits that patterns keep.
+    /// limit, the facts that negative and exists nodes list for a token, the tokens
+    /// and results that NCC nodes list, the splits that patterns keep, and the times that
+    /// tokens keep.
     #[must_use]
     pub fn partial_matches(&self) -> usize {
         // The token of the empty LHS prefix is always there.
@@ -514,7 +421,8 @@ impl ReteNetwork {
 
     /// Whether a negative or exists node may list `count` facts for a token, of
     /// which it lists `known` already: those that reached a node before it was
-    /// primed. If so, the new ones count from now on.
+    /// primed. If so, the new ones count from now on. An NCC node asks the same for
+    /// a token or a result, and a walked pattern for a split.
     #[inline]
     fn admits_listed_facts(
         &mut self,
@@ -544,7 +452,7 @@ impl ReteNetwork {
         admitted
     }
 
-    /// Stop counting facts that a negative or exists node no longer lists.
+    /// Stop counting what a node no longer lists.
     #[inline]
     fn release_listed_facts(&mut self, count: usize) {
         if self.partial_match_limit.is_some() {
@@ -561,6 +469,7 @@ impl ReteNetwork {
         }
         self.partial_match_limit_exceeded = true;
         self.token_store = TokenStore::new();
+        self.fact_values.clear();
         self.beta.clear_all_runtime();
         self.alpha.drop_splits();
         self.agenda.renew();
@@ -578,24 +487,10 @@ impl ReteNetwork {
                 .flat_map(crate::negative::NegativeMemory::block_orders_mut)
                 .chain(
                     self.beta
-                        .ncc_memories
-                        .iter_mut()
-                        .flat_map(crate::ncc::NccMemory::block_orders_mut),
-                )
-                .chain(
-                    self.beta
                         .exists_memories
                         .iter_mut()
                         .flat_map(crate::exists::ExistsMemory::support_orders_mut),
                 )
-                .chain(self.pending_ncc_results.iter_mut().flat_map(|batch| {
-                    batch.reserved_orders.values_mut().chain(
-                        batch
-                            .suspended_reserved
-                            .iter_mut()
-                            .flat_map(|reserved| reserved.values_mut()),
-                    )
-                }))
                 .collect();
             orders.sort_unstable_by_key(|order| **order);
             for (index, order) in orders.iter_mut().enumerate() {
@@ -618,12 +513,6 @@ impl ReteNetwork {
             .neg_memories
             .iter()
             .flat_map(crate::negative::NegativeMemory::block_orders)
-            .chain(
-                self.beta
-                    .ncc_memories
-                    .iter()
-                    .flat_map(crate::ncc::NccMemory::block_orders),
-            )
             .chain(
                 self.beta
                     .exists_memories
@@ -660,116 +549,6 @@ impl ReteNetwork {
         }
     }
 
-    /// Order frontier edges so an NCC decides after the parts of its
-    /// subnetwork that stand for already-populated CLIPS joins. A subnetwork's
-    /// node IDs follow its NCC's and end at its partner. A frontier edge into
-    /// a predicate or partner there extends an existing (shared) subnetwork
-    /// node: CLIPS attaches a test to the preceding join, so its results exist
-    /// before the NCC is primed and CLIPS never passes the NCC through. Other
-    /// subnetwork edges keep their position after the NCC, as CLIPS primes the
-    /// NCC's left input before computing a fresh right subnetwork.
-    ///
-    /// A pure double negation over a positive conjunction (`(exists (and
-    /// ...))` without a negation inside) is instead primed after every
-    /// frontier edge of its subnetwork, so the nested NCC and its conjunction
-    /// have produced the result that blocks it before it admits a token.
-    /// CLIPS makes no transient activation (or focus push) for that shape at
-    /// installation. A conjunction holding a negation keeps the order above:
-    /// CLIPS pushes there for some shapes and not others (tracked in #480).
-    fn ncc_shared_results_first(&self, first_new_node: NodeId) -> Vec<(NodeId, NodeId)> {
-        let edges = self.beta.installation_frontier(first_new_node);
-        let mut emitted = vec![false; edges.len()];
-        let mut ordered = Vec::with_capacity(edges.len());
-        for (index, &edge) in edges.iter().enumerate() {
-            if emitted[index] {
-                continue;
-            }
-            if let Some(BetaNode::Ncc { partner, .. }) = self.beta.get_node(edge.1) {
-                let subnetwork = edge.1 .0 + 1..=partner.0;
-                for (later, &candidate) in edges.iter().enumerate().skip(index + 1) {
-                    if !emitted[later]
-                        && subnetwork.contains(&candidate.1 .0)
-                        && matches!(
-                            self.beta.get_node(candidate.1),
-                            Some(BetaNode::Predicate { .. } | BetaNode::NccPartner { .. })
-                        )
-                    {
-                        emitted[later] = true;
-                        ordered.push(candidate);
-                    }
-                }
-            }
-            emitted[index] = true;
-            ordered.push(edge);
-        }
-        self.prime_positive_double_negations_last(&mut ordered);
-        ordered
-    }
-
-    /// Move each pure positive double-negation NCC edge behind the last
-    /// frontier edge inside its subnetwork (see `ncc_shared_results_first`).
-    fn prime_positive_double_negations_last(&self, edges: &mut Vec<(NodeId, NodeId)>) {
-        let deferred: SmallVec<[NodeId; 2]> = edges
-            .iter()
-            .map(|&(_, child)| child)
-            .filter(|&child| self.is_positive_double_negation(child))
-            .collect();
-        for ncc in deferred {
-            let Some(BetaNode::Ncc { partner, .. }) = self.beta.get_node(ncc) else {
-                continue;
-            };
-            let subnetwork = ncc.0 + 1..=partner.0;
-            let Some(from) = edges.iter().position(|&(_, child)| child == ncc) else {
-                continue;
-            };
-            let Some(last) = edges
-                .iter()
-                .rposition(|&(_, child)| subnetwork.contains(&child.0))
-            else {
-                continue;
-            };
-            if last > from {
-                let edge = edges.remove(from);
-                edges.insert(last, edge);
-            }
-        }
-    }
-
-    /// Whether an NCC is a pure double negation whose nested NCC's
-    /// subnetwork holds no negation: no negative, exists or further NCC
-    /// node between the nested NCC's parent and its partner.
-    fn is_positive_double_negation(&self, ncc: NodeId) -> bool {
-        if !self.beta.ncc_is_pure_double_negation(ncc) {
-            return false;
-        }
-        let Some(inner) = self.beta.ncc_subnetwork_entry(ncc) else {
-            return false;
-        };
-        let Some(BetaNode::Ncc {
-            parent, partner, ..
-        }) = self.beta.get_node(inner)
-        else {
-            return false;
-        };
-        let mut current = self.beta.get_node(*partner).and_then(BetaNode::parent_node);
-        while let Some(node_id) = current {
-            if node_id == *parent {
-                return true;
-            }
-            let Some(node) = self.beta.get_node(node_id) else {
-                return false;
-            };
-            if matches!(
-                node,
-                BetaNode::Negative { .. } | BetaNode::Exists { .. } | BetaNode::Ncc { .. }
-            ) {
-                return false;
-            }
-            current = node.parent_node();
-        }
-        false
-    }
-
     /// Ensure the root beta memory contains its single empty-prefix token.
     fn seed_root_token(&mut self) -> TokenId {
         let root_id = self.beta.root_id();
@@ -795,7 +574,7 @@ impl ReteNetwork {
 
         let root_token = Token {
             fact: None,
-            bindings: BindingSet::new(),
+            values: BoundValues::new(),
             parent: None,
             owner_node: root_id,
         };
@@ -830,6 +609,7 @@ impl ReteNetwork {
             .filter_map(|memory| self.beta.get_memory(memory))
             .flat_map(BetaMemory::iter)
             .collect();
+        let noted = self.token_store.noted_entries();
         // No live node descends from a removed node: retained ancestors include
         // every NCC partner path. Removed token cascades therefore cannot alter
         // a surviving rule's support or agenda entry.
@@ -856,27 +636,42 @@ impl ReteNetwork {
             let dropped = self.beta.listed_facts_outside(&retained);
             self.release_listed_facts(dropped);
         }
-        let alpha_memories = self.beta.retain_nodes(&retained);
-        if self.partial_match_limit.is_some() {
-            let kept = self.alpha.kept_splits();
-            let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
-            self.release_listed_facts(kept - self.alpha.kept_splits());
-            self.beta.remap_alpha_memories(&mapping);
-            return mapping;
-        }
+        self.retain_entries(&retained);
+        self.release_listed_facts(noted - self.token_store.noted_entries());
+        let alpha_memories = self
+            .beta
+            .retain_nodes(&retained, &removed, &self.token_store);
+        let limited = self.partial_match_limit.is_some();
+        let kept = limited.then(|| self.alpha.kept_splits());
         let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
+        if let Some(kept) = kept {
+            self.release_listed_facts(kept - self.alpha.kept_splits());
+        }
+        self.fact_values
+            .retain_facts(|fact| self.alpha.contains_fact(fact));
         self.beta.remap_alpha_memories(&mapping);
         mapping
     }
 
-    /// The rules that a condition decides about: its owner, or all that share its
-    /// evaluation.
+    /// The rules that a condition decides about: all that share its evaluation,
+    /// by ID.
     #[must_use]
     pub fn rules_with_condition(&self, condition: &PredicateMatch<'_>) -> Vec<RuleId> {
-        match condition.walked {
-            Some(WalkedTest(part)) => self.beta.rules_with(&part.patterns()),
-            None => vec![condition.rule],
+        match (condition.walked, condition.node) {
+            (Some(WalkedTest(part)), _) => self.beta.rules_with(&part.patterns()),
+            (None, Some(node)) => self.beta.rules_below([node]),
+            (None, None) => vec![condition.rule],
         }
+    }
+
+    /// What the match of an activation binds, numbered as its rule does. Any number of
+    /// rules can end at the node of the match.
+    #[must_use]
+    #[doc(hidden)]
+    pub fn rule_match(&self, rule: RuleId, token: TokenId) -> Option<BindingSet> {
+        let mut held = self.token_store.values_of(token)?.cursor();
+        let variables = self.beta.rule_variables(rule)?;
+        Some(variables.view(|field| held.read(field)))
     }
 
     /// Return whether a rule's retained network nodes have been disabled.
@@ -924,12 +719,8 @@ impl ReteNetwork {
             self.token_store.insert(token)
         };
         if let Some(memory) = self.beta.get_memory_mut(memory) {
-            let bindings = &self
-                .token_store
-                .get(token_id)
-                .expect("stored token must exist")
-                .bindings;
-            memory.insert_indexed(token_id, bindings);
+            let held = |field| self.token_store.value(token_id, field);
+            memory.insert_indexed(token_id, held);
         }
         Some(token_id)
     }
@@ -941,57 +732,17 @@ impl ReteNetwork {
         node: NodeId,
         memory: BetaMemoryId,
         parent: TokenId,
-        bindings: BindingSet,
     ) -> Option<TokenId> {
         self.store_token(
             memory,
             Token {
                 fact: None,
-                bindings,
+                values: BoundValues::new(),
                 parent: Some(parent),
                 owner_node: node,
             },
             None,
         )
-    }
-
-    /// The partial matches on the left of a pattern node that `fact` may match,
-    /// newest first. Uses the same indexed lookup as left activation, including
-    /// the fallback for non-indexable keys.
-    fn right_parent_candidates(&self, node: NodeId, fact: &Fact) -> SmallVec<[TokenId; 8]> {
-        let Some(
-            BetaNode::Join {
-                parent,
-                tests,
-                sequence,
-                ..
-            }
-            | BetaNode::Negative {
-                parent,
-                tests,
-                sequence,
-                ..
-            }
-            | BetaNode::Exists {
-                parent,
-                tests,
-                sequence,
-                ..
-            },
-        ) = self.beta.get_node(node)
-        else {
-            return SmallVec::new();
-        };
-        self.find_memory_for_node(*parent)
-            .and_then(|memory| self.beta.get_memory(memory))
-            .map(|memory| {
-                collect_candidate_parent_tokens(
-                    memory,
-                    indexable_tests(tests, sequence.as_deref()),
-                    fact,
-                )
-            })
-            .unwrap_or_default()
     }
 
     /// Whether a node searches an alpha memory for one match at a time.
@@ -1050,6 +801,8 @@ impl ReteNetwork {
         sequence: Option<&SequencePattern>,
         lengths: &[usize],
     ) -> Place {
+        #[cfg(test)]
+        compare::PLACES.with(|count| count.set(count.get() + 1));
         self.beta
             .patterns
             .node(pattern)
@@ -1078,13 +831,11 @@ impl ReteNetwork {
                     let timestamp = facts.get(token.fact?)?.timestamp;
                     recency.push(RecencyTag::from_timestamp(timestamp)?);
                 }
-                BetaNode::Negative { .. } | BetaNode::Ncc { .. } | BetaNode::Exists { .. } => {
+                BetaNode::Predicate { .. }
+                | BetaNode::Negative { .. }
+                | BetaNode::Ncc { .. }
+                | BetaNode::Exists { .. } => {
                     recency.push(RecencyTag::ABSENT);
-                }
-                BetaNode::Predicate { own_join, .. } => {
-                    if *own_join {
-                        recency.push(RecencyTag::ABSENT);
-                    }
                 }
                 BetaNode::Root { .. } => {
                     if recency.is_empty() {
@@ -1139,7 +890,7 @@ impl ReteNetwork {
         fact: &Fact,
         fact_base: &FactBase,
     ) -> Vec<Activation> {
-        self.hostless(fact_base).retract_fact(fact_id, fact)
+        self.hostless(fact_base).withdraw_fact(fact_id, fact, None)
     }
 
     /// Clear the working memory of a network that has no host (see
@@ -1177,9 +928,14 @@ impl ReteNetwork {
         }
 
         crate::snapshot::require!(
-            self.partial_match_limit.is_none()
-                || self.listed_facts == self.beta.listed_facts() + self.alpha.kept_splits(),
-            "miscounted the facts at negative and exists nodes, or the splits"
+            self.partial_match_limit.is_none() || self.listed_facts == self.listed_matches(),
+            "miscounted what negative, exists and NCC nodes list, the splits or the entries"
+        );
+        crate::snapshot::require!(
+            self.fact_values
+                .facts()
+                .all(|fact| self.alpha.contains_fact(fact)),
+            "values of a fact that is in no alpha memory"
         );
         if self.partial_match_limit_exceeded {
             crate::snapshot::require!(
@@ -1214,17 +970,20 @@ impl ReteNetwork {
         crate::snapshot::require_eq!(root_token.owner_node, root_id);
         crate::snapshot::require!(root_token.fact.is_none());
         crate::snapshot::require!(root_token.parent.is_none());
-        crate::snapshot::require_eq!(root_token.bindings.bound_count(), 0);
+        crate::snapshot::require!(root_token.values.is_empty(), "beta root binds something");
 
         for &node in &self.unprimed {
             crate::snapshot::require!(
                 matches!(
                     self.beta.get_node(node),
                     Some(
-                        BetaNode::Terminal { parent, .. }
-                            | BetaNode::Predicate { parent, .. }
+                        BetaNode::Predicate { parent, .. }
                             | BetaNode::Negative { parent, .. }
-                            | BetaNode::Ncc { parent, .. }
+                            | BetaNode::Ncc {
+                                parent,
+                                exists: false,
+                                ..
+                            }
                     ) if *parent == self.beta.root_id()
                 ),
                 "unprimed node cannot match without a fact"
@@ -1258,6 +1017,12 @@ pub struct NetworkDrive<H: MatchHost> {
     withdrawing: SmallVec<[Withdrawal; 4]>,
     /// Whether the leading conditions of a reset are being matched.
     priming: bool,
+    /// The rule that is being installed, if there is one.
+    installing: Option<Installation>,
+    /// What partial matches have found in place of the match that was retracted.
+    replacing: Replacing,
+    last_matches: LastMatches,
+    pending_releases: PendingReleases,
 }
 
 impl<H: MatchHost> Deref for NetworkDrive<H> {
@@ -1283,6 +1048,10 @@ impl<H: MatchHost> NetworkDrive<H> {
             arriving: None,
             withdrawing: SmallVec::new(),
             priming: false,
+            installing: None,
+            replacing: Replacing::default(),
+            last_matches: None,
+            pending_releases: PendingReleases::default(),
         }
     }
 
@@ -1308,26 +1077,44 @@ impl<H: MatchHost> NetworkDrive<H> {
             .expect("an asserted fact must be in the host's facts")
             .fact;
         let admission = rete.alpha.admit_fact(fact_id, fact);
-        let mut patterns = rete.pattern_nodes(&admission.memories);
-        let place = Place::new();
+        let patterns = rete.pattern_nodes(&admission.memories);
         // The only match of a fact has no other to wait for.
         if let ([pattern], [], false) = (&patterns[..], &admission.errors[..], admission.walks) {
             let pattern = *pattern;
             if !rete.beta.patterns.node(pattern).has_choices() {
-                self.enter_pattern(pattern, place, fact_id);
+                self.enter_pattern(pattern, Place::new(), fact_id);
                 return self.new_activations;
             }
         }
         let tree = admission
             .walks
             .then(|| rete.alpha.walk_tree(&AlphaEntryType::of(fact), None));
-        let mut turns = rete.erring_turns(&admission.errors, fact);
+        self.enter_matches(fact_id, patterns, &admission.errors, tree.as_deref());
+        self.new_activations
+    }
+
+    /// Let the matches of a fact enter the join network in order: those of
+    /// `patterns`, which the alpha network has found, and those that the walk of
+    /// `tree` finds.
+    fn enter_matches(
+        &mut self,
+        fact_id: FactId,
+        mut patterns: SmallVec<[PatternNodeId; 4]>,
+        errors: &[NodeId],
+        tree: Option<&WalkTree>,
+    ) {
+        let (rete, facts) = self.host.split();
+        let Some(entry) = facts.get(fact_id) else {
+            return;
+        };
+        let mut turns = rete.erring_turns(errors, &entry.fact);
         self.arriving = Some(Arriving {
             fact: fact_id,
-            place,
+            place: Place::new(),
             turns: SmallVec::new(),
             splits: BinaryHeap::new(),
             arrivals: 0,
+            further: HashMap::default(),
         });
 
         // The matches of a pattern that matches the fact in several ways can
@@ -1349,10 +1136,10 @@ impl<H: MatchHost> NetworkDrive<H> {
             arriving.turns = turns;
         }
         if let Some(tree) = tree {
-            self.walk_patterns(&tree, fact_id, true);
+            self.walk_patterns(tree, fact_id);
         }
         self.advance(None, fact_id);
-        self.new_activations
+        self.arriving = None;
     }
 
     /// Let the matches that come before `limit` enter the join network.
@@ -1382,10 +1169,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             arriving.place = place;
         }
         let mut index = self.beta.patterns.node(pattern).subscribers.len();
+        let mut turned = (index > 1).then(Turned::default);
         while index > 0 {
             index -= 1;
             if let Some(node) = self.pattern_subscriber(pattern, index, fact_id) {
-                self.right_activate(node, fact_id);
+                self.right_activate(node, fact_id, None, turned.as_mut());
             }
         }
     }
@@ -1412,20 +1200,22 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Queue every match of the arriving fact through a pattern with choices
     /// for the partial matches that are already there.
     fn queue_splits(&mut self, pattern: PatternNodeId, fact_id: FactId) {
-        for index in 0..self.beta.patterns.node(pattern).subscribers.len() {
+        let count = self.beta.patterns.node(pattern).subscribers.len();
+        let mut turned = (count > 1).then(Turned::default);
+        for index in 0..count {
             let Some(node) = self.pattern_subscriber(pattern, index, fact_id) else {
                 continue;
             };
-            let (rete, facts) = self.host.split();
-            let Some(entry) = facts.get(fact_id) else {
-                return;
-            };
-            let joins = matches!(rete.beta.get_node(node), Some(BetaNode::Join { .. }));
-            for parent in rete.right_parent_candidates(node, &entry.fact) {
+            let joins = matches!(self.beta.get_node(node), Some(BetaNode::Join { .. }));
+            let compared = self.compare_matches(node, fact_id, None, turned.as_mut());
+            for &found in &compared.matches {
+                let Some(first) = compared.first_split(found) else {
+                    continue;
+                };
                 if joins {
-                    self.propagate_join_fact(node, parent, fact_id);
+                    self.join_splits(node, found.token, fact_id, first);
                 } else {
-                    self.defer_first_split(node, parent, fact_id);
+                    self.defer_first_split(node, found.token, fact_id, Some(first));
                 }
             }
         }
@@ -1461,23 +1251,19 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// Let the queued matches that come before `limit` enter the join network.
     fn enter_splits(&mut self, limit: Option<&Place>, fact_id: FactId) {
         while let Some(first) =
-            self.next_split(|split| limit.map_or(true, |limit| split.place < *limit))
+            self.next_split(|split| limit.map_or(true, |limit| *split.place < *limit))
         {
             let node = first.node;
-            let place = first.place.clone();
+            let place = Arc::clone(&first.place);
             if let Some(arriving) = &mut self.arriving {
                 arriving.place.clone_from(&place);
             }
             // One match with all partial matches at one node is what a right
             // activation is for other patterns.
-            let owns_batch = first.extension.is_some() && self.begin_ncc_result_batch();
             let mut next = Some(first);
             while let Some(split) = next {
                 self.enter_split(split, fact_id);
                 next = self.next_split(|split| split.node == node && split.place == place);
-            }
-            if owns_batch {
-                self.flush_ncc_result_batch();
             }
         }
     }
@@ -1487,37 +1273,75 @@ impl<H: MatchHost> NetworkDrive<H> {
         if self.token_store.get(parent).is_none() {
             return;
         }
-        if let Some((bindings, lengths)) = split.extension {
-            if split.next_batch > 0 {
-                let batch = self.next_splits(node, parent, fact_id, &lengths, split.next_batch);
-                self.propagate_splits(node, parent, fact_id, Some(split.arrival), batch);
+        let lengths = split.lengths;
+        match self.beta.get_node(node) {
+            Some(BetaNode::Join { .. }) => {
+                if split.next_batch > 0 {
+                    let batch = self.next_splits(node, parent, fact_id, &lengths, split.next_batch);
+                    self.propagate_splits(node, parent, fact_id, Some(split.arrival), batch);
+                }
+                self.emit_join_match(node, parent, fact_id, Some(lengths));
             }
-            self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
-        } else if matches!(self.beta.get_node(node), Some(BetaNode::Negative { .. })) {
-            self.block_parent(node, parent, fact_id);
-        } else {
-            self.support_parent(node, parent, fact_id);
+            Some(BetaNode::Negative { search: None, .. }) => {
+                self.block_parent(node, parent, fact_id);
+            }
+            Some(BetaNode::Exists { search: None, .. }) => {
+                self.support_parent(node, parent, fact_id);
+            }
+            _ => {
+                if let Some(node) = self.search_node(node) {
+                    self.offer_splits(node, parent, fact_id, lengths, Some(split.arrival));
+                }
+            }
         }
     }
 
-    /// Whether the newest candidate is the arriving fact and `pattern`, which
-    /// matches it once, has not done so yet.
-    fn awaits_arrival(&self, pattern: PatternNodeId, newest: Option<&FactId>) -> bool {
-        self.arriving.as_ref().is_some_and(|arriving| {
-            newest == Some(&arriving.fact) && {
-                let pattern = self.beta.patterns.node(pattern);
-                !pattern.has_choices()
-                    && pattern.place(None, &[]).gt(arriving.place.iter().copied())
-            }
+    /// Whether a pattern has yet to match a fact of its alpha memory: `fact` is
+    /// the arriving one, and its turn at the pattern is still to come, or a new
+    /// pattern is being matched against older facts first.
+    fn is_hidden(&self, pattern: PatternNodeId, fact: FactId) -> bool {
+        if self.is_awaited(pattern, fact) {
+            return true;
+        }
+        self.arrival_at(pattern, fact).is_some_and(|arriving| {
+            let pattern = self.beta.patterns.node(pattern);
+            !pattern.has_choices() && pattern.place(None, &[]).gt(arriving.place.iter().copied())
         })
     }
 
+    /// The arrival of a fact if it can still have matches to come at a pattern.
+    fn arrival_at(&self, pattern: PatternNodeId, fact: FactId) -> Option<&Arriving> {
+        let installing = self.installing.as_ref();
+        self.arriving.as_ref().filter(|arriving| {
+            arriving.fact == fact
+                && installing.map_or(true, |installing| installing.is_new(pattern))
+        })
+    }
+
+    /// Drop the facts that a pattern has yet to match from candidates in the
+    /// order of assertion.
+    fn hide_unmatched(&self, pattern: PatternNodeId, candidates: &mut SmallVec<[FactId; 8]>) {
+        if self.installing.is_some() {
+            let matched = candidates.partition_point(|&fact| !self.is_awaited(pattern, fact));
+            candidates.truncate(matched);
+        }
+        if let Some(&newest) = candidates.last() {
+            if self.is_hidden(pattern, newest) {
+                candidates.pop();
+            }
+        }
+    }
+
     /// Queue the first match of the arriving fact with `parent` at a negative
-    /// or exists node if it is still to come. Returns whether it is.
-    fn defer_first_split(&mut self, node: NodeId, parent: TokenId, fact_id: FactId) -> bool {
-        let Some(arriving) = self.arriving.as_ref().filter(|it| it.fact == fact_id) else {
-            return false;
-        };
+    /// or exists node if it is still to come. Returns whether it is. `first` is the split
+    /// of this match, if it is known.
+    fn defer_first_split(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        first: Option<SplitLengths>,
+    ) -> bool {
         let Some(
             BetaNode::Negative {
                 pattern,
@@ -1538,165 +1362,33 @@ impl<H: MatchHost> NetworkDrive<H> {
         if !self.beta.patterns.node(*pattern).has_choices() {
             return false;
         }
-        let place = self
-            .token_store
-            .get(parent)
-            .zip(self.host.facts().get(fact_id))
-            .and_then(|(parent, entry)| first_split(&entry.fact, parent, tests, sequence))
-            .map(|lengths| self.match_place(*pattern, Some(sequence), &lengths));
-        match place {
-            Some(place) if place > arriving.place => {
+        let Some(arriving) = self.arrival_at(*pattern, fact_id) else {
+            return false;
+        };
+        let search = || {
+            let held = self.token_store.values_for_tests(parent)?;
+            let entry = self.host.facts().get(fact_id)?;
+            first_split(&entry.fact, &held, tests, sequence)
+        };
+        let first = first.or_else(search).map(|lengths| {
+            let place = self.match_place(*pattern, Some(sequence), &lengths);
+            (place, lengths)
+        });
+        match first {
+            Some((place, lengths)) if place > arriving.place => {
                 let arrival = self.next_arrival();
                 self.queue_split(SplitMatch {
-                    place,
+                    place: Arc::new(place),
                     node,
                     arrival,
                     parent,
-                    extension: None,
+                    lengths,
                     next_batch: 0,
                 });
                 true
             }
             _ => false,
         }
-    }
-
-    /// Retract a fact that the host has just removed from its facts.
-    ///
-    /// Removes all tokens containing this fact (cascading), cleans up beta memories
-    /// and the agenda, and removes the fact from alpha memories.
-    ///
-    /// Returns the list of activations that were removed.
-    pub fn retract_fact(mut self, fact_id: FactId, fact: &Fact) -> Vec<Activation> {
-        use rustc_hash::FxHashSet as HashSet;
-        ferric_span!(trace_span, "rete_retract", fact_id = ?fact_id);
-
-        let mut removed_activations = Vec::with_capacity(4);
-
-        // 1. Find all tokens containing this fact
-        let affected: HashSet<TokenId> = self.token_store.tokens_containing(fact_id).collect();
-        // Which match of the fact each of them holds matters to NCC results.
-        let match_lengths: rustc_hash::FxHashMap<TokenId, SplitLengths> =
-            if self.beta.ncc_memories.is_empty() || self.token_store.sequence_matches.is_empty() {
-                rustc_hash::FxHashMap::default()
-            } else {
-                affected
-                    .iter()
-                    .filter_map(|&token| {
-                        let lengths = self.token_store.match_lengths(token)?;
-                        Some((token, SmallVec::from_slice(lengths)))
-                    })
-                    .collect()
-            };
-
-        // 2. Compute retraction roots
-        let roots = self.token_store.retraction_roots(&affected);
-
-        // 3. For each root, cascade remove and collect removed tokens
-        let mut all_removed_tokens = Vec::with_capacity(affected.len());
-        for root_id in roots {
-            let removed = self.token_store.remove_cascade(root_id);
-            all_removed_tokens.extend(removed);
-        }
-
-        // A replacement match must never see the fact being withdrawn.
-        let affected_alpha_mems = self.alpha.memories_containing_fact(fact_id);
-        if !(self.beta.neg_memories.is_empty() && self.beta.exists_memories.is_empty()) {
-            self.withdrawing = affected_alpha_mems
-                .iter()
-                .filter_map(|&id| self.alpha.get_memory(id))
-                .filter(|memory| memory.walk.is_some() || self.is_searched(memory.id))
-                .map(|memory| memory.withdraw(fact_id, fact))
-                .collect();
-        }
-        if self.partial_match_limit.is_some() {
-            let splits = affected_alpha_mems
-                .iter()
-                .filter_map(|&memory| self.alpha.accepted_splits(memory, fact_id))
-                .map(SmallVec::len)
-                .sum();
-            self.release_listed_facts(splits);
-        }
-        self.alpha.retract_fact(fact_id, fact);
-
-        // CLIPS retracts the fact's pattern matches one at a time, the last one
-        // found first. Each match's positive cascade unblocks NCC parents
-        // before the match's own LIFO block list releases what it blocks.
-        let ncc_events = self.collect_ncc_result_retractions(&all_removed_tokens);
-        let removed_by_id: rustc_hash::FxHashMap<_, _> = if ncc_events.is_empty() {
-            rustc_hash::FxHashMap::default()
-        } else {
-            all_removed_tokens
-                .iter()
-                .map(|(id, token)| (*id, token))
-                .collect()
-        };
-        let mut transitions: Vec<_> = ncc_events
-            .into_iter()
-            .map(|event| {
-                let place =
-                    self.last_removed_match(&removed_by_id, &match_lengths, event.result, fact_id);
-                (
-                    (Reverse(place), 0, Reverse(event.order)),
-                    Transition::Ncc(event),
-                )
-            })
-            .collect();
-        self.collect_match_retractions(fact_id, fact, &affected_alpha_mems, &mut transitions);
-
-        // Remove stale memory references before newly unblocked paths propagate.
-        for (token_id, token) in &all_removed_tokens {
-            removed_activations.extend(self.agenda.remove_activations_for_token(*token_id));
-            if let Some(memory) = self.find_memory_for_node(token.owner_node) {
-                if let Some(memory) = self.beta.get_memory_mut(memory) {
-                    memory.remove_indexed(*token_id, &token.bindings);
-                }
-            }
-            self.cleanup_negative_memories_for_token(*token_id, token.owner_node);
-        }
-        transitions.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        for (_, transition) in transitions {
-            match transition {
-                Transition::Negative(node, parent) => {
-                    self.apply_negative_retraction(node, parent, fact_id);
-                }
-                Transition::Ncc(event) => self.apply_ncc_result_retraction(event),
-                Transition::Exists(node, parent) => {
-                    self.apply_exists_retraction(node, parent, fact_id);
-                }
-            }
-        }
-
-        removed_activations
-    }
-
-    /// The last match of the retracted fact in a removed NCC result. CLIPS
-    /// retracts that match first, and the result goes with it.
-    fn last_removed_match(
-        &self,
-        removed: &rustc_hash::FxHashMap<TokenId, &Token>,
-        match_lengths: &rustc_hash::FxHashMap<TokenId, SplitLengths>,
-        result: TokenId,
-        fact_id: FactId,
-    ) -> Place {
-        let mut last = Place::new();
-        let mut current = Some(result);
-        // Only removed tokens contain the fact, so the walk stops at the
-        // first surviving ancestor.
-        while let Some((id, token)) = current.and_then(|id| Some((id, removed.get(&id)?))) {
-            if token.fact == Some(fact_id) {
-                if let Some(BetaNode::Join {
-                    pattern, sequence, ..
-                }) = self.beta.get_node(token.owner_node)
-                {
-                    let lengths = match_lengths.get(&id).map_or(&[][..], |it| it.as_slice());
-                    let place = self.match_place(*pattern, sequence.as_deref(), lengths);
-                    last = last.max(place);
-                }
-            }
-            current = token.parent;
-        }
-        last
     }
 
     /// Clear all runtime state (tokens, activations) while preserving the
@@ -1720,6 +1412,8 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.prime_all_cleared();
     }
 
+    /// A leading negation whose test CEs fail now takes no part in the matching before
+    /// the next reset (`ResetDefrulesPrime` in `rulebsc.c`).
     fn prime_all_cleared(&mut self) {
         if self.partial_match_limit_exceeded {
             return;
@@ -1728,7 +1422,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let children = std::mem::take(&mut self.unprimed);
         let root_token = self.seed_root_token();
         for &child in &children {
-            self.propagate_to_child(root_token, child);
+            self.propagate_to_child(root_token, child, None);
         }
     }
 
@@ -1736,11 +1430,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.partial_match_limit_exceeded = false;
         self.alpha.clear_all_memories();
         self.token_store.clear();
+        self.fact_values.clear();
         self.beta.clear_all_runtime();
         self.listed_facts = 0;
         self.next_block_order = 0;
-        // Only a host that panicked during a drive leaves a batch behind.
-        self.pending_ncc_results = None;
         self.agenda.renew();
 
         let root_token = self.seed_root_token();
@@ -1760,378 +1453,94 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// the order CLIPS primes them on reset, and the others.
     ///
     /// CLIPS keeps the first joins that need no fact in two lists and walks one
-    /// after the other, each newest join first. Rules that share such a join
-    /// take its place in the list and are visited newest first there, so their
-    /// place is that of the oldest among them.
+    /// after the other, each newest join first: those with nothing on their right,
+    /// then the leading negations.
     fn reset_order(&self, children: &[NodeId]) -> (OrderedSet<NodeId>, SmallVec<[NodeId; 8]>) {
-        // `(exists (and ...))` lowers to a pure double negation. CLIPS has one
-        // join for it, on neither list, which matches as soon as its
-        // conjunction does. Both NCCs therefore decide right after the first
-        // condition of that conjunction, the nested one first.
-        let mut decides_after = rustc_hash::FxHashMap::default();
-        let mut existential = rustc_hash::FxHashSet::default();
-        for &outer in children {
-            if !self.beta.ncc_is_pure_double_negation(outer) {
-                continue;
-            }
-            let Some(nested) = self.beta.ncc_subnetwork_entry(outer) else {
-                continue;
-            };
-            decides_after.insert(nested, outer);
-            existential.extend([outer, nested]);
-            if let Some(first_condition) = self.beta.ncc_subnetwork_entry(nested) {
-                decides_after.insert(first_condition, nested);
-            }
-        }
-
-        let mut groups = rustc_hash::FxHashMap::default();
-        let mut group_ages: Vec<u32> = Vec::new();
-        let mut leading = Vec::new();
-        let mut others: SmallVec<[NodeId; 8]> = SmallVec::new();
+        let mut leading: SmallVec<[(bool, Reverse<NodeId>); 8]> = SmallVec::new();
+        let mut others = SmallVec::new();
         for &child in children {
-            let first_join = if existential.contains(&child) {
-                None
-            } else {
-                self.first_join(child)
-            };
-            let Some((list, age, join)) = first_join else {
-                others.push(child);
-                continue;
-            };
-            let next_group = group_ages.len();
-            let group = join.map_or(next_group, |join| *groups.entry(join).or_insert(next_group));
-            if group == next_group {
-                group_ages.push(age);
-            } else {
-                group_ages[group] = age.min(group_ages[group]);
+            match self.beta.get_node(child) {
+                Some(BetaNode::Predicate { .. }) => leading.push((false, Reverse(child))),
+                Some(BetaNode::Negative { .. } | BetaNode::Ncc { exists: false, .. }) => {
+                    leading.push((true, Reverse(child)));
+                }
+                _ => others.push(child),
             }
-            leading.push((list, group, age, child));
         }
-        leading.sort_unstable_by_key(|&(list, group, age, _)| {
-            (
-                list,
-                std::cmp::Reverse(group_ages[group]),
-                std::cmp::Reverse(age),
-            )
-        });
-
+        leading.sort_unstable_by_key(|&(negated, Reverse(child))| (negated, Reverse(child.0)));
         let mut order = OrderedSet::default();
-        for (_, _, _, child) in leading {
+        for (_, Reverse(child)) in leading {
             order.insert(child);
-            let mut last = child;
-            while let Some(&ncc) = decides_after.get(&last) {
-                order.insert(ncc);
-                last = ncc;
-            }
         }
-        others.retain(|child| !order.contains(child));
         (order, others)
     }
 
-    /// The first join behind a root child that can match without a fact: which
-    /// of CLIPS's lists holds it, its age, and what identifies it across rules.
-    fn first_join(&self, child: NodeId) -> Option<(PrimeList, u32, Option<FirstJoin<'_>>)> {
-        let (list, age) = match self.beta.get_node(child)? {
-            BetaNode::Terminal { .. } | BetaNode::Predicate { .. } => (PrimeList::Right, child.0),
-            BetaNode::Negative { .. } => (PrimeList::Left, child.0),
-            // CLIPS links the subnetwork's joins before the NCC's own.
-            BetaNode::Ncc { partner, .. } => (PrimeList::Left, partner.0),
-            _ => return None,
-        };
-        Some((list, age, self.shareable_first_join(child)))
-    }
-
-    /// Identify the first join behind `child`, or return `None` if CLIPS would
-    /// not share it or if it holds an expression that cannot be compared.
-    fn shareable_first_join(&self, child: NodeId) -> Option<FirstJoin<'_>> {
-        let mut negation = SmallVec::new();
-        let first_test = match self.beta.get_node(child)? {
-            BetaNode::Negative { children, .. } | BetaNode::Ncc { children, .. } => {
-                self.collect_negation(child, self.beta.root_id(), &mut negation)?;
-                only_child(children)
-            }
-            _ => Some(child),
-        };
-        let tests = match self.consecutive_tests(first_test) {
-            Some((rule, indices)) => Some(self.host.test_identity(rule, &indices)?),
-            None => None,
-        };
-        Some(FirstJoin { negation, tests })
-    }
-
-    /// Collect the conditions from `last` up to, but not including, `above`.
-    /// Returns `None` if no other rule can share them.
-    fn collect_negation<'a>(
-        &'a self,
-        last: NodeId,
-        above: NodeId,
-        conditions: &mut SmallVec<[NegatedCondition<'a>; 1]>,
-    ) -> Option<()> {
-        let mut current = last;
-        while current != above {
-            let node = self.beta.get_node(current)?;
-            let (tests, sequence, bindings) = match node {
-                BetaNode::Join {
-                    tests,
-                    sequence,
-                    bindings,
-                    ..
-                } => (tests, sequence, &**bindings),
-                BetaNode::Negative {
-                    tests, sequence, ..
-                }
-                | BetaNode::Exists {
-                    tests, sequence, ..
-                } => (tests, sequence, &[][..]),
-                BetaNode::Ncc {
-                    parent, partner, ..
-                } => {
-                    conditions.push(NegatedCondition::NccEnd);
-                    let nested_last = self.beta.get_node(*partner)?.parent_node()?;
-                    self.collect_negation(nested_last, *parent, conditions)?;
-                    conditions.push(NegatedCondition::NccStart);
-                    current = *parent;
-                    continue;
-                }
-                _ => return None,
-            };
-            let (pattern, alpha_memory) = self.beta.pattern_entry(current)?;
-            let selects_fields = !tests.is_empty() || !bindings.is_empty();
-            let evaluated = match node.search() {
-                Some(search) if !search.conditions.is_empty() => {
-                    let rule = search.conditions[0].0;
-                    let indices: SmallVec<[u32; 4]> =
-                        search.conditions.iter().map(|&(_, index)| index).collect();
-                    Some(self.host.test_identity(rule, &indices)?)
-                }
-                _ => None,
-            };
-            conditions.push(NegatedCondition::Pattern {
-                node_kind: std::mem::discriminant(node),
-                pattern,
-                alpha_memory,
-                tests,
-                bindings,
-                sequence: sequence.as_deref().filter(|_| selects_fields),
-                evaluated,
-            });
-            current = node.parent_node()?;
-        }
-        Some(())
-    }
-
-    /// The consecutive test CEs from `node` on and the rule they belong to.
-    fn consecutive_tests(&self, mut node: Option<NodeId>) -> Option<(RuleId, SmallVec<[u32; 4]>)> {
-        let mut tests: Option<(RuleId, SmallVec<[u32; 4]>)> = None;
-        while let Some(BetaNode::Predicate {
-            rule,
-            condition_index,
-            children,
-            ..
-        }) = node.and_then(|node| self.beta.get_node(node))
-        {
-            tests
-                .get_or_insert_with(|| (*rule, SmallVec::new()))
-                .1
-                .push(*condition_index);
-            node = only_child(children);
-        }
-        tests
-    }
-
-    /// Match a rule that [`ReteCompiler`](crate::ReteCompiler) has just added
-    /// to the network against the facts already present.
-    pub fn prime_rule(mut self, priming: &RulePriming) {
-        self.bind_matched_facts();
-        match &priming.0 {
-            Priming::RootChildren(children) => self.activate_root_children(children),
-            Priming::Frontier(first_new_node, unmatched) => {
-                self.match_present_facts(unmatched);
-                self.initialize_beta_frontier(*first_new_node);
-            }
-        }
-    }
-
-    /// Add the address of the matched fact to the existing matches of each join
-    /// that a new rule is the first to need it from, and to all matches that
-    /// extend those. Joins that bind the address already do this as they match.
-    fn bind_matched_facts(&mut self) {
-        for join in std::mem::take(&mut self.beta.late_fact_bindings) {
-            let Some(variable) = self.beta.fact_variable(join) else {
-                continue;
-            };
-            // Every node follows its parent, so a match can copy the binding of
-            // the match that it extends.
-            let mut nodes = vec![join];
-            while let Some(node) = nodes.pop() {
-                let Some(memory_id) = self.find_memory_for_node(node) else {
-                    continue;
-                };
-                let children = self.beta.get_node(node).and_then(BetaNode::child_nodes);
-                nodes.extend(children.into_iter().flat_map(|children| children.iter()));
-                let memory = self.beta.get_memory(memory_id);
-                let mut tokens: Vec<TokenId> =
-                    memory.into_iter().flat_map(BetaMemory::iter).collect();
-                tokens.reverse();
-                for token_id in tokens {
-                    let Some(token) = self.token_store.get(token_id) else {
-                        continue;
-                    };
-                    let address = if node == join {
-                        token
-                            .fact
-                            .and_then(|fact| self.bound_address(Some(variable), fact))
-                            .map(|(_, address)| address)
-                    } else {
-                        token
-                            .parent
-                            .and_then(|parent| self.token_store.get(parent))
-                            .and_then(|parent| parent.bindings.get(variable))
-                            .cloned()
-                    };
-                    let Some(address) = address else {
-                        continue;
-                    };
-                    let rete = &mut **self;
-                    if let Some(memory) = rete.beta.get_memory_mut(memory_id) {
-                        memory.index_late_binding(token_id, variable, &address);
-                    }
-                    if let Some(token) = rete.token_store.tokens.get_mut(token_id) {
-                        token.bindings.set(variable, address);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Activate newly compiled children of the beta root from the empty LHS
-    /// prefix token.
-    fn activate_root_children(&mut self, children: &[NodeId]) {
-        if children.is_empty() || self.partial_match_limit_exceeded {
-            return;
-        }
-
-        let root_token = self.seed_root_token();
-        self.propagate_token(root_token, children);
-    }
-
-    /// Populate the beta frontier added by an online rule installation.
-    ///
-    /// Each frontier edge has a parent that existed before compilation and a
-    /// child created by this installation. Left-activating those children from
-    /// the parent's current tokens recursively fills every new descendant
-    /// without replaying into old siblings or terminals.
-    fn initialize_beta_frontier(&mut self, first_new_node: NodeId) {
-        let root_id = self.beta.root_id();
-        // Existing shared results must reach a new NCC partner before its left
-        // frontier is admitted. Otherwise a blocked match transiently activates
-        // and emits an incorrect historical auto-focus notice. Fresh subnetworks
-        // retain their original order: CLIPS emits that transient notice when
-        // the right results are first computed during installation.
-        let mut frontier = self.ncc_shared_results_first(first_new_node);
-        frontier.sort_by_key(|(_, child)| {
-            !matches!(
-                self.beta.get_node(*child),
-                Some(BetaNode::NccPartner { .. })
-            )
-        });
-
-        for (parent_id, new_child) in frontier {
-            if parent_id == root_id {
-                self.activate_root_children(&[new_child]);
-                continue;
-            }
-
-            let Some(parent_memory_id) = self.beta.memory_id_for_node(parent_id) else {
-                continue;
-            };
-            let mut parent_tokens: SmallVec<[TokenId; 8]> = self
-                .beta
-                .get_memory(parent_memory_id)
-                .map(|memory| memory.iter().collect())
-                .unwrap_or_default();
-
-            let partner_backfill = matches!(
-                self.beta.get_node(new_child),
-                Some(BetaNode::NccPartner { .. })
-            );
-            if partner_backfill {
-                // Existing right-subnetwork supports keep their original
-                // oldest-first chronology when a new partner subscribes.
-                parent_tokens.reverse();
-            }
-            let owns_batch = partner_backfill && self.pending_ncc_results.is_none();
-            if owns_batch {
-                self.pending_ncc_results = Some(NccResultBatch::default());
-            }
-            for parent_token in parent_tokens {
-                self.propagate_token(parent_token, &[new_child]);
-            }
-            if owns_batch {
-                self.flush_ncc_result_batch();
-            }
-        }
-    }
-
-    /// Offer a new fact to the partial matches on the left of a pattern node,
-    /// newest first.
-    fn right_activate(&mut self, node: NodeId, fact_id: FactId) {
+    /// Offer a new fact, or one split of it, to the partial matches on the left of a
+    /// pattern node, newest first.
+    fn right_activate(
+        &mut self,
+        node: NodeId,
+        fact_id: FactId,
+        lengths: Option<&SplitLengths>,
+        turned: Option<&mut Turned>,
+    ) {
         ferric_span!(trace_span, "rete_right_activate", node = ?node);
-        let (rete, facts) = self.host.split();
-        let Some(entry) = facts.get(fact_id) else {
-            return;
-        };
-        let parents = rete.right_parent_candidates(node, &entry.fact);
-        match rete.beta.get_node(node) {
+        let compared = self.compare_matches(node, fact_id, lengths, turned);
+        match self.beta.get_node(node) {
             Some(searching) if searching.search().is_some() => {
-                self.search_right(node, &parents, fact_id, None);
+                self.search_right(node, &compared, fact_id, lengths);
             }
             Some(BetaNode::Join { .. }) => {
-                let owns_batch = self.begin_ncc_result_batch();
-                for parent in parents {
-                    self.propagate_join_fact(node, parent, fact_id);
-                }
-                if owns_batch {
-                    self.flush_ncc_result_batch();
+                for &found in &compared.matches {
+                    if let Some(first) = compared.first_split(found) {
+                        self.join_splits(node, found.token, fact_id, first);
+                    } else {
+                        self.join_compared(node, found.token, fact_id, lengths, found.outcome);
+                    }
                 }
             }
             Some(BetaNode::Negative { .. }) => {
-                self.negative_right_activate(node, &parents, fact_id);
+                for found in &compared.matches {
+                    self.block_parent(node, found.token, fact_id);
+                }
             }
-            Some(BetaNode::Exists { .. }) => self.exists_right_activate(node, &parents, fact_id),
+            Some(BetaNode::Exists { .. }) => {
+                for found in &compared.matches {
+                    self.support_parent(node, found.token, fact_id);
+                }
+            }
             _ => {}
         }
     }
 
-    /// Settle NCC results together until the batch is flushed, unless that is
-    /// already so. A CLIPS NCC subnetwork completes independently of its outer
-    /// matches. Our embedded subnetwork can visit those matches in a different
-    /// order after several joins.
-    fn begin_ncc_result_batch(&mut self) -> bool {
-        let begins = !self.beta.ncc_memories.is_empty() && self.pending_ncc_results.is_none();
-        if begins {
-            self.pending_ncc_results = Some(NccResultBatch::default());
+    /// Join a match with a partial match after they have been compared.
+    fn join_compared(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        lengths: Option<&SplitLengths>,
+        outcome: TestOutcome,
+    ) {
+        match outcome {
+            TestOutcome::Pass => self.emit_join_match(node, parent, fact_id, lengths.cloned()),
+            TestOutcome::Fail => {}
+            TestOutcome::Error => self.report_join_error(node, parent, fact_id, lengths),
         }
-        begins
     }
 
-    /// Emit one positive token for each positional match of the same fact. Those
-    /// of the arriving fact that are still to come are queued instead.
+    /// Compare a fact with a partial match, and join them for each way in which they match.
     fn propagate_join_fact(&mut self, node: NodeId, parent: TokenId, fact_id: FactId) {
         let Some(BetaNode::Join {
             alpha_memory,
-            pattern,
             tests,
-            bindings,
-            fact_binding,
             sequence,
             ..
         }) = self.beta.get_node(node)
         else {
             return;
         };
-        let fact_binding = *fact_binding;
-        let Some(parent_token) = self.token_store.get(parent) else {
+        let Some(held) = self.token_store.values_for_tests(parent) else {
             return;
         };
         let Some(entry) = self.host.facts().get(fact_id) else {
@@ -2139,46 +1548,56 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         let fact = &entry.fact;
         let Some(sequence) = sequence else {
-            // Ordinary joins reject before copying bindings and copy exactly
-            // once for a successful match, as in the scalar-only network.
-            match check_join(fact, Some(parent_token), tests) {
-                TestOutcome::Pass => {}
-                TestOutcome::Fail => return,
-                TestOutcome::Error => {
-                    self.report_join_error(node, parent, fact_id, None);
-                    return;
-                }
-            }
-            let mut extracted = parent_token.bindings.clone();
-            for &(slot, variable) in bindings.iter() {
-                if let Some(value) = get_slot_value(fact, slot) {
-                    extracted.set(variable, ValueRef::new(value.clone()));
-                }
-            }
-            if let Some((variable, address)) = self.bound_address(fact_binding, fact_id) {
-                extracted.set(variable, address);
-            }
-            self.emit_join_match(node, parent, fact_id, extracted, None);
+            let outcome = check_join(fact, &held, tests);
+            drop(held);
+            self.join_compared(node, parent, fact_id, None, outcome);
             return;
         };
         if let Some(accepted) = self.alpha.accepted_splits(*alpha_memory, fact_id) {
+            drop(held);
             for lengths in accepted.clone() {
                 self.join_split(node, parent, fact_id, &lengths);
             }
             return;
         }
-        // Whether the matches enter in turn with those of other patterns.
-        let in_turn = self.arriving.as_ref().is_some_and(|it| it.fact == fact_id)
-            && self.beta.patterns.node(*pattern).has_choices();
-        let size = if in_turn { 1 } else { SPLIT_BATCH };
-        let parent_bindings = &parent_token.bindings;
-        let first = sequence_matches(fact, parent_bindings, tests, bindings, sequence, None, size);
-        if !first.matches.is_empty() {
-            // A parent takes its turn when it arrives, before those that its
-            // own matches bring in.
-            let arrival = in_turn.then(|| self.next_arrival());
-            self.propagate_splits(node, parent, fact_id, arrival, first);
+        let first = first_split(fact, &held, tests, sequence);
+        drop(held);
+        if let Some(first) = first {
+            self.join_splits(node, parent, fact_id, first);
         }
+    }
+
+    /// Emit one positive token for each positional match of the same fact, of which the
+    /// first is known. Those of the arriving fact that are still to come are queued
+    /// instead.
+    fn join_splits(&mut self, node: NodeId, parent: TokenId, fact_id: FactId, first: SplitLengths) {
+        let Some(plan) = self.beta.sequence(node) else {
+            return;
+        };
+        let in_turn = self.enters_in_turn(node, fact_id);
+        let next = match (plan.has_choices(), in_turn) {
+            (false, _) => 0,
+            (true, true) => 2,
+            (true, false) => SPLIT_BATCH,
+        };
+        // A parent takes its turn when it arrives, before those that its
+        // own matches bring in.
+        let arrival = in_turn.then(|| self.next_arrival());
+        let first = SplitMatches {
+            matches: smallvec::smallvec![first],
+            places: SmallVec::new(),
+            next,
+        };
+        self.propagate_splits(node, parent, fact_id, arrival, first);
+    }
+
+    /// Whether the matches of a fact enter a node in turn with those of other patterns,
+    /// because the fact is arriving and can have several.
+    fn enters_in_turn(&self, node: NodeId, fact_id: FactId) -> bool {
+        self.beta.pattern_entry(node).is_some_and(|(pattern, _)| {
+            self.arrival_at(pattern, fact_id).is_some()
+                && self.beta.patterns.node(pattern).has_choices()
+        })
     }
 
     /// Emit the matches of `batch` and those that the search finds behind them.
@@ -2194,27 +1613,20 @@ impl<H: MatchHost> NetworkDrive<H> {
         arrival: Option<i64>,
         mut batch: SplitMatches,
     ) {
-        let address = match self.beta.get_node(node) {
-            Some(BetaNode::Join { fact_binding, .. }) => self.bound_address(*fact_binding, fact_id),
-            _ => None,
-        };
         loop {
             let SplitMatches {
-                mut matches,
+                matches,
+                places,
                 mut next,
             } = batch;
-            if let Some((variable, address)) = &address {
-                for (bindings, _) in &mut matches {
-                    bindings.set(*variable, address.clone());
-                }
-            }
             let Some(last) = matches.len().checked_sub(1) else {
                 return;
             };
-            let after = (next > 0).then(|| matches[last].1.clone());
-            for (index, (bindings, lengths)) in matches.into_iter().enumerate() {
-                let coming =
-                    arrival.and_then(|arrival| Some((arrival, self.coming_place(node, &lengths)?)));
+            let after = (next > 0).then(|| matches[last].clone());
+            for (index, lengths) in matches.into_iter().enumerate() {
+                let known = places.get(index);
+                let place = |_| self.coming_place(node, &lengths, known);
+                let coming = arrival.and_then(|arrival| Some((arrival, place(arrival)?)));
                 if let Some((arrival, place)) = coming {
                     // The search goes on from the last match when it enters: all
                     // further ones are still to come too.
@@ -2228,11 +1640,11 @@ impl<H: MatchHost> NetworkDrive<H> {
                         node,
                         arrival,
                         parent,
-                        extension: Some((bindings, lengths)),
+                        lengths,
                         next_batch,
                     });
                 } else if self.token_store.get(parent).is_some() {
-                    self.emit_join_match(node, parent, fact_id, bindings, Some(lengths));
+                    self.emit_join_match(node, parent, fact_id, Some(lengths));
                 } else {
                     return;
                 }
@@ -2244,23 +1656,57 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// The place of a match of the arriving fact at a join with a sequence plan
-    /// if it is still to come.
-    fn coming_place(&self, node: NodeId, lengths: &[usize]) -> Option<Place> {
+    /// The place of a match of the arriving fact at a node with a sequence plan
+    /// if it is still to come. It can be `known` already.
+    fn coming_place(
+        &self,
+        node: NodeId,
+        lengths: &[usize],
+        known: Option<&Arc<Place>>,
+    ) -> Option<Arc<Place>> {
         let arriving = self.arriving.as_ref()?;
-        let BetaNode::Join {
-            pattern, sequence, ..
-        } = self.beta.get_node(node)?
-        else {
-            return None;
+        let place = if let Some(known) = known {
+            Arc::clone(known)
+        } else {
+            let (pattern, _) = self.beta.pattern_entry(node)?;
+            Arc::new(self.match_place(pattern, self.beta.sequence(node), lengths))
         };
-        let place = self.match_place(*pattern, sequence.as_deref(), lengths);
-        (place > arriving.place).then_some(place)
+        (*place > arriving.place).then_some(place)
     }
 
-    /// Up to `size` matches of a fact with `parent` at a join with a sequence
+    /// Up to `size` matches of a fact with `parent` at a node with a sequence
     /// plan, behind the one with the capture lengths `after`.
     fn next_splits(
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        fact_id: FactId,
+        after: &SplitLengths,
+        size: usize,
+    ) -> SplitMatches {
+        let shared = self.further_splits(node, parent, fact_id, after);
+        let key = match shared {
+            Some((_, Some(known))) => return known,
+            Some((key, None)) => Some(key),
+            None => None,
+        };
+        let mut splits = self.find_splits(node, parent, fact_id, after, size);
+        if key.is_some() && self.enters_in_turn(node, fact_id) {
+            let place = |lengths: &SplitLengths| self.coming_place(node, lengths, None);
+            let places: Option<_> = splits.matches.iter().map(place).collect();
+            splits.places = places.unwrap_or_default();
+        }
+        if let Some((key, arriving)) = key.zip(self.arriving.as_mut()) {
+            let further = FurtherSplits {
+                after: after.clone(),
+                splits: splits.clone(),
+            };
+            arriving.further.insert(key, further);
+        }
+        splits
+    }
+
+    fn find_splits(
         &self,
         node: NodeId,
         parent: TokenId,
@@ -2268,58 +1714,156 @@ impl<H: MatchHost> NetworkDrive<H> {
         after: &[usize],
         size: usize,
     ) -> SplitMatches {
-        let (
-            Some(BetaNode::Join {
-                tests,
-                bindings,
-                sequence: Some(sequence),
-                ..
-            }),
-            Some(parent),
-            Some(entry),
-        ) = (
-            self.beta.get_node(node),
-            self.token_store.get(parent),
-            self.host.facts().get(fact_id),
-        )
+        let (Some(sequence), Some(entry)) =
+            (self.beta.sequence(node), self.host.facts().get(fact_id))
         else {
             return SplitMatches::default();
         };
-        let (fact, parent, after) = (&entry.fact, &parent.bindings, Some(after));
-        sequence_matches(fact, parent, tests, bindings, sequence, after, size)
+        let tests = self
+            .beta
+            .get_node(node)
+            .map_or(&[][..], BetaNode::join_tests);
+        let Some(held) = self.token_store.values_for_tests(parent) else {
+            return SplitMatches::default();
+        };
+        sequence_matches(&entry.fact, &held, tests, sequence, Some(after), size)
     }
 
-    /// What a join with this `fact_binding` binds for a matched fact.
-    fn bound_address(&self, variable: Option<VarId>, fact: FactId) -> Option<(VarId, ValueRef)> {
-        let variable = variable?;
-        let address = self.host.fact_address(fact)?;
-        Some((variable, ValueRef::new(Value::FactAddress(address))))
+    /// Fill in what a node with these `bindings` binds of a fact, or of that only what
+    /// `tests` read.
+    fn bind_values(
+        &mut self,
+        (node, bindings): (NodeId, &BoundSlots),
+        fact_id: FactId,
+        lengths: Option<&SplitLengths>,
+        tests: Option<&HostTests>,
+        values: &mut BoundValues,
+    ) {
+        let address = bindings.place(None);
+        let address = address.and_then(|_| self.host.fact_address(fact_id));
+        let (rete, facts) = self.host.split();
+        let Some(entry) = facts.get(fact_id) else {
+            return;
+        };
+        let plan = lengths.zip(rete.beta.sequence(node));
+        let mut split = None;
+        let mut fill = |value: &mut Option<ValueRef>, slot: Option<SlotIndex>| {
+            if value.is_some() {
+                return;
+            }
+            *value = if let Some(slot) = slot {
+                let split = split.get_or_insert_with(|| plan.map(|(it, plan)| plan.places(it)));
+                let place = ValuePlace::of(slot, split.as_deref());
+                place.and_then(|it| rete.fact_values.get(fact_id, &entry.fact, it))
+            } else {
+                address.clone().map(Value::FactAddress).map(ValueRef::new)
+            };
+        };
+        values.resize(bindings.len(), None);
+        if let Some(owner) = tests.and_then(|tests| tests.owners.first()) {
+            for index in owner.variables.places_at(node) {
+                if let Some(value) = values.get_mut(index) {
+                    fill(value, bindings[index]);
+                }
+            }
+        } else {
+            for (value, slot) in values.iter_mut().zip(bindings.iter()) {
+                fill(value, slot);
+            }
+        }
     }
 
+    /// Extend a partial match with a match that has passed the join tests, unless
+    /// the host decides against it.
     fn emit_join_match(
         &mut self,
         node: NodeId,
         parent: TokenId,
         fact_id: FactId,
-        bindings: BindingSet,
-        lengths: Option<SmallVec<[usize; 2]>>,
+        lengths: Option<SplitLengths>,
     ) {
         let Some(BetaNode::Join {
-            memory, children, ..
+            memory,
+            children,
+            bindings,
+            host_tests,
+            ..
         }) = self.beta.get_node(node)
         else {
             return;
         };
+        // What an earlier match has led to can have removed the partial match.
+        if self.token_store.get(parent).is_none() {
+            return;
+        }
         let (memory, children) = (*memory, children.clone());
+        let (bindings, host_tests) = (bindings.clone(), host_tests.clone());
+        let binds = (node, &*bindings);
+        let mut values = BoundValues::new();
+        if let Some(tests) = &host_tests {
+            // A rejected match copies no more than its tests read.
+            self.bind_values(binds, fact_id, lengths.as_ref(), Some(tests), &mut values);
+            let outcome = self.run_host_tests(tests, node, parent, Some(fact_id), &values);
+            if !outcome.passed() {
+                return;
+            }
+        }
+        self.bind_values(binds, fact_id, lengths.as_ref(), None, &mut values);
         let token = Token {
             fact: Some(fact_id),
-            bindings,
+            values,
             parent: Some(parent),
             owner_node: node,
         };
         if let Some(token_id) = self.store_token(memory, token, lengths) {
-            self.propagate_token(token_id, &children);
+            let copying = self.note_match(node, children.len(), (token_id, fact_id));
+            self.propagate_match(token_id, &children, copying);
         }
+    }
+
+    /// Let the host evaluate the tests of a node on a partial match: `parent`, with the
+    /// fact that a positive pattern adds, and the values that the node itself binds.
+    /// Kept out of line so that its locals do not take native stack below every
+    /// propagation step.
+    #[inline(never)]
+    fn run_host_tests(
+        &mut self,
+        tests: &HostTests,
+        node: NodeId,
+        parent: TokenId,
+        fact: Option<FactId>,
+        own: &[Option<ValueRef>],
+    ) -> TestOutcome {
+        // The rules that share the node have the same tests.
+        let Some(owner) = tests.owners.first() else {
+            return TestOutcome::Fail;
+        };
+        let Some(held) = self.token_store.values_of(parent) else {
+            return TestOutcome::Fail;
+        };
+        let mut held = held.cursor();
+        let bindings = owner.variables.view(|field| {
+            if field.node == node {
+                own.get(field.index as usize)?.as_ref()
+            } else {
+                held.read(field)
+            }
+        });
+        for &condition_index in &owner.conditions {
+            let outcome = self.host.test(PredicateMatch {
+                rule: owner.rule,
+                condition_index,
+                node: Some(node),
+                parent_token: Some(parent),
+                walked: None,
+                fact,
+                bindings: &bindings,
+            });
+            if !outcome.passed() {
+                return outcome;
+            }
+        }
+        TestOutcome::Pass
     }
 
     /// Perform a left activation on a join node.
@@ -2328,8 +1872,37 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// 1. Gets all facts from the join's alpha memory
     /// 2. For each fact, evaluates join tests against the parent token
     /// 3. If tests pass, creates a new child token and propagates it
-    fn left_activate(&mut self, join_node_id: NodeId, parent_token_id: TokenId) {
+    fn left_activate(
+        &mut self,
+        join_node_id: NodeId,
+        parent_token_id: TokenId,
+        entered: Option<&mut Entered>,
+    ) {
         ferric_span!(trace_span, "rete_left_activate", node = ?join_node_id);
+        if let Some(facts) = self.facts_in_common(join_node_id, parent_token_id, entered) {
+            let mut place = 0;
+            while let Some(found) = self.found_fact(join_node_id, parent_token_id, facts, place) {
+                let fact_id = found.id;
+                let first = found
+                    .splits
+                    .as_ref()
+                    .and_then(|splits| splits.found.first());
+                let arriving = self.arriving.as_ref().map(|arriving| arriving.fact);
+                match (found.outcome, first) {
+                    // Further splits of the arriving fact can still be to come.
+                    (Some(_), Some((first, _))) if arriving == Some(fact_id) => {
+                        let first = first.clone();
+                        self.join_splits(join_node_id, parent_token_id, fact_id, first);
+                    }
+                    (Some(outcome), None) => {
+                        self.join_compared(join_node_id, parent_token_id, fact_id, None, outcome);
+                    }
+                    _ => self.join_found_splits(join_node_id, parent_token_id, facts, place),
+                }
+                place += 1;
+            }
+            return;
+        }
         let Some(BetaNode::Join {
             alpha_memory,
             pattern,
@@ -2340,7 +1913,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return;
         };
-        let Some(parent_token) = self.token_store.get(parent_token_id) else {
+        let Some(held) = self.token_store.values_for_tests(parent_token_id) else {
             return;
         };
         let Some(alpha_memory) = self.alpha.get_memory(*alpha_memory) else {
@@ -2349,11 +1922,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         let mut fact_ids = collect_candidate_facts(
             alpha_memory,
             indexable_tests(tests, sequence.as_deref()),
-            &parent_token.bindings,
+            &held,
         );
-        if self.awaits_arrival(*pattern, fact_ids.last()) {
-            fact_ids.pop();
-        }
+        drop(held);
+        self.hide_unmatched(*pattern, &mut fact_ids);
         for fact_id in fact_ids {
             self.propagate_join_fact(join_node_id, parent_token_id, fact_id);
         }
@@ -2365,97 +1937,28 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// 1. Check all facts in the alpha memory using join tests
     /// 2. If ANY fact matches, the token is blocked (stored in negative memory)
     /// 3. If NO facts match, create a pass-through token and propagate downstream
-    fn negative_left_activate(&mut self, neg_node_id: NodeId, parent_token_id: TokenId) {
-        let Some(neg_node) = self.beta.get_node(neg_node_id) else {
+    fn negative_left_activate(
+        &mut self,
+        neg_node_id: NodeId,
+        parent_token_id: TokenId,
+        entered: Option<&mut Entered>,
+    ) {
+        let Some(BetaNode::Negative {
+            search, neg_memory, ..
+        }) = self.beta.get_node(neg_node_id)
+        else {
             return;
         };
-        if neg_node.search().is_some() {
-            self.search_left(neg_node_id, parent_token_id);
+        if search.is_some() {
+            self.search_left(neg_node_id, parent_token_id, entered);
             return;
         }
-
-        let (sequence, pattern) = match neg_node {
-            BetaNode::Negative {
-                sequence, pattern, ..
-            } => (sequence.clone(), *pattern),
-            _ => return,
-        };
-
-        let (alpha_memory_id, tests, beta_memory_id, neg_memory_id, children) = match neg_node {
-            BetaNode::Negative {
-                alpha_memory,
-                tests,
-                memory,
-                neg_memory,
-                children,
-                ..
-            } => (
-                *alpha_memory,
-                tests.clone(),
-                *memory,
-                *neg_memory,
-                children.clone(),
-            ),
-            _ => return,
-        };
-
-        // Get parent token for join test evaluation
-        let Some(parent_token) = self.token_store.get(parent_token_id) else {
-            return;
-        };
-        let parent_bindings = parent_token.bindings.clone();
-
-        // Check candidate facts in the alpha memory for matches (indexed when possible)
-        let Some(alpha_memory) = self.alpha.get_memory(alpha_memory_id) else {
-            return;
-        };
-        let mut fact_ids = collect_candidate_facts(
-            alpha_memory,
-            indexable_tests(&tests, sequence.as_deref()),
-            &parent_bindings,
-        );
-
-        if self.awaits_arrival(pattern, fact_ids.last()) {
-            fact_ids.pop();
-        }
-
-        let mut blocking_facts = Vec::new();
-        for fact_id in fact_ids {
-            let Some(fact_entry) = self.host.facts().get(fact_id) else {
-                continue;
-            };
-            let fact = &fact_entry.fact;
-
-            // Re-get parent token (it shouldn't change, but be safe with borrows)
-            let Some(parent_token) = self.token_store.get(parent_token_id) else {
-                return;
-            };
-
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref())
-                && !self.defer_first_split(neg_node_id, parent_token_id, fact_id)
-            {
-                blocking_facts.push(fact_id);
-            }
-        }
+        let neg_memory_id = *neg_memory;
+        let blocking_facts = self.matching_facts(neg_node_id, parent_token_id, entered);
 
         if blocking_facts.is_empty() {
             // No matching facts → unblocked. Create pass-through token and propagate.
-            let Some(pt_id) = self.store_passthrough(
-                neg_node_id,
-                beta_memory_id,
-                parent_token_id,
-                parent_bindings,
-            ) else {
-                return;
-            };
-
-            // Track as unblocked
-            if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
-                neg_mem.set_unblocked(parent_token_id, pt_id);
-            }
-
-            // Propagate to children
-            self.propagate_token(pt_id, &children);
+            self.pass_on(neg_node_id, parent_token_id);
         } else if self.admits_listed_facts(blocking_facts.len(), |beta| {
             Some(
                 beta.get_neg_memory(neg_memory_id)?
@@ -2473,106 +1976,119 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Perform a right activation on a negative node: block every parent that
-    /// the new fact matches.
-    fn negative_right_activate(
+    /// The facts that match a new partial match at a negative or exists node, oldest
+    /// first, without those whose turn is still to come.
+    fn matching_facts(
         &mut self,
-        neg_node_id: NodeId,
-        parents: &[TokenId],
-        fact_id: FactId,
-    ) {
-        for parent_token_id in self.matching_parents(neg_node_id, parents, fact_id) {
-            self.block_parent(neg_node_id, parent_token_id, fact_id);
-        }
-    }
-
-    /// The parents of a negative or exists node that the fact matches. Blocking
-    /// or supporting one of them does not change whether it matches another.
-    fn matching_parents(
-        &self,
         node: NodeId,
-        parents: &[TokenId],
-        fact_id: FactId,
-    ) -> SmallVec<[TokenId; 8]> {
-        let Some(
-            BetaNode::Negative {
-                tests, sequence, ..
+        parent: TokenId,
+        entered: Option<&mut Entered>,
+    ) -> SmallVec<[FactId; 4]> {
+        let mut matching = SmallVec::new();
+        let mut last_split = None;
+        if let Some(facts) = self.facts_in_common(node, parent, entered) {
+            let mut place = 0;
+            while let Some(found) = self.found_fact(node, parent, facts, place) {
+                matching.push(found.id);
+                last_split = found.first_split();
+                place += 1;
             }
-            | BetaNode::Exists {
-                tests, sequence, ..
-            },
-        ) = self.beta.get_node(node)
-        else {
-            return SmallVec::new();
-        };
-        let Some(entry) = self.host.facts().get(fact_id) else {
-            return SmallVec::new();
-        };
-        parents
-            .iter()
-            .copied()
-            .filter(|&parent| {
-                self.token_store.get(parent).is_some_and(|parent| {
-                    evaluate_pattern(&entry.fact, parent, tests, sequence.as_deref())
-                })
-            })
-            .collect()
+        } else {
+            let Some(
+                BetaNode::Negative {
+                    alpha_memory,
+                    pattern,
+                    tests,
+                    sequence,
+                    ..
+                }
+                | BetaNode::Exists {
+                    alpha_memory,
+                    pattern,
+                    tests,
+                    sequence,
+                    ..
+                },
+            ) = self.beta.get_node(node)
+            else {
+                return matching;
+            };
+            let Some(held) = self.token_store.values_for_tests(parent) else {
+                return matching;
+            };
+            let sequence = sequence.as_deref();
+            let Some(alpha_memory) = self.alpha.get_memory(*alpha_memory) else {
+                return matching;
+            };
+            let mut facts =
+                collect_candidate_facts(alpha_memory, indexable_tests(tests, sequence), &held);
+            self.hide_unmatched(*pattern, &mut facts);
+            let matches = |fact: &FactId| {
+                let entry = self.host.facts().get(*fact);
+                entry.is_some_and(|it| evaluate_pattern(&it.fact, &held, tests, sequence))
+            };
+            matching.extend(facts.into_iter().filter(matches));
+        }
+        // No fact is newer than one that is still to come.
+        if let Some(&last) = matching.last() {
+            if self.defer_first_split(node, parent, last, last_split) {
+                matching.pop();
+            }
+        }
+        matching
     }
 
     /// Record a matching fact as a blocker of a parent.
     ///
-    /// An unblocked parent attaches to the fact's block list and loses its
-    /// pass-through token with everything downstream. A blocked parent keeps
+    /// A parent that is not blocked yet attaches to the fact's block list, and
+    /// loses its pass-through token with everything downstream if it has one. It
+    /// has none if a test CE after the condition failed. A blocked parent keeps
     /// its place on the block list of its first blocker, but still needs every
-    /// later matching fact recorded: otherwise retracting that blocker would
-    /// let it through while another one remains in working memory.
+    /// later matching fact recorded: otherwise retracting that blocker would let
+    /// it through while another one remains in working memory.
     fn block_parent(&mut self, neg_node_id: NodeId, parent_token_id: TokenId, fact_id: FactId) {
         // The token has yet to reach this node, which will look for blockers then.
         if self.unprimed.contains(&neg_node_id) {
             return;
         }
-        let Some(BetaNode::Negative {
-            memory, neg_memory, ..
-        }) = self.beta.get_node(neg_node_id)
-        else {
+        let Some(BetaNode::Negative { neg_memory, .. }) = self.beta.get_node(neg_node_id) else {
             return;
         };
-        let (beta_memory_id, neg_memory_id) = (*memory, *neg_memory);
+        let neg_memory_id = *neg_memory;
         // Unblocking elsewhere while an earlier parent is blocked can remove
         // a later one.
         if self.token_store.get(parent_token_id).is_none() || !self.admits_listed_facts(1, |_| None)
         {
             return;
         }
-        let passthrough_id = self
+        let blocked = self
             .beta
             .get_neg_memory(neg_memory_id)
-            .and_then(|memory| memory.get_passthrough(parent_token_id));
-        let Some(passthrough_id) = passthrough_id else {
-            if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
-                neg_mem.add_blocker(parent_token_id, fact_id, 0);
-            }
+            .is_some_and(|memory| memory.is_blocked(parent_token_id));
+        let order = if blocked {
+            0
+        } else {
+            self.allocate_block_order()
+        };
+        let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) else {
             return;
         };
-        let order = self.allocate_block_order();
-        if let Some(neg_mem) = self.beta.get_neg_memory_mut(neg_memory_id) {
-            neg_mem.remove_unblocked(parent_token_id);
-            neg_mem.add_blocker(parent_token_id, fact_id, order);
+        let passthrough_id = neg_mem.remove_unblocked(parent_token_id);
+        neg_mem.add_blocker(parent_token_id, fact_id, order);
+        if let Some(passthrough_id) = passthrough_id {
+            // This also settles what the token held as a result of a subnetwork.
+            self.retract_token_cascade(passthrough_id);
         }
-        // Cascade-retract the pass-through token (removes from beta memory, cleans downstream).
-        // If the pass-through was an NCC subnetwork result, retract_token_cascade also
-        // decrements the NCC result count and potentially unblocks the NCC parent.
-        self.retract_token_cascade(passthrough_id, beta_memory_id);
     }
 
-    /// Remove nonprimary blockers immediately and capture the place and the
-    /// chronology of primary links before any migration or unblock changes
-    /// their positions. Exists supports are only collected: withdrawing the last
-    /// one at its own place is what CLIPS does.
+    /// Remove nonprimary blockers and supports immediately and capture the place and
+    /// the chronology of primary links before any migration or unblock changes
+    /// their positions.
     fn collect_match_retractions(
         &mut self,
         fact_id: FactId,
         fact: &Fact,
+        timestamp: Option<Timestamp>,
         affected_alpha_mems: &[AlphaMemoryId],
         transitions: &mut Vec<(TransitionKey, Transition)>,
     ) {
@@ -2581,12 +2097,15 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
         for pattern in self.pattern_nodes(affected_alpha_mems) {
             let entered = self.beta.patterns.node(pattern);
+            let installation = entered.installation_for(timestamp);
             let only_place: Option<Place> =
                 (!entered.has_choices()).then(|| entered.place(None, &[]).collect());
-            let place = |drive: &Self, node, parent| {
-                only_place
+            let mut found = FirstPlaces::default();
+            let mut place = |drive: &Self, node, parent| {
+                let place = only_place
                     .clone()
-                    .unwrap_or_else(|| drive.first_match_place(node, parent, fact))
+                    .unwrap_or_else(|| found.of(drive, node, parent, fact));
+                (installation, place)
             };
             for index in 0..entered.subscribers.len() {
                 let node = self.beta.patterns.node(pattern).subscribers[index];
@@ -2605,7 +2124,7 @@ impl<H: MatchHost> NetworkDrive<H> {
                                     .block_order(parent)
                                     .expect("blocked parent has chronology");
                                 transitions.push((
-                                    (Reverse(place(self, node, parent)), 1, Reverse(order)),
+                                    TransitionKey::block(place(self, node, parent), order),
                                     Transition::Negative(node, parent),
                                 ));
                             } else {
@@ -2616,18 +2135,26 @@ impl<H: MatchHost> NetworkDrive<H> {
                         }
                     }
                     Some(BetaNode::Exists { exists_memory, .. }) => {
-                        let Some(memory) = self.beta.get_exists_memory(*exists_memory) else {
+                        let memory_id = *exists_memory;
+                        let Some(memory) = self.beta.get_exists_memory(memory_id) else {
                             continue;
                         };
                         for parent in memory.parents_supported_by(fact_id) {
-                            // The one match that a search has found is on the
-                            // same list as those that block.
-                            let (kind, order) =
-                                memory.support_order(parent).map_or((2, 0), |it| (1, it));
-                            transitions.push((
-                                (Reverse(place(self, node, parent)), kind, Reverse(order)),
-                                Transition::Exists(node, parent),
-                            ));
+                            let Some(memory) = self.beta.get_exists_memory_mut(memory_id) else {
+                                continue;
+                            };
+                            if memory.primary_support(parent) == Some(fact_id) {
+                                let order = memory
+                                    .support_order(parent)
+                                    .expect("supported parent has chronology");
+                                transitions.push((
+                                    TransitionKey::block(place(self, node, parent), order),
+                                    Transition::Exists(node, parent),
+                                ));
+                            } else {
+                                memory.remove_support(parent, fact_id, 0);
+                                self.release_listed_facts(1);
+                            }
                         }
                     }
                     _ => {}
@@ -2665,16 +2192,16 @@ impl<H: MatchHost> NetworkDrive<H> {
         });
         let lengths = sequence
             .as_deref()
-            .zip(self.token_store.get(parent))
-            .and_then(|(sequence, parent)| {
+            .zip(self.token_store.values_for_tests(parent))
+            .and_then(|(sequence, held)| {
                 let Some(splits) = accepted else {
-                    return first_split(fact, parent, tests, sequence);
+                    return first_split(fact, &held, tests, sequence);
                 };
                 let outcome = |lengths: &SplitLengths| {
                     sequence
                         .project(fact, lengths)
                         .map_or(TestOutcome::Fail, |split| {
-                            check_split_join(&split, &parent.bindings, tests)
+                            check_split_join(&split, &held, tests)
                         })
                 };
                 // An error blocks like a match, but supports only where no
@@ -2699,16 +2226,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         if self.token_store.get(parent).is_none() {
             return;
         }
-        let Some(BetaNode::Negative {
-            neg_memory,
-            memory,
-            children,
-            ..
-        }) = self.beta.get_node(node)
-        else {
+        let Some(BetaNode::Negative { neg_memory, .. }) = self.beta.get_node(node) else {
             return;
         };
-        let (neg_memory, memory, children) = (*neg_memory, *memory, children.clone());
+        let neg_memory = *neg_memory;
         let Some(negative) = self.beta.get_neg_memory(neg_memory) else {
             return;
         };
@@ -2725,61 +2246,92 @@ impl<H: MatchHost> NetworkDrive<H> {
             .expect("existing negative memory")
             .remove_blocker(parent, fact_id, order);
         self.release_listed_facts(1);
-        if !unblocked {
-            return;
+        // A leading negation that a reset has yet to prime lets nothing pass.
+        if unblocked && !self.unprimed.contains(&node) && self.may_pass(node, parent) {
+            self.pass_on(node, parent);
         }
-        let parent_bindings = self
-            .token_store
-            .get(parent)
-            .expect("live parent")
-            .bindings
-            .clone();
-        let Some(pt) = self.store_passthrough(node, memory, parent, parent_bindings) else {
-            return;
-        };
-        self.beta
-            .get_neg_memory_mut(neg_memory)
-            .expect("existing negative memory")
-            .set_unblocked(parent, pt);
-        self.propagate_token(pt, &children);
     }
 
-    /// Cascade-retract a single token and all its descendants.
-    ///
-    /// Removes tokens from the token store, cleans up beta memories and agenda.
-    /// Handles NCC result retraction: if a removed token was tracked as an NCC
-    /// subnetwork result, decrements the result count and re-unblocks the NCC
-    /// parent token if the count reaches zero.
-    ///
-    /// Used by negative node blocking and NCC partner blocking to retract pass-through tokens.
-    fn retract_token_cascade(&mut self, token_id: TokenId, _owner_memory: BetaMemoryId) {
-        let removed = self.token_store.remove_cascade(token_id);
+    /// Whether the test CEs after a negated or existential pattern let it pass a
+    /// partial match on.
+    fn may_pass(&mut self, node: NodeId, parent: TokenId) -> bool {
+        let outcome = self.test_after(node, parent);
+        outcome.map_or(true, TestOutcome::passed)
+    }
 
-        let mut transitions = self.collect_ncc_result_retractions(&removed);
-        transitions.sort_unstable_by_key(|event| std::cmp::Reverse(event.order));
-        for (tid, token) in removed {
-            // Remove activations for this token
-            self.agenda.remove_activations_for_token(tid);
+    /// Evaluate the test CEs after a negated or existential pattern, if it has some.
+    fn test_after(&mut self, node: NodeId, parent: TokenId) -> Option<TestOutcome> {
+        let search = self.beta.get_node(node).and_then(BetaNode::search)?;
+        let search = search.passing.is_some().then(|| Arc::clone(search))?;
+        let tests = search.passing.as_ref()?;
+        Some(self.test_passing(tests, node, parent))
+    }
 
-            // Remove token from the owning beta memory
-            if let Some(mem_id) = self.find_memory_for_node(token.owner_node) {
-                if let Some(memory) = self.beta.get_memory_mut(mem_id) {
-                    memory.remove_indexed(tid, &token.bindings);
+    /// Evaluate the test CEs after a negated or existential condition.
+    fn test_passing(&mut self, tests: &HostTests, node: NodeId, parent: TokenId) -> TestOutcome {
+        self.run_host_tests(tests, node, parent, None, &[])
+    }
+
+    /// Whether tests have the same outcome whenever they are evaluated.
+    fn are_fixed(&self, tests: &HostTests) -> bool {
+        tests.owners.first().is_some_and(|owner| {
+            let mut conditions = owner.conditions.iter();
+            conditions.all(|&condition| self.host.is_fixed(owner.rule, condition))
+        })
+    }
+
+    /// Pass a partial match on to the conditions after a negated or existential
+    /// one.
+    fn pass_on(&mut self, node: NodeId, parent: TokenId) {
+        let Some(
+            BetaNode::Negative {
+                memory, children, ..
+            }
+            | BetaNode::Exists {
+                memory, children, ..
+            }
+            | BetaNode::Ncc {
+                memory, children, ..
+            },
+        ) = self.beta.get_node(node)
+        else {
+            return;
+        };
+        let (memory, children) = (*memory, children.clone());
+        if self.token_store.get(parent).is_none() {
+            return;
+        }
+        let Some(passed) = self.store_passthrough(node, memory, parent) else {
+            return;
+        };
+        match self.beta.get_node(node) {
+            Some(BetaNode::Negative { neg_memory, .. }) => {
+                let memory = *neg_memory;
+                if let Some(memory) = self.beta.get_neg_memory_mut(memory) {
+                    memory.set_unblocked(parent, passed);
                 }
             }
-
-            // Clean up negative memory entries if this token was tracked as a parent
-            self.cleanup_negative_memories_for_token(tid, token.owner_node);
+            Some(BetaNode::Exists { exists_memory, .. }) => {
+                let memory = *exists_memory;
+                if let Some(memory) = self.beta.get_exists_memory_mut(memory) {
+                    memory.set_satisfied(parent, passed);
+                }
+            }
+            Some(BetaNode::Ncc { ncc_memory, .. }) => {
+                let memory = *ncc_memory;
+                if let Some(memory) = self.beta.get_ncc_memory_mut(memory) {
+                    memory.set_passed(parent, passed);
+                }
+            }
+            _ => {}
         }
-        for transition in transitions {
-            self.apply_ncc_result_retraction(transition);
-        }
+        self.propagate_token(passed, &children);
     }
 
     /// Remove parent bookkeeping only from children of the token's owner.
     /// Other nodes cannot track this token as their left parent. This cleanup
     /// has no propagation side effects; NCC result retraction is handled separately.
-    fn cleanup_negative_memories_for_token(&mut self, token_id: TokenId, owner: NodeId) {
+    fn cleanup_negative_memories_for_token(&mut self, token_id: TokenId, owner_node: NodeId) {
         if self.beta.neg_memories.is_empty()
             && self.beta.ncc_memories.is_empty()
             && self.beta.exists_memories.is_empty()
@@ -2789,7 +2341,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let limited = self.partial_match_limit.is_some();
         let Some(children) = self
             .beta
-            .get_node(owner)
+            .get_node(owner_node)
             .and_then(BetaNode::child_nodes)
             .cloned()
         else {
@@ -2812,7 +2364,9 @@ impl<H: MatchHost> NetworkDrive<H> {
                 Some(BetaNode::Ncc { ncc_memory, .. }) => {
                     let memory = *ncc_memory;
                     if let Some(memory) = self.beta.get_ncc_memory_mut(memory) {
-                        memory.remove_parent_token(token_id);
+                        let listed = limited && memory.has_entered(token_id);
+                        memory.remove_parent(token_id);
+                        self.release_listed_facts(usize::from(listed));
                     }
                 }
                 Some(BetaNode::Exists { exists_memory, .. }) => {
@@ -2832,471 +2386,30 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
-    /// Perform an NCC left activation.
-    ///
-    /// When a parent token enters an NCC node, check the subnetwork result count.
-    /// If the count is 0 (no conjunction matches), create a pass-through token and propagate.
-    /// If the count > 0, the token is blocked (do nothing).
-    fn ncc_left_activate(&mut self, ncc_node_id: NodeId, parent_token_id: TokenId) {
-        let Some(ncc_node) = self.beta.get_node(ncc_node_id) else {
-            return;
-        };
-
-        let (beta_memory_id, ncc_memory_id, children) = match ncc_node {
-            BetaNode::Ncc {
-                memory,
-                ncc_memory,
-                children,
-                ..
-            } => (*memory, *ncc_memory, children.clone()),
-            _ => return,
-        };
-
-        // A completed queued result already prevents this new left match.
-        // Deferring the pass-through avoids activations that CLIPS never makes.
-        if let Some(pending) = self
-            .pending_ncc_results
-            .as_mut()
-            .and_then(|batch| batch.parents.get_mut(&(ncc_node_id, parent_token_id)))
-        {
-            pending.deferred_left = true;
-            return;
-        }
-        // Check result count for this parent token
-        let Some(ncc_mem) = self.beta.get_ncc_memory(ncc_memory_id) else {
-            return;
-        };
-
-        let result_count = ncc_mem.result_count(parent_token_id);
-
-        if result_count == 0 && ncc_mem.get_passthrough(parent_token_id).is_none() {
-            // No subnetwork results → unblocked. Create pass-through and propagate.
-            let Some(parent_token) = self.token_store.get(parent_token_id) else {
-                return;
-            };
-            let parent_bindings = parent_token.bindings.clone();
-
-            let Some(pt_id) = self.store_passthrough(
-                ncc_node_id,
-                beta_memory_id,
-                parent_token_id,
-                parent_bindings,
-            ) else {
-                return;
-            };
-
-            // Track as unblocked
-            if let Some(ncc_mem) = self.beta.get_ncc_memory_mut(ncc_memory_id) {
-                ncc_mem.set_unblocked(parent_token_id, pt_id);
-            }
-
-            // Propagate to children
-            self.propagate_token(pt_id, &children);
-        }
-        // If result_count > 0, the token is blocked (no action needed)
-    }
-
-    /// Handle a subnetwork result reaching the NCC partner.
-    ///
-    /// Increment the result count for the corresponding owner token.
-    /// If count went from 0→1, retract the NCC node's pass-through.
-    fn ncc_partner_receive_result(&mut self, partner_node_id: NodeId, result_token_id: TokenId) {
-        if self.pending_ncc_results.is_some() {
-            let Some(BetaNode::NccPartner { ncc_node, .. }) = self.beta.get_node(partner_node_id)
-            else {
-                return;
-            };
-            let ncc = *ncc_node;
-            let Some(parent) = self.find_ncc_owner_parent_token(ncc, result_token_id) else {
-                return;
-            };
-            if let Some(pending) = self.pending_ncc_results.as_mut() {
-                pending.results.push(PendingNccResult {
-                    partner: partner_node_id,
-                    result: result_token_id,
-                    ncc,
-                    parent,
-                });
-                pending.parents.entry((ncc, parent)).or_default().results += 1;
-            }
-            return;
-        }
-        self.ncc_partner_apply_result(partner_node_id, result_token_id, None);
-    }
-
-    fn flush_ncc_result_batch(&mut self) {
-        self.drain_ncc_results();
-        debug_assert!(self
-            .pending_ncc_results
-            .as_ref()
-            .unwrap()
-            .parents
-            .is_empty());
-        self.pending_ncc_results = None;
-    }
-
-    fn drain_ncc_results(&mut self) {
-        loop {
-            let pending = std::mem::take(
-                &mut self
-                    .pending_ncc_results
-                    .as_mut()
-                    .expect("active NCC batch")
-                    .results,
-            );
-            if pending.is_empty() {
-                return;
-            }
-            let mut groups = rustc_hash::FxHashMap::default();
-            let mut ordered = Vec::with_capacity(pending.len());
-            for &event in &pending {
-                let rank = match self.beta.get_node(event.ncc) {
-                    Some(BetaNode::Ncc { parent: owner, .. }) => self
-                        .find_memory_for_node(*owner)
-                        .and_then(|memory| self.beta.get_memory(memory))
-                        .and_then(|memory| memory.ncc_parent_rank(event.parent)),
-                    _ => None,
-                };
-                let next_group = groups.len();
-                let group = *groups.entry(event.partner).or_insert(next_group);
-                ordered.push((group, std::cmp::Reverse(rank), event));
-            }
-            // Only blocker attachment follows outer-memory order. Preserve
-            // result delivery itself: nested double negation also emits positive
-            // existential matches, whose activation chronology is independent.
-            ordered.sort_by_key(|&(group, rank, _)| (group, rank));
-            for (_, rank, event) in ordered {
-                let key = (event.ncc, event.parent);
-                let unblocked = match self.beta.get_node(event.ncc) {
-                    Some(BetaNode::Ncc { ncc_memory, .. }) => self
-                        .beta
-                        .get_ncc_memory(*ncc_memory)
-                        .is_some_and(|memory| memory.result_count(event.parent) == 0),
-                    _ => false,
-                };
-                if rank.0.is_some()
-                    && unblocked
-                    && !self
-                        .pending_ncc_results
-                        .as_ref()
-                        .unwrap()
-                        .reserved_orders
-                        .contains_key(&key)
-                {
-                    let order = self.allocate_block_order();
-                    self.pending_ncc_results
-                        .as_mut()
-                        .unwrap()
-                        .reserved_orders
-                        .insert(key, order);
-                }
-            }
-            for event in pending {
-                // Earlier notifications can retract a later result or owner.
-                if self.token_store.get(event.result).is_some() {
-                    // Consume once: a nested unblock/reblock needs fresh
-                    // chronology rather than reusing the first attachment.
-                    let order = self
-                        .pending_ncc_results
-                        .as_mut()
-                        .unwrap()
-                        .reserved_orders
-                        .remove(&(event.ncc, event.parent));
-                    self.ncc_partner_apply_result(event.partner, event.result, order);
-                }
-                let key = (event.ncc, event.parent);
-                let parents = &mut self
-                    .pending_ncc_results
-                    .as_mut()
-                    .expect("active NCC batch")
-                    .parents;
-                let parent = parents.get_mut(&key).expect("queued NCC parent");
-                parent.results -= 1;
-                if parent.results == 0 {
-                    let deferred = parents.remove(&key).unwrap().deferred_left;
-                    if deferred {
-                        self.ncc_left_activate(event.ncc, event.parent);
-                    }
-                }
-                // Blocking a nested NCC may complete another subnetwork. Like
-                // CLIPS's depth-first propagation, settle those notifications
-                // as their own batch before this batch's next event, so a
-                // shallower sibling chain cannot overtake a deeper one.
-                let batch = self.pending_ncc_results.as_mut().expect("active NCC batch");
-                if !batch.results.is_empty() {
-                    let reserved = std::mem::take(&mut batch.reserved_orders);
-                    batch.suspended_reserved.push(reserved);
-                    self.drain_ncc_results();
-                    let batch = self.pending_ncc_results.as_mut().expect("active NCC batch");
-                    batch.reserved_orders = batch
-                        .suspended_reserved
-                        .pop()
-                        .expect("suspended NCC reservations");
-                }
-            }
-            self.pending_ncc_results
-                .as_mut()
-                .unwrap()
-                .reserved_orders
-                .clear();
-        }
-    }
-
-    fn ncc_partner_apply_result(
-        &mut self,
-        partner_node_id: NodeId,
-        result_token_id: TokenId,
-        reserved_order: Option<u64>,
-    ) {
-        let Some(partner_node) = self.beta.get_node(partner_node_id) else {
-            return;
-        };
-
-        let (ncc_node_id, ncc_memory_id) = match partner_node {
-            BetaNode::NccPartner {
-                ncc_node,
-                ncc_memory,
-                ..
-            } => (*ncc_node, *ncc_memory),
-            _ => return,
-        };
-
-        // Find the NCC parent token traced through the subnetwork token chain.
-        let Some(parent_token_id) = self.find_ncc_owner_parent_token(ncc_node_id, result_token_id)
-        else {
-            return;
-        };
-
-        let order = if self
-            .beta
-            .get_ncc_memory(ncc_memory_id)
-            .is_some_and(|memory| memory.result_count(parent_token_id) == 0)
-        {
-            reserved_order.unwrap_or_else(|| self.allocate_block_order())
-        } else {
-            0
-        };
-        let (old_count, new_count) = {
-            let Some(ncc_mem) = self.beta.get_ncc_memory_mut(ncc_memory_id) else {
-                return;
-            };
-            ncc_mem.add_result(parent_token_id, result_token_id, order)
-        };
-
-        if old_count == 0 && new_count == 1 {
-            // First subnetwork result for this parent: block by retracting pass-through.
-            let beta_memory_id = match self.beta.get_node(ncc_node_id) {
-                Some(BetaNode::Ncc { memory, .. }) => *memory,
-                _ => return,
-            };
-
-            let passthrough_id = self
-                .beta
-                .get_ncc_memory_mut(ncc_memory_id)
-                .and_then(|mem| mem.remove_unblocked(parent_token_id));
-            if let Some(pt_id) = passthrough_id {
-                // The NCC's own pass-through is not tracked as an NCC subnetwork result,
-                // so cascade cleanup finds no corresponding result support here.
-                self.retract_token_cascade(pt_id, beta_memory_id);
-            }
-        }
-    }
-
-    /// Walk a subnetwork result token's ancestry to find the NCC parent token.
-    ///
-    /// The sought token is the first ancestor whose owner node is the NCC node's parent.
-    fn find_ncc_owner_parent_token(
-        &self,
-        ncc_node_id: NodeId,
-        result_token_id: TokenId,
-    ) -> Option<TokenId> {
-        let ncc_parent_node = match self.beta.get_node(ncc_node_id)? {
-            BetaNode::Ncc { parent, .. } => *parent,
-            _ => return None,
-        };
-
-        let mut current = result_token_id;
-        loop {
-            let token = self.token_store.get(current)?;
-            let parent_token_id = token.parent?;
-            let parent_token = self.token_store.get(parent_token_id)?;
-            if parent_token.owner_node == ncc_parent_node {
-                return Some(parent_token_id);
-            }
-            current = parent_token_id;
-        }
-    }
-
-    /// Remove every affected result support before settling primary blockers.
-    /// Shared subnetwork results notify all their partner memories.
-    pub(crate) fn collect_ncc_result_retractions(
-        &mut self,
-        removed: &[(TokenId, Token)],
-    ) -> Vec<NccResultRetraction> {
-        let mut transitions = Vec::new();
-        if self.beta.ncc_memories.is_empty() {
-            return transitions;
-        }
-        for (result, token) in removed {
-            let partners: SmallVec<[_; 2]> = self
-                .beta
-                .get_node(token.owner_node)
-                .and_then(BetaNode::child_nodes)
-                .into_iter()
-                .flat_map(|children| children.iter())
-                .filter_map(|child| match self.beta.get_node(*child) {
-                    Some(BetaNode::NccPartner {
-                        ncc_memory,
-                        ncc_node,
-                        ..
-                    }) => Some((*ncc_memory, *ncc_node)),
-                    _ => None,
-                })
-                .collect();
-            for (memory, node) in partners {
-                let Some(ncc) = self.beta.get_ncc_memory_mut(memory) else {
-                    continue;
-                };
-                let Some(parent) = ncc.result_owner.get(result).copied() else {
-                    continue;
-                };
-                if ncc.primary_result.get(&parent) == Some(result) {
-                    transitions.push(NccResultRetraction {
-                        order: ncc.block_order[&parent],
-                        memory,
-                        node,
-                        parent,
-                        result: *result,
-                    });
-                }
-                ncc.remove_result_support(*result);
-            }
-        }
-        transitions
-    }
-
-    /// Migrate a removed primary onto its oldest surviving result, or unblock.
-    pub(crate) fn apply_ncc_result_retraction(&mut self, transition: NccResultRetraction) {
-        let NccResultRetraction {
-            memory: ncc_memory_id,
-            node: ncc_node_id,
-            parent: parent_token_id,
-            result,
-            ..
-        } = transition;
-        let Some(ncc) = self.beta.get_ncc_memory(ncc_memory_id) else {
-            return;
-        };
-        // Earlier transitions may delete this parent or establish new support.
-        if ncc.primary_result.get(&parent_token_id) != Some(&result) {
-            return;
-        }
-        if self.token_store.get(parent_token_id).is_none() {
-            self.beta
-                .get_ncc_memory_mut(ncc_memory_id)
-                .unwrap()
-                .remove_parent_token(parent_token_id);
-            return;
-        }
-        let order = if ncc.result_count(parent_token_id) > 0 {
-            self.allocate_block_order()
-        } else {
-            0
-        };
-        if self
-            .beta
-            .get_ncc_memory_mut(ncc_memory_id)
-            .unwrap()
-            .reassign_primary(parent_token_id, order)
-        {
-            return;
-        }
-        // The token has yet to reach this NCC, which will decide then.
-        if self.unprimed.contains(&ncc_node_id) {
-            return;
-        }
-        // Pending replacement results suppress pass-through creation here too,
-        // including when a nested NCC removes the current primary mid-batch.
-        self.ncc_left_activate(ncc_node_id, parent_token_id);
-    }
-
     /// Perform an exists left activation.
     ///
     /// When a parent token enters an exists node, check all facts in the alpha memory
     /// for support. If any match (count > 0), create a pass-through token and propagate.
-    fn exists_left_activate(&mut self, exists_node_id: NodeId, parent_token_id: TokenId) {
-        let Some(exists_node) = self.beta.get_node(exists_node_id) else {
+    fn exists_left_activate(
+        &mut self,
+        exists_node_id: NodeId,
+        parent_token_id: TokenId,
+        entered: Option<&mut Entered>,
+    ) {
+        let Some(BetaNode::Exists {
+            search,
+            exists_memory,
+            ..
+        }) = self.beta.get_node(exists_node_id)
+        else {
             return;
         };
-        if exists_node.search().is_some() {
-            self.search_left(exists_node_id, parent_token_id);
+        if search.is_some() {
+            self.search_left(exists_node_id, parent_token_id, entered);
             return;
         }
-
-        let (sequence, pattern) = match exists_node {
-            BetaNode::Exists {
-                sequence, pattern, ..
-            } => (sequence.clone(), *pattern),
-            _ => return,
-        };
-
-        let (alpha_memory_id, tests, beta_memory_id, exists_memory_id, children) = match exists_node
-        {
-            BetaNode::Exists {
-                alpha_memory,
-                tests,
-                memory,
-                exists_memory,
-                children,
-                ..
-            } => (
-                *alpha_memory,
-                tests.clone(),
-                *memory,
-                *exists_memory,
-                children.clone(),
-            ),
-            _ => return,
-        };
-
-        // Get parent token for join test evaluation
-        let Some(parent_token) = self.token_store.get(parent_token_id) else {
-            return;
-        };
-        let parent_bindings = parent_token.bindings.clone();
-
-        // Check candidate facts in the alpha memory for support (indexed when possible)
-        let Some(alpha_memory) = self.alpha.get_memory(alpha_memory_id) else {
-            return;
-        };
-        let mut fact_ids = collect_candidate_facts(
-            alpha_memory,
-            indexable_tests(&tests, sequence.as_deref()),
-            &parent_bindings,
-        );
-
-        if self.awaits_arrival(pattern, fact_ids.last()) {
-            fact_ids.pop();
-        }
-
-        let mut supporting_facts = Vec::new();
-        for fact_id in fact_ids {
-            let Some(fact_entry) = self.host.facts().get(fact_id) else {
-                continue;
-            };
-            let fact = &fact_entry.fact;
-
-            // Re-get parent token (for borrow checker safety)
-            let Some(parent_token) = self.token_store.get(parent_token_id) else {
-                return;
-            };
-
-            if evaluate_pattern(fact, parent_token, &tests, sequence.as_deref())
-                && !self.defer_first_split(exists_node_id, parent_token_id, fact_id)
-            {
-                supporting_facts.push(fact_id);
-            }
-        }
+        let exists_memory_id = *exists_memory;
+        let supporting_facts = self.matching_facts(exists_node_id, parent_token_id, entered);
 
         // Record support in exists memory
         if !self.admits_listed_facts(supporting_facts.len(), |beta| {
@@ -3307,45 +2420,17 @@ impl<H: MatchHost> NetworkDrive<H> {
         }) {
             return;
         }
-        if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
-            for &fact_id in &supporting_facts {
-                exists_mem.add_support(parent_token_id, fact_id);
-            }
-        }
-
         if !supporting_facts.is_empty() {
-            // Has support → satisfied. Create pass-through token and propagate.
-            let Some(pt_id) = self.store_passthrough(
-                exists_node_id,
-                beta_memory_id,
-                parent_token_id,
-                parent_bindings,
-            ) else {
-                return;
-            };
-
-            // Track as satisfied
+            let order = self.allocate_block_order();
             if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
-                exists_mem.set_satisfied(parent_token_id, pt_id);
+                for fact_id in supporting_facts {
+                    exists_mem.add_support(parent_token_id, fact_id, order);
+                }
             }
-
-            // Propagate to children
-            self.propagate_token(pt_id, &children);
+            // Has support → satisfied. Create pass-through token and propagate.
+            self.pass_on(exists_node_id, parent_token_id);
         }
         // If no supporting facts, the token is not propagated
-    }
-
-    /// Perform an exists right activation: every parent that the new fact
-    /// matches gains its support.
-    fn exists_right_activate(
-        &mut self,
-        exists_node_id: NodeId,
-        parents: &[TokenId],
-        fact_id: FactId,
-    ) {
-        for parent_token_id in self.matching_parents(exists_node_id, parents, fact_id) {
-            self.support_parent(exists_node_id, parent_token_id, fact_id);
-        }
     }
 
     /// Add the support of a matching fact to a parent. The first support
@@ -3366,43 +2451,26 @@ impl<H: MatchHost> NetworkDrive<H> {
         {
             return;
         }
+        let supported = self
+            .beta
+            .get_exists_memory(exists_memory_id)
+            .is_some_and(|memory| memory.support_count(parent_token_id) > 0);
+        let order = if supported {
+            0
+        } else {
+            self.allocate_block_order()
+        };
         let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) else {
             return;
         };
         let old_count = exists_mem.support_count(parent_token_id);
-        let new_count = exists_mem.add_support(parent_token_id, fact_id);
+        let new_count = exists_mem.add_support(parent_token_id, fact_id, order);
         if old_count > 0 || new_count == 0 {
             return;
         }
 
         // Support count went 0→1: create pass-through and propagate
-        let Some(BetaNode::Exists {
-            memory, children, ..
-        }) = self.beta.get_node(exists_node_id)
-        else {
-            return;
-        };
-        let (beta_memory_id, children) = (*memory, children.clone());
-        let Some(parent_token) = self.token_store.get(parent_token_id) else {
-            return;
-        };
-        let parent_bindings = parent_token.bindings.clone();
-        let Some(pt_id) = self.store_passthrough(
-            exists_node_id,
-            beta_memory_id,
-            parent_token_id,
-            parent_bindings,
-        ) else {
-            return;
-        };
-
-        // Track as satisfied
-        if let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) {
-            exists_mem.set_satisfied(parent_token_id, pt_id);
-        }
-
-        // Propagate to children
-        self.propagate_token(pt_id, &children);
+        self.pass_on(exists_node_id, parent_token_id);
     }
 
     /// Withdraw a retracted fact's support for a parent. Without any support
@@ -3413,22 +2481,19 @@ impl<H: MatchHost> NetworkDrive<H> {
         parent_token_id: TokenId,
         fact_id: FactId,
     ) {
-        let Some(BetaNode::Exists {
-            exists_memory,
-            memory,
-            ..
-        }) = self.beta.get_node(exists_node_id)
+        let Some(BetaNode::Exists { exists_memory, .. }) = self.beta.get_node(exists_node_id)
         else {
             return;
         };
-        let (exists_memory_id, beta_memory_id) = (*exists_memory, *memory);
+        let exists_memory_id = *exists_memory;
         if self.search_next(exists_node_id, parent_token_id, fact_id) {
             return;
         }
+        let order = self.allocate_block_order();
         let Some(exists_mem) = self.beta.get_exists_memory_mut(exists_memory_id) else {
             return;
         };
-        let (new_count, was_removed) = exists_mem.remove_support(parent_token_id, fact_id);
+        let (new_count, was_removed) = exists_mem.remove_support(parent_token_id, fact_id, order);
         if !was_removed {
             return;
         }
@@ -3438,7 +2503,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             .flatten();
         self.release_listed_facts(1);
         if let Some(passthrough_id) = passthrough {
-            self.retract_token_cascade(passthrough_id, beta_memory_id);
+            self.retract_token_cascade(passthrough_id);
         }
     }
 
@@ -3447,96 +2512,36 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// For terminal nodes, creates activations.
     /// For join nodes, stores the token in the join's memory (already done in `right_activate`).
     /// For test CEs, asks the host and continues with a passing match at once.
+    ///
+    /// Child arrays retain attachment order; CLIPS links new successors at the
+    /// head, so every propagation visits them newest first. An NCC visits a token
+    /// before its subnetwork does if it was linked in front of a shared entry
+    /// ([`BetaNetwork::create_ncc_node`]). It then passes the token on and takes it
+    /// back when the subnetwork completes, as CLIPS does.
     fn propagate_token(&mut self, token_id: TokenId, children: &[NodeId]) {
-        ferric_span!(trace_span, "rete_propagate", token = ?token_id);
-        self.beta.ensure_ncc_entry_wait_index();
-        // Child arrays retain attachment order; CLIPS links new successors at
-        // the head, so every propagation visits them newest first.
-        //
-        // CLIPS visits an NCC behind its parent's newest successor when
-        // linked, which precedes a shared subnetwork entry from an older rule.
-        // A top-level NCC keeps that position: a transient pass-through there
-        // only adds and removes new activations. A nested NCC's pass-through is
-        // a result for the enclosing NCC, so deciding before its own subnetwork
-        // has seen the token would retract and recreate the enclosing match,
-        // refiring it. Such an NCC waits until its not-yet-visited entry has
-        // run. A pure double negation whose nested NCC is waiting, as
-        // `(exists (and ...))` over a shared entry lowers, waits for that
-        // nested NCC: admitting the token first would make a transient
-        // activation (and auto-focus push) that CLIPS never makes. An NCC with
-        // more conditions after its nested NCC keeps CLIPS's transient
-        // admission and does not wait.
-        // The maps are built only once such an NCC is met, keeping each child
-        // visit O(1).
-        let mut positions: Option<rustc_hash::FxHashMap<NodeId, usize>> = None;
-        let mut postponed: Option<rustc_hash::FxHashMap<NodeId, SmallVec<[NodeId; 2]>>> = None;
-        let mut waiting: Option<rustc_hash::FxHashSet<NodeId>> = None;
-        for (index, &child_id) in children.iter().enumerate().rev() {
-            if let Some(wait) = self.beta.ncc_entry_wait_for(child_id) {
-                let entry_waiting = waiting.as_ref().is_some_and(|w| w.contains(&wait.entry));
-                let entry_unvisited = wait.nested
-                    && positions
-                        .get_or_insert_with(|| {
-                            children
-                                .iter()
-                                .enumerate()
-                                .map(|(position, &child)| (child, position))
-                                .collect()
-                        })
-                        .get(&wait.entry)
-                        .is_some_and(|&position| position < index);
-                if entry_waiting || entry_unvisited {
-                    postponed
-                        .get_or_insert_with(rustc_hash::FxHashMap::default)
-                        .entry(wait.entry)
-                        .or_default()
-                        .push(child_id);
-                    waiting
-                        .get_or_insert_with(rustc_hash::FxHashSet::default)
-                        .insert(child_id);
-                    continue;
-                }
-            }
-            self.propagate_to_child(token_id, child_id);
-            // A released NCC can itself be the entry another NCC waits for
-            // (`(exists (exists ...))`, `(exists (and ...))`), so release
-            // transitively, depth first, keeping each waiting list's order.
-            // Every entry is removed once, so the extra work stays
-            // proportional to the postponed NCCs.
-            if let Some(released) = postponed.as_mut().and_then(|p| p.remove(&child_id)) {
-                let mut ready: SmallVec<[NodeId; 4]> = released.into_iter().rev().collect();
-                while let Some(ncc) = ready.pop() {
-                    if let Some(waiting) = waiting.as_mut() {
-                        waiting.remove(&ncc);
-                    }
-                    self.propagate_to_child(token_id, ncc);
-                    if let Some(next) = postponed.as_mut().and_then(|p| p.remove(&ncc)) {
-                        ready.extend(next.into_iter().rev());
-                    }
-                }
-            }
-        }
-        debug_assert!(
-            !postponed.as_ref().is_some_and(|p| !p.is_empty()),
-            "every postponed NCC must be released after its entry"
-        );
+        self.propagate_match(token_id, children, None);
     }
 
-    /// Evaluate a test CE for one partial match.
-    ///
-    /// A passing match gets a factless pass-through token owned by the
-    /// predicate node, returned with the node's children. A failing one leaves
-    /// nothing behind. Kept out of line so that the evaluation's locals do not
-    /// take native stack below every propagation step.
-    #[inline(never)]
+    /// Propagate a token with a match of its own. `copying` is what
+    /// [`Self::note_match`] says about it.
+    fn propagate_match(&mut self, token_id: TokenId, children: &[NodeId], copying: Option<u64>) {
+        ferric_span!(trace_span, "rete_propagate", token = ?token_id);
+        let mut entered = (children.len() > 1).then(Entered::default);
+        for &child_id in children.iter().rev() {
+            self.note_copy(token_id, child_id, copying);
+            self.propagate_to_child(token_id, child_id, entered.as_mut());
+        }
+    }
+
+    /// Pass a partial match on from a join with nothing on its right, unless its
+    /// test CEs decide against it.
     fn evaluate_predicate(
         &mut self,
         node: NodeId,
         parent_token: TokenId,
     ) -> Option<(TokenId, Arc<[NodeId]>)> {
         let BetaNode::Predicate {
-            rule,
-            condition_index,
+            host_tests,
             memory,
             children,
             ..
@@ -3544,24 +2549,26 @@ impl<H: MatchHost> NetworkDrive<H> {
         else {
             return None;
         };
-        let (rule, condition_index, memory) = (*rule, *condition_index, *memory);
-        let children = children.clone();
-        let token = self.token_store.get(parent_token)?.clone();
-        let outcome = self.host.test(PredicateMatch {
-            rule,
-            condition_index,
-            parent_token: Some(parent_token),
-            walked: None,
-            token: &token,
-        });
-        if !outcome.passed() {
-            return None;
+        let (memory, children, host_tests) = (*memory, children.clone(), host_tests.clone());
+        self.token_store.get(parent_token)?;
+        if let Some(tests) = &host_tests {
+            let outcome = self.run_host_tests(tests, node, parent_token, None, &[]);
+            if !outcome.passed() {
+                return None;
+            }
         }
-        let token = self.store_passthrough(node, memory, parent_token, token.bindings)?;
-        Some((token, children))
+        let passed = self.store_passthrough(node, memory, parent_token)?;
+        Some((passed, children))
     }
 
-    fn propagate_to_child(&mut self, token_id: TokenId, child_id: NodeId) {
+    /// Let one node have a partial match. `entered` keeps what the nodes that have had it
+    /// before found out.
+    fn propagate_to_child(
+        &mut self,
+        token_id: TokenId,
+        child_id: NodeId,
+        entered: Option<&mut Entered>,
+    ) {
         let Some(child_node) = self.beta.get_node(child_id) else {
             return;
         };
@@ -3610,7 +2617,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             BetaNode::Join { .. } => {
                 // Perform left activation: token enters as parent for this join
-                self.left_activate(child_id, token_id);
+                self.left_activate(child_id, token_id, entered);
             }
             BetaNode::Predicate { .. } => {
                 // Evaluate the test CE now: a passing match continues before
@@ -3622,22 +2629,22 @@ impl<H: MatchHost> NetworkDrive<H> {
             BetaNode::Negative { .. } => {
                 // Perform negative left activation: token enters as parent for
                 // this negative node. It will be blocked or allowed through.
-                self.negative_left_activate(child_id, token_id);
+                self.negative_left_activate(child_id, token_id, entered);
             }
             BetaNode::Ncc { .. } => {
                 // Perform NCC left activation: token enters as parent for
                 // this NCC node. If the subnetwork has no results, it propagates.
                 self.ncc_left_activate(child_id, token_id);
             }
-            BetaNode::NccPartner { .. } => {
+            BetaNode::NccPartner { ncc_node, .. } => {
                 // NCC partner nodes receive tokens from subnetwork joins.
                 // Signal the NCC node about this result.
-                self.ncc_partner_receive_result(child_id, token_id);
+                self.ncc_right_activate(*ncc_node, token_id);
             }
             BetaNode::Exists { .. } => {
                 // Perform exists left activation: token enters as parent for
                 // this exists node. If alpha memory has supporting facts, it propagates.
-                self.exists_left_activate(child_id, token_id);
+                self.exists_left_activate(child_id, token_id, entered);
             }
             BetaNode::Root { .. } => {
                 // Root nodes shouldn't be children.
@@ -3663,13 +2670,13 @@ const INDEX_SCAN_THRESHOLD: usize = 16;
 
 pub(crate) fn collect_candidate_facts(
     alpha_memory: &AlphaMemory,
-    mut index_tests: impl Iterator<Item = (SlotIndex, VarId)>,
-    parent_bindings: &BindingSet,
+    mut index_tests: impl Iterator<Item = (SlotIndex, BoundField)>,
+    parent: &impl HeldValues,
 ) -> SmallVec<[FactId; 8]> {
     if alpha_memory.len() >= INDEX_SCAN_THRESHOLD {
         if let Some((alpha_slot, beta_var)) = index_tests.next() {
             if alpha_memory.is_slot_indexed(alpha_slot) {
-                if let Some(bound_value) = parent_bindings.get(beta_var) {
+                if let Some(bound_value) = parent.held(beta_var) {
                     if let Some(key) = AtomKey::from_value(bound_value) {
                         return alpha_memory
                             .lookup_by_slot(alpha_slot, &key)
@@ -3683,72 +2690,64 @@ pub(crate) fn collect_candidate_facts(
     alpha_memory.iter().collect()
 }
 
-/// Collect parent token IDs from beta memory, using an indexed lookup when possible.
+/// The parent tokens that an index finds for a fact, oldest first. Without one, any token
+/// of the memory may match.
 ///
 /// Mirror of `collect_candidate_facts` for the beta (token) side. If the join tests
 /// include an equality test on a variable that is indexed in the parent beta memory,
 /// and the incoming fact has a value for the corresponding alpha slot, performs an
 /// O(1) hash lookup instead of scanning all parent tokens.
-fn collect_candidate_parent_tokens(
-    parent_memory: &BetaMemory,
-    mut index_tests: impl Iterator<Item = (SlotIndex, VarId)>,
+fn indexed_parent_tokens<'m>(
+    parent_memory: &'m BetaMemory,
+    mut index_tests: impl Iterator<Item = (SlotIndex, BoundField)>,
     fact: &Fact,
-) -> SmallVec<[TokenId; 8]> {
-    if parent_memory.len() >= INDEX_SCAN_THRESHOLD {
-        if let Some((alpha_slot, beta_var)) = index_tests.next() {
-            if parent_memory.is_var_indexed(beta_var) {
-                if let Some(fact_value) = get_slot_value(fact, alpha_slot) {
-                    if let Some(key) = AtomKey::from_value(fact_value) {
-                        return parent_memory
-                            .lookup_by_var(beta_var, &key)
-                            .map(|tokens| tokens.iter().rev().copied().collect())
-                            .unwrap_or_default();
-                    }
-                }
-            }
-        }
+) -> Option<&'m [TokenId]> {
+    if parent_memory.len() < INDEX_SCAN_THRESHOLD {
+        return None;
     }
-    parent_memory.iter().collect()
+    let (alpha_slot, beta_var) = index_tests.next()?;
+    if !parent_memory.is_var_indexed(beta_var) {
+        return None;
+    }
+    let key = AtomKey::from_value(get_slot_value(fact, alpha_slot)?)?;
+    let tokens = parent_memory.lookup_by_var(beta_var, &key);
+    Some(tokens.map_or(&[], SmallVec::as_slice))
 }
 
 /// Returns `true` if all tests pass, `false` otherwise.
-///
-/// If `token` is `None`, treats this as a root-level match (no bindings to check).
-pub(crate) fn evaluate_join(fact: &Fact, token: Option<&Token>, tests: &[JoinTest]) -> bool {
-    check_join(fact, token, tests).passed()
+pub(crate) fn evaluate_join(fact: &Fact, parent: &impl HeldValues, tests: &[JoinTest]) -> bool {
+    check_join(fact, parent, tests).passed()
 }
 
 /// Evaluate join tests as [`evaluate_join`] does, telling an error from a test
 /// that fails.
-pub(crate) fn check_join(fact: &Fact, token: Option<&Token>, tests: &[JoinTest]) -> TestOutcome {
-    check_join_fields(
-        |slot| get_slot_value(fact, slot),
-        token.map(|token| &token.bindings),
-        tests,
-    )
+pub(crate) fn check_join(fact: &Fact, parent: &impl HeldValues, tests: &[JoinTest]) -> TestOutcome {
+    check_join_fields(|slot| get_slot_value(fact, slot), parent, tests)
 }
 
 /// Join tests against fields read through `field`, such as a split view.
 pub(crate) fn evaluate_join_fields<'v>(
     field: impl Fn(SlotIndex) -> Option<&'v Value>,
-    bindings: Option<&BindingSet>,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> bool {
-    check_join_fields(field, bindings, tests).passed()
+    check_join_fields(field, parent, tests).passed()
 }
 
 /// The outcome of the first join test that does not pass.
 fn check_join_fields<'v>(
     field: impl Fn(SlotIndex) -> Option<&'v Value>,
-    bindings: Option<&BindingSet>,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> TestOutcome {
     for test in tests {
+        #[cfg(test)]
+        compare::COMPARISONS.with(|count| count.set(count.get() + 1));
         let Some(fact_value) = field(test.alpha_slot) else {
             return TestOutcome::Fail;
         };
 
-        let Some(token_value) = bindings.and_then(|bindings| bindings.get(test.beta_var)) else {
+        let Some(token_value) = parent.held(test.beta_var) else {
             return TestOutcome::Fail;
         };
 
@@ -3770,7 +2769,7 @@ fn check_join_fields<'v>(
     TestOutcome::Pass
 }
 
-/// Equality keys as physical fact selectors paired with their beta variables.
+/// Equality keys as physical fact selectors paired with what they are compared with.
 /// In a sequence pattern only fields with a fixed physical position qualify:
 /// ordered single fields before the first capture and scalar template slots
 /// (see `SequencePattern::physical_selector`). Captures and shifted fields
@@ -3780,7 +2779,7 @@ fn check_join_fields<'v>(
 pub(crate) fn indexable_tests<'a>(
     tests: &'a [JoinTest],
     sequence: Option<&'a SequencePattern>,
-) -> impl Iterator<Item = (SlotIndex, VarId)> + 'a {
+) -> impl Iterator<Item = (SlotIndex, BoundField)> + 'a {
     let certain = tests.iter().take_while(|test| !test.test_type.can_err());
     certain.filter_map(move |test| {
         if test.test_type != JoinTestType::Equal {
@@ -3793,23 +2792,23 @@ pub(crate) fn indexable_tests<'a>(
     })
 }
 
-/// Whether `fact` matches `token` through the join tests, or through some
+/// Whether `fact` matches `parent` through the join tests, or through some
 /// split when the pattern has a sequence plan. Inlined so that the scans of
 /// negative and exists nodes over scalar patterns stay a direct join test.
 #[inline]
 pub(crate) fn evaluate_pattern(
     fact: &Fact,
-    token: &Token,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: Option<&SequencePattern>,
 ) -> bool {
     match sequence {
-        Some(sequence) => any_split_matches(fact, token, tests, sequence),
-        None => evaluate_join(fact, Some(token), tests),
+        Some(sequence) => any_split_matches(fact, parent, tests, sequence),
+        None => evaluate_join(fact, parent, tests),
     }
 }
 
-/// Join predicates read one logical field and an immutable parent binding.
+/// Join predicates read one logical field and an immutable value of the parent.
 /// Select the tests of fields placed since the previous readiness boundary; the
 /// complete fallback includes invalid selectors, so that they still fail.
 #[inline]
@@ -3821,8 +2820,7 @@ pub(crate) fn ready_join_tests<'t>(
 ) -> impl Iterator<Item = &'t JoinTest> {
     let placed = split.placed_fields();
     tests.iter().filter(move |test| {
-        let (SlotIndex::Ordered(index) | SlotIndex::Template(index)) = test.alpha_slot;
-        let need = index.saturating_add(1);
+        let need = slot_extent(test.alpha_slot);
         need > checked && (need <= placed || complete)
     })
 }
@@ -3832,11 +2830,11 @@ fn sequence_join_prefix_matches(
     split: &SplitView<'_>,
     checked: usize,
     complete: bool,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> bool {
     ready_join_tests(split, checked, complete, tests)
-        .all(|test| split_join_test_matches(split, bindings, test))
+        .all(|test| split_join_test_matches(split, parent, test))
 }
 
 /// Whether one ready join test accepts a split. Snapshot validation prunes with
@@ -3844,67 +2842,63 @@ fn sequence_join_prefix_matches(
 #[inline]
 pub(crate) fn split_join_test_matches(
     split: &SplitView<'_>,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     test: &JoinTest,
 ) -> bool {
-    check_split_join_test(split, bindings, test).passed()
+    check_split_join_test(split, parent, test).passed()
 }
 
 /// Evaluate join tests on a split up to the first one that does not pass.
 pub(crate) fn check_split_join(
     split: &SplitView<'_>,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
 ) -> TestOutcome {
     tests
         .iter()
-        .map(|test| check_split_join_test(split, bindings, test))
+        .map(|test| check_split_join_test(split, parent, test))
         .find(|outcome| !outcome.passed())
         .unwrap_or(TestOutcome::Pass)
 }
 
 fn check_split_join_test(
     split: &SplitView<'_>,
-    bindings: &BindingSet,
+    parent: &impl HeldValues,
     test: &JoinTest,
 ) -> TestOutcome {
     // Compare a capture in place: copying every candidate capture would
     // make a search that later rejects the split quadratic in its length.
     if let Some(values) = split.capture(test.alpha_slot) {
-        return bindings
-            .get(test.beta_var)
+        return parent
+            .held(test.beta_var)
             .map_or(TestOutcome::Fail, |token| {
                 check_capture_join(values, token, test.test_type)
             });
     }
-    check_join_fields(
-        |slot| split.get(slot),
-        Some(bindings),
-        std::slice::from_ref(test),
-    )
+    check_join_fields(|slot| split.get(slot), parent, std::slice::from_ref(test))
 }
 
 #[inline(never)]
 fn any_split_matches(
     fact: &Fact,
-    token: &Token,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
 ) -> bool {
-    first_split(fact, token, tests, sequence).is_some()
+    first_split(fact, parent, tests, sequence).is_some()
 }
 
-/// The capture lengths of the first split of `fact` that matches `token`.
+/// The capture lengths of the first split of `fact` that matches `parent`.
 fn first_split(
     fact: &Fact,
-    token: &Token,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
 ) -> Option<SplitLengths> {
     match sequence.search_with_prefix(
         fact,
         &mut |split, checked, complete| {
-            sequence_join_prefix_matches(split, checked, complete, &token.bindings, tests)
+            sequence_join_prefix_matches(split, checked, complete, parent, tests)
         },
         &mut |event| match event {
             SplitEvent::Match(split) => ControlFlow::Break(split.lengths.clone()),
@@ -3919,19 +2913,20 @@ fn first_split(
 /// Whether a candidate split passes the plan's constant tests and the join tests.
 pub(crate) fn split_matches(
     split: &SplitView<'_>,
-    parent_bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
     sequence: &SequencePattern,
 ) -> bool {
-    sequence.accepts(split)
-        && evaluate_join_fields(|slot| split.get(slot), Some(parent_bindings), tests)
+    sequence.accepts(split) && evaluate_join_fields(|slot| split.get(slot), parent, tests)
 }
 
 /// Some of the splits of a fact that match.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SplitMatches {
-    /// Bindings and capture lengths, in the order of the search.
-    matches: SmallVec<[(BindingSet, SplitLengths); 2]>,
+    /// Their capture lengths, in the order of the search.
+    matches: SmallVec<[SplitLengths; 2]>,
+    /// Their places, if other nodes have the same ones and all are still to come.
+    places: SmallVec<[Arc<Place>; 2]>,
     /// How many to ask for next, or zero if the search found all.
     next: usize,
 }
@@ -3940,9 +2935,8 @@ struct SplitMatches {
 /// capture lengths `after`.
 fn sequence_matches(
     fact: &Fact,
-    parent_bindings: &BindingSet,
+    parent: &impl HeldValues,
     tests: &[JoinTest],
-    bindings: &[(SlotIndex, VarId)],
     sequence: &SequencePattern,
     after: Option<&[usize]>,
     size: usize,
@@ -3952,17 +2946,11 @@ fn sequence_matches(
         fact,
         after,
         &mut |split, checked, complete| {
-            sequence_join_prefix_matches(split, checked, complete, parent_bindings, tests)
+            sequence_join_prefix_matches(split, checked, complete, parent, tests)
         },
         &mut |event| {
             if let SplitEvent::Match(split) = event {
-                let mut extracted = parent_bindings.clone();
-                for &(slot, variable) in bindings {
-                    if let Some(value) = split.get(slot) {
-                        extracted.set(variable, ValueRef::new(value.clone()));
-                    }
-                }
-                matches.push((extracted, split.lengths.clone()));
+                matches.push(split.lengths.clone());
                 if matches.len() >= size {
                     return ControlFlow::Break(());
                 }
@@ -3976,7 +2964,11 @@ fn sequence_matches(
     } else {
         0
     };
-    SplitMatches { matches, next }
+    SplitMatches {
+        matches,
+        places: SmallVec::new(),
+        next,
+    }
 }
 
 /// Equality for join values, including complete multifield slot values.
@@ -4031,6 +3023,7 @@ mod tests {
     use super::*;
     use crate::alpha::{AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex};
     use crate::beta::{RuleId, Salience};
+    use crate::binding::field;
     use crate::comparison::{Comparison, ComparisonOp};
     use crate::string::FerricString;
     use crate::symbol::{Symbol, SymbolTable};
@@ -4065,7 +3058,7 @@ mod tests {
         assert_eq!(root_token.owner_node, root);
         assert!(root_token.fact.is_none());
         assert!(root_token.parent.is_none());
-        assert_eq!(root_token.bindings.bound_count(), 0);
+        assert!(root_token.values.is_empty());
     }
 
     #[test]
@@ -4138,7 +3131,8 @@ mod tests {
             .beta
             .create_join_node(root, alpha_memory, vec![], vec![]);
         let rule = RuleId(1);
-        let (predicate, predicate_memory) = rete.beta.create_predicate_node(join, rule, 0, false);
+        let tests = test_host::tests_of(rule, 0);
+        let (predicate, predicate_memory) = rete.beta.create_predicate_node(join, Some(tests));
         rete.beta
             .create_terminal_node(predicate, rule, Salience::DEFAULT);
         let matches = |host: &test_host::TestHost| {
@@ -4175,7 +3169,8 @@ mod tests {
     fn predicate_never_passes_without_a_host() {
         let mut rete = ReteNetwork::new();
         let root = rete.beta.root_id();
-        let (predicate, _) = rete.beta.create_predicate_node(root, RuleId(1), 0, true);
+        let tests = test_host::tests_of(RuleId(1), 0);
+        let (predicate, _) = rete.beta.create_predicate_node(root, Some(tests));
         rete.beta
             .create_terminal_node(predicate, RuleId(1), Salience::DEFAULT);
         rete.clear_working_memory();
@@ -4524,8 +3519,6 @@ mod tests {
 
     #[test]
     fn two_pattern_rule_with_variable_binding() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -4559,11 +3552,14 @@ mod tests {
         let root_id = rete.beta.root_id();
 
         // Join1: match (person ?x) — bind ?x from field 0
-        let var_x = VarId(0);
-        let join1_bindings = vec![(SlotIndex::Ordered(0), var_x)];
+        let join1_bindings = vec![SlotIndex::Ordered(0)];
         let (join1_id, _join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
 
         // Join2: match (age ?x 30) — test that age's field 0 equals ?x
         let join2_tests = vec![JoinTest {
@@ -4638,8 +3634,6 @@ mod tests {
 
     #[test]
     fn join_test_greater_than_filters_numeric_matches() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -4657,13 +3651,13 @@ mod tests {
         let value_alpha = rete.alpha.create_memory(value_entry);
 
         let root = rete.beta.root_id();
-        let var_x = VarId(0);
-        let (join1, _) = rete.beta.create_join_node(
-            root,
-            threshold_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join1, _) =
+            rete.beta
+                .create_join_node(root, threshold_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join1,
+            index: 0,
+        };
         let (join2, _) = rete.beta.create_join_node(
             join1,
             value_alpha,
@@ -4695,8 +3689,6 @@ mod tests {
 
     #[test]
     fn join_test_equal_offset_matches_shifted_value() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -4714,13 +3706,13 @@ mod tests {
         let target_alpha = rete.alpha.create_memory(target_entry);
 
         let root = rete.beta.root_id();
-        let var_x = VarId(0);
-        let (join1, _) = rete.beta.create_join_node(
-            root,
-            base_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join1, _) =
+            rete.beta
+                .create_join_node(root, base_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join1,
+            index: 0,
+        };
         let (join2, _) = rete.beta.create_join_node(
             join1,
             target_alpha,
@@ -4752,8 +3744,6 @@ mod tests {
 
     #[test]
     fn left_activation_with_reverse_assertion_order() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -4783,11 +3773,14 @@ mod tests {
         // Beta network:
         let root_id = rete.beta.root_id();
 
-        let var_x = VarId(0);
-        let join1_bindings = vec![(SlotIndex::Ordered(0), var_x)];
+        let join1_bindings = vec![SlotIndex::Ordered(0)];
         let (join1_id, _join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
 
         let join2_tests = vec![JoinTest {
             alpha_slot: SlotIndex::Ordered(0),
@@ -4833,8 +3826,6 @@ mod tests {
 
     #[test]
     fn binding_extraction_stores_correct_values() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -4851,15 +3842,18 @@ mod tests {
 
         let root_id = rete.beta.root_id();
 
-        let var_x = VarId(0);
-        let var_y = VarId(1);
-        let join1_bindings = vec![
-            (SlotIndex::Ordered(0), var_x),
-            (SlotIndex::Ordered(1), var_y),
-        ];
+        let join1_bindings = vec![SlotIndex::Ordered(0), SlotIndex::Ordered(1)];
         let (join1_id, join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
+        let var_y = BoundField {
+            node: join1_id,
+            index: 1,
+        };
 
         let rule_id = RuleId(1);
         let _terminal_id = rete
@@ -4881,11 +3875,16 @@ mod tests {
         assert_eq!(join1_memory.len(), 1);
 
         let token_id = join1_memory.iter().next().expect("Token exists");
-        let token = rete.token_store.get(token_id).expect("Token should exist");
 
         // Verify bindings
-        let x_binding = token.bindings.get(var_x).expect("?x should be bound");
-        let y_binding = token.bindings.get(var_y).expect("?y should be bound");
+        let x_binding = rete
+            .token_store
+            .value(token_id, var_x)
+            .expect("?x should be bound");
+        let y_binding = rete
+            .token_store
+            .value(token_id, var_y)
+            .expect("?y should be bound");
 
         assert!(
             matches!(**x_binding, Value::Symbol(_)),
@@ -4896,8 +3895,6 @@ mod tests {
 
     #[test]
     fn retraction_with_variable_bindings() {
-        use crate::binding::VarId;
-
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
@@ -4925,11 +3922,14 @@ mod tests {
 
         let root_id = rete.beta.root_id();
 
-        let var_x = VarId(0);
-        let join1_bindings = vec![(SlotIndex::Ordered(0), var_x)];
+        let join1_bindings = vec![SlotIndex::Ordered(0)];
         let (join1_id, _join1_mem_id) =
             rete.beta
                 .create_join_node(root_id, alpha_mem1, vec![], join1_bindings);
+        let var_x = BoundField {
+            node: join1_id,
+            index: 0,
+        };
 
         let join2_tests = vec![JoinTest {
             alpha_slot: SlotIndex::Ordered(0),
@@ -5319,13 +4319,13 @@ mod tests {
         let root = rete.beta.root_id();
 
         // Join node for (item ?x): binds ?x from slot 0
-        let var_x = VarId(0);
-        let (join_id, _) = rete.beta.create_join_node(
-            root,
-            item_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join_id, _) =
+            rete.beta
+                .create_join_node(root, item_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join_id,
+            index: 0,
+        };
 
         // Negative node for (not (exclude ?x)): tests ?x = slot 0
         let neg_tests = vec![JoinTest {
@@ -5823,6 +4823,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            join_key: None,
         };
         let ncc_sub_1 = CompilablePattern {
             fact_variable: None,
@@ -5836,6 +4837,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            join_key: None,
         };
         let ncc_sub_2 = CompilablePattern {
             fact_variable: None,
@@ -5849,6 +4851,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            join_key: None,
         };
 
         let conditions = vec![
@@ -5873,76 +4876,107 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_block_order_rebases_negative_and_ncc_chronology_together() {
-        use crate::ncc::{NccMemory, NccMemoryId};
+    fn exhausted_block_order_rebases_all_chronology_together() {
+        use crate::exists::{ExistsMemory, ExistsMemoryId};
         use crate::negative::{NegativeMemory, NegativeMemoryId};
         let mut rete = ReteNetwork::new();
         let mut tokens: slotmap::SlotMap<TokenId, ()> = slotmap::SlotMap::with_key();
         let older_parent = tokens.insert(());
         let newer_parent = tokens.insert(());
-        let result = tokens.insert(());
         let mut facts: slotmap::SlotMap<FactId, ()> = slotmap::SlotMap::with_key();
         let blocker = facts.insert(());
         let mut negative = NegativeMemory::new(NegativeMemoryId(0));
         negative.add_blocker(newer_parent, blocker, u64::MAX - 1);
-        let mut ncc = NccMemory::new(NccMemoryId(0));
-        ncc.add_result(older_parent, result, u64::MAX - 3);
+        let mut exists = ExistsMemory::new(ExistsMemoryId(0));
+        exists.set_support(older_parent, blocker, u64::MAX - 3);
         rete.beta.neg_memories.push(negative);
-        rete.beta.ncc_memories.push(ncc);
+        rete.beta.exists_memories.push(exists);
         rete.next_block_order = u64::MAX;
         rete.validate_block_orders().unwrap();
 
         assert_eq!(rete.allocate_block_order(), 2);
-        assert_eq!(rete.beta.ncc_memories[0].block_order[&older_parent], 0);
+        let exists = &rete.beta.exists_memories[0];
+        assert_eq!(exists.support_order(older_parent), Some(0));
         assert_eq!(rete.beta.neg_memories[0].block_order(newer_parent), Some(1));
         assert_eq!(rete.allocate_block_order(), 3);
         rete.validate_block_orders().unwrap();
     }
 
     #[test]
-    fn ncc_snapshot_rejects_forged_primary_and_chronology_metadata() {
-        for corruption in 0..6 {
+    fn ncc_snapshot_rejects_forged_holders_and_groups() {
+        for corruption in 0..11 {
             let mut symbols = SymbolTable::new();
             let (mut rete, item, blocker, reason) =
                 build_ncc_rule_item_not_and_block_reason(&mut symbols);
             let mut facts = FactBase::new();
             for value in [1, 2] {
-                for relation in [item, blocker, reason, reason] {
+                for relation in [item, item, blocker, reason, reason] {
                     let id = facts.assert_ordered(relation, smallvec![Value::Integer(value)]);
                     rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
                 }
             }
             rete.validate_snapshot(&facts, &symbols).unwrap();
             let ncc = &mut rete.beta.ncc_memories[0];
-            let parents: Vec<_> = ncc.result_count.keys().copied().collect();
-            let first = parents[0];
-            let second = parents[1];
+            assert_eq!(ncc.groups.len(), 2);
+            let ids: Vec<_> = ncc.groups.keys().collect();
+            let group = ncc.groups.get_mut(ids[0]).unwrap();
+            let mut results = group.results.iter().copied();
+            let [result, younger] = [0, 1].map(|_| results.next().unwrap());
+            drop(results);
+            let held = ncc.held.get_mut(&result).unwrap();
+            let parents: Vec<_> = held.iter().collect();
             match corruption {
+                // Members of one group in another.
                 0 => {
-                    ncc.block_order.remove(&first);
+                    let keys = [0, 1].map(|index| ncc.groups[ids[index]].key.clone());
+                    let first: Vec<_> = ncc.groups[ids[0]].results.iter().copied().collect();
+                    ncc.restore_keys::<&'static str>(
+                        |member| Ok(keys[usize::from(first.contains(&member))].clone()),
+                        |key, other| Ok(key == other),
+                    )
+                    .unwrap();
                 }
+                // A match that no result holds.
                 1 => {
-                    ncc.primary_result
-                        .insert(first, ncc.primary_result[&second]);
+                    held.remove(parents[0]);
+                    group.open.insert(parents[0]);
                 }
+                // Another first result.
                 2 => {
-                    rete.next_block_order = 0;
+                    group.results.remove(&result);
+                    group.results.insert(result);
                 }
                 3 => {
-                    ncc.block_order.insert(first, ncc.block_order[&second]);
+                    group.results.remove(&result);
                 }
+                // The matches in another order.
                 4 => {
-                    ncc.parent_results.remove(&first);
+                    let rank = ncc.parents[&parents[0]].rank;
+                    ncc.parents.get_mut(&parents[0]).unwrap().rank = ncc.parents[&parents[1]].rank;
+                    ncc.parents.get_mut(&parents[1]).unwrap().rank = rank;
                 }
                 5 => {
-                    let reversed: Vec<_> =
-                        ncc.parent_results[&first].iter().rev().copied().collect();
-                    let mut supports = crate::ordered_set::OrderedSet::default();
-                    for result in &reversed {
-                        supports.insert(*result);
-                    }
-                    ncc.primary_result.insert(first, reversed[0]);
-                    ncc.parent_results.insert(first, supports);
+                    ncc.parents.remove(&parents[0]);
+                    held.remove(parents[0]);
+                }
+                // A held match that is passed on.
+                6 => ncc.set_passed(parents[0], parents[1]),
+                7 => ncc.next_rank = 1,
+                // A match kept back although there are no test CEs.
+                8 => {
+                    held.remove(parents[0]);
+                    ncc.parents.get_mut(&parents[0]).unwrap().group = None;
+                }
+                // A match held by a younger result of its group.
+                9 => {
+                    let held = ncc.held.remove(&result).unwrap();
+                    ncc.held.insert(younger, held);
+                }
+                // A match held by a result of another group.
+                10 => {
+                    held.remove(parents[0]);
+                    let other = ncc.groups[ids[1]].results.iter().next().unwrap();
+                    ncc.held.get_mut(other).unwrap().push(parents[0]);
                 }
                 _ => unreachable!(),
             }
@@ -5954,117 +4988,7 @@ mod tests {
     }
 
     #[test]
-    fn ncc_batch_reservations_survive_counter_rebasing() {
-        let mut symbols = SymbolTable::new();
-        let (mut rete, item, blocker, reason) =
-            build_ncc_rule_item_not_and_block_reason(&mut symbols);
-        let mut facts = FactBase::new();
-        for relation in [item, item, item, blocker] {
-            let id = facts.assert_ordered(relation, smallvec![Value::Integer(1)]);
-            rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-        }
-        rete.next_block_order = u64::MAX - 1;
-        let id = facts.assert_ordered(reason, smallvec![Value::Integer(1)]);
-        rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-        assert!(rete.agenda.is_empty());
-        assert!(rete.next_block_order < u64::MAX - 1);
-        assert!(rete.pending_ncc_results.is_none());
-        rete.validate_snapshot(&facts, &symbols).unwrap();
-    }
-
-    #[test]
-    fn nested_ncc_drain_rebases_suspended_outer_reservations() {
-        use crate::compiler::{CompilableCondition, CompilablePattern, ReteCompiler};
-
-        let mut symbols = SymbolTable::new();
-        let mut rete = ReteNetwork::new();
-        let mut compiler = ReteCompiler::new();
-        let rule_id = compiler.allocate_rule_id();
-        let [seed, a, b] = ["s", "a", "b"].map(|name| make_symbol(&mut symbols, name));
-        let var_x = make_symbol(&mut symbols, "x");
-        let pattern = |relation, variable_slots| CompilablePattern {
-            fact_variable: None,
-            sequence: None,
-            entry_type: AlphaEntryType::OrderedRelation(relation),
-            constant_tests: vec![],
-            variable_slots,
-            negated_variable_slots: Vec::new(),
-            negated: false,
-            exists: false,
-            path: None,
-            walk: None,
-            conditions: Vec::new(),
-        };
-        let exists = |inner| CompilableCondition::Ncc(vec![CompilableCondition::Ncc(inner)]);
-        // (s ?x) (exists (exists (a) (b)))
-        let conditions = vec![
-            CompilableCondition::Pattern(pattern(seed, vec![(SlotIndex::Ordered(0), var_x)])),
-            exists(vec![exists(vec![
-                CompilableCondition::Pattern(pattern(a, vec![])),
-                CompilableCondition::Pattern(pattern(b, vec![])),
-            ])]),
-        ];
-        let mut facts = FactBase::new();
-        compiler
-            .compile_conditions(&mut rete, &facts, rule_id, Salience::DEFAULT, &conditions)
-            .expect("nested exists rule should compile");
-        for value in 1..=3 {
-            let id = facts.assert_ordered(seed, smallvec![Value::Integer(value)]);
-            rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-        }
-        let id = facts.assert_ordered(a, smallvec![]);
-        rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-        assert!(rete.agenda.is_empty());
-
-        // The inner NCC's blocking drains as a nested batch while the outer
-        // batch still holds reservations; the counter exhausts inside it.
-        rete.next_block_order = u64::MAX - 3;
-        let id = facts.assert_ordered(b, smallvec![]);
-        rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-        assert_eq!(rete.agenda.len(), 3);
-        assert!(rete.next_block_order < u64::MAX - 3);
-        assert!(rete.pending_ncc_results.is_none());
-        rete.validate_block_orders().unwrap();
-        rete.validate_snapshot(&facts, &symbols).unwrap();
-    }
-
-    #[test]
-    fn ncc_queued_replacement_suppresses_mid_batch_unblocking() {
-        let mut symbols = SymbolTable::new();
-        let (mut rete, item, blocker, reason) =
-            build_ncc_rule_item_not_and_block_reason(&mut symbols);
-        let mut facts = FactBase::new();
-        for relation in [item, blocker] {
-            let id = facts.assert_ordered(relation, smallvec![Value::Integer(1)]);
-            rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
-        }
-        let original = facts.assert_ordered(reason, smallvec![Value::Integer(1)]);
-        rete.assert_fact(original, &facts.get(original).unwrap().fact, &facts);
-        assert!(rete.agenda.is_empty());
-
-        // Stage the state encountered when one nested result disappears while
-        // its replacement is queued in the surrounding right notification.
-        rete.pending_ncc_results = Some(NccResultBatch::default());
-        let replacement = facts.assert_ordered(reason, smallvec![Value::Integer(1)]);
-        let created = rete.assert_fact(replacement, &facts.get(replacement).unwrap().fact, &facts);
-        assert!(created.is_empty());
-        let original_fact = facts.get(original).unwrap().fact.clone();
-        facts.retract(original);
-        rete.retract_fact(original, &original_fact, &facts);
-        assert!(
-            rete.agenda.is_empty(),
-            "queued support prevents a transient pass-through"
-        );
-        let mut drive = rete.hostless(&facts);
-        drive.flush_ncc_result_batch();
-        assert!(drive.new_activations.is_empty());
-        drop(drive);
-        assert!(rete.agenda.is_empty());
-        rete.validate_snapshot(&facts, &symbols).unwrap();
-    }
-
-    #[test]
-    fn ncc_queued_support_does_not_create_a_transient_activation() {
+    fn a_result_that_is_there_already_holds_a_new_match_at_once() {
         let mut symbols = SymbolTable::new();
         let (mut rete, item, blocker, reason) =
             build_ncc_rule_item_not_and_block_reason(&mut symbols);
@@ -6078,7 +5002,6 @@ mod tests {
             assert!(created.is_empty());
         }
         assert!(rete.agenda.is_empty());
-        assert!(rete.pending_ncc_results.is_none());
         rete.validate_snapshot(&facts, &symbols).unwrap();
     }
 
@@ -6191,6 +5114,7 @@ mod tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            join_key: None,
         };
         let rule_id = compiler.allocate_rule_id();
         compiler
@@ -6455,9 +5379,7 @@ mod tests {
             matching_count in 1usize..5usize,
             nonmatching_count in 1usize..5usize,
         ) {
-            use crate::binding::VarId;
-
-            let mut rete = ReteNetwork::new();
+                let mut rete = ReteNetwork::new();
             let mut fact_base = FactBase::new();
             let mut symbol_table = SymbolTable::new();
 
@@ -6476,13 +5398,16 @@ mod tests {
             let target_alpha = rete.alpha.create_memory(target_entry);
 
             let root = rete.beta.root_id();
-            let var_x = VarId(0);
             let (join1, _) = rete.beta.create_join_node(
                 root,
                 base_alpha,
                 vec![],
-                vec![(SlotIndex::Ordered(0), var_x)],
+                vec![SlotIndex::Ordered(0)],
             );
+            let var_x = BoundField {
+                node: join1,
+                index: 0,
+            };
             let (join2, _) = rete.beta.create_join_node(
                 join1,
                 target_alpha,
@@ -6542,9 +5467,7 @@ mod tests {
         fn beta_var_indices_empty_after_full_retraction(
             n_facts in 1..20_usize,
         ) {
-            use crate::binding::VarId;
-
-            let mut symbol_table = SymbolTable::new();
+                let mut symbol_table = SymbolTable::new();
             let mut fact_base = FactBase::new();
             let mut rete = ReteNetwork::new();
 
@@ -6562,14 +5485,17 @@ mod tests {
             let b_mem = rete.alpha.create_memory(b_entry);
 
             // Join node 1: matches (a ?x) — parent is root
-            let var_x = VarId(0);
             let root = rete.beta.root_id();
             let (join1, join1_mem_id) = rete.beta.create_join_node(
                 root,
                 a_mem,
                 vec![],
-                vec![(SlotIndex::Ordered(0), var_x)],
+                vec![SlotIndex::Ordered(0)],
             );
+            let var_x = BoundField {
+                node: join1,
+                index: 0,
+            };
 
             // Request var index on join1's memory for var_x
             // (this simulates what the compiler does for the child join's equality test)
@@ -6787,13 +5713,13 @@ mod tests {
         let target_alpha = rete.alpha.create_memory(target_entry);
 
         let root = rete.beta.root_id();
-        let var_x = VarId(0);
-        let (join1, _) = rete.beta.create_join_node(
-            root,
-            base_alpha,
-            vec![],
-            vec![(SlotIndex::Ordered(0), var_x)],
-        );
+        let (join1, _) =
+            rete.beta
+                .create_join_node(root, base_alpha, vec![], vec![SlotIndex::Ordered(0)]);
+        let var_x = BoundField {
+            node: join1,
+            index: 0,
+        };
         let (join2, _) = rete.beta.create_join_node(
             join1,
             target_alpha,
@@ -7049,6 +5975,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                join_key: None,
             };
             let mut fields = vec![SequenceField::Single; prefix + 1];
             fields.push(SequenceField::Multi);
@@ -7070,6 +5997,7 @@ mod tests {
                 path: None,
                 walk: None,
                 conditions: Vec::new(),
+                join_key: None,
             };
             Self {
                 symbols,
@@ -7146,6 +6074,15 @@ mod tests {
             .unwrap()
     }
 
+    /// What the join before this one binds.
+    fn prefix_variable(rete: &ReteNetwork, join: NodeId) -> BoundField {
+        let parent = rete.beta.get_node(join).and_then(BetaNode::parent_node);
+        BoundField {
+            node: parent.unwrap(),
+            index: 0,
+        }
+    }
+
     fn prefix_left_candidates(
         rete: &ReteNetwork,
         join: NodeId,
@@ -7163,8 +6100,29 @@ mod tests {
         collect_candidate_facts(
             rete.alpha.get_memory(*alpha_memory).unwrap(),
             indexable_tests(tests, sequence.as_deref()),
-            &rete.token_store.get(parent).unwrap().bindings,
+            &rete.token_store.values_of(parent).unwrap(),
         )
+    }
+
+    /// What an index of the partial matches finds for a fact.
+    fn prefix_right_candidates(
+        rete: &ReteNetwork,
+        join: NodeId,
+        fact: &Fact,
+    ) -> Option<Vec<TokenId>> {
+        let Some(BetaNode::Join {
+            parent,
+            tests,
+            sequence,
+            ..
+        }) = rete.beta.get_node(join)
+        else {
+            panic!("a join");
+        };
+        let memory = rete.beta.memory_id_for_node(*parent).unwrap();
+        let memory = rete.beta.get_memory(memory).unwrap();
+        let tests = indexable_tests(tests, sequence.as_deref());
+        indexed_parent_tokens(memory, tests, fact).map(<[_]>::to_vec)
     }
 
     fn prefix_assert_narrowed(
@@ -7181,11 +6139,8 @@ mod tests {
         );
         let row_fact = &fixture.facts.get(row).unwrap().fact;
         assert_eq!(
-            fixture
-                .rete
-                .right_parent_candidates(join, row_fact)
-                .as_slice(),
-            &[parent]
+            prefix_right_candidates(&fixture.rete, join, row_fact),
+            Some(vec![parent])
         );
     }
 
@@ -7205,7 +6160,7 @@ mod tests {
                 let mut fixture = PrefixIndexFixture::new(prefix);
                 let result = fixture.compile_pair();
                 let join = prefix_join(&fixture.rete, &result);
-                let variable = result.var_map.lookup(fixture.variable).unwrap();
+                let variable = prefix_variable(&fixture.rete, join);
                 assert!(fixture
                     .rete
                     .alpha
@@ -7283,7 +6238,7 @@ mod tests {
         };
         assert_eq!(*parent, prefix_join(&fixture.rete, &key_seed));
         assert_eq!(prefix_parent_memory(&fixture.rete, join).len(), 24);
-        let variable = result.var_map.lookup(fixture.variable).unwrap();
+        let variable = prefix_variable(&fixture.rete, join);
         assert!(prefix_parent_memory(&fixture.rete, join).is_var_indexed(variable));
         assert!(fixture
             .rete
@@ -7326,10 +6281,7 @@ mod tests {
         assert_eq!(tests[0].alpha_slot, SlotIndex::Ordered(2));
         assert_eq!(
             indexable_tests(tests, sequence.as_deref()).collect::<Vec<_>>(),
-            vec![(
-                SlotIndex::Ordered(0),
-                result.var_map.lookup(fixture.variable).unwrap()
-            )]
+            vec![(SlotIndex::Ordered(0), prefix_variable(&fixture.rete, join))]
         );
         let memory = fixture
             .rete
@@ -7369,13 +6321,9 @@ mod tests {
                 Value::Integer(43),
             ],
         );
-        assert_eq!(
-            fixture
-                .rete
-                .right_parent_candidates(join, &fixture.facts.get(bad).unwrap().fact)
-                .len(),
-            1
-        );
+        let bad = &fixture.facts.get(bad).unwrap().fact;
+        let candidates = prefix_right_candidates(&fixture.rete, join, bad).unwrap();
+        assert_eq!(candidates.len(), 1);
         assert_eq!(
             fixture.firing_count(&result),
             24,
@@ -7407,11 +6355,8 @@ mod tests {
         let left = prefix_left_candidates(&fixture.rete, join, parent);
         assert_eq!(left.len(), 25);
         assert!(left.contains(&row));
-        let right = fixture
-            .rete
-            .right_parent_candidates(join, &fixture.facts.get(row).unwrap().fact);
-        assert_eq!(right.len(), 25);
-        assert!(right.contains(&parent));
+        let row = &fixture.facts.get(row).unwrap().fact;
+        assert!(prefix_right_candidates(&fixture.rete, join, row).is_none());
         assert_eq!(fixture.firing_count(&result), 25);
         fixture.rete.debug_assert_consistency();
     }
@@ -7461,17 +6406,17 @@ mod tests {
         let tests = [
             JoinTest {
                 alpha_slot: SlotIndex::Ordered(0),
-                beta_var: VarId(0),
+                beta_var: field(0),
                 test_type: JoinTestType::NotEqual,
             },
             JoinTest {
                 alpha_slot: SlotIndex::Ordered(1),
-                beta_var: VarId(1),
+                beta_var: field(1),
                 test_type: JoinTestType::Equal,
             },
             JoinTest {
                 alpha_slot: SlotIndex::Ordered(2),
-                beta_var: VarId(2),
+                beta_var: field(2),
                 test_type: JoinTestType::Equal,
             },
         ];
@@ -7490,8 +6435,8 @@ mod tests {
         assert_eq!(
             indexable_tests(&tests, None).collect::<Vec<_>>(),
             vec![
-                (SlotIndex::Ordered(1), VarId(1)),
-                (SlotIndex::Ordered(2), VarId(2)),
+                (SlotIndex::Ordered(1), field(1)),
+                (SlotIndex::Ordered(2), field(2)),
             ]
         );
     }
@@ -7507,16 +6452,20 @@ mod tests {
         };
         sequence.validate().unwrap();
         let tests = [JoinTest {
-            alpha_slot: SlotIndex::Template(0),
-            beta_var: VarId(0),
+            alpha_slot: SlotIndex::Ordered(0),
+            beta_var: field(0),
             test_type: JoinTestType::Equal,
         }];
 
         // The projection is one scalar; the physical slot can hold [scalar].
         assert!(indexable_tests(&tests, Some(&sequence)).next().is_none());
+        let whole = [JoinTest {
+            alpha_slot: SlotIndex::Template(0),
+            ..tests[0].clone()
+        }];
         assert_eq!(
-            indexable_tests(&tests, None).collect::<Vec<_>>(),
-            vec![(SlotIndex::Template(0), VarId(0))]
+            indexable_tests(&whole, Some(&sequence)).collect::<Vec<_>>(),
+            vec![(SlotIndex::Template(0), field(0))]
         );
     }
 
@@ -7541,8 +6490,8 @@ mod tests {
         };
         sequence.validate().unwrap();
         let tests = [JoinTest {
-            alpha_slot: SlotIndex::Template(0),
-            beta_var: VarId(0),
+            alpha_slot: SlotIndex::Ordered(0),
+            beta_var: field(0),
             test_type: JoinTestType::Equal,
         }];
 
@@ -7572,8 +6521,8 @@ mod tests {
         sequence.validate().unwrap();
         let tests: Vec<_> = (0..4)
             .map(|index| JoinTest {
-                alpha_slot: SlotIndex::Template(index),
-                beta_var: VarId(u16::try_from(index).unwrap()),
+                alpha_slot: SlotIndex::Ordered(index),
+                beta_var: field(u32::try_from(index).unwrap()),
                 test_type: JoinTestType::Equal,
             })
             .collect();
@@ -7581,7 +6530,7 @@ mod tests {
         // Only the scalar slot, written third, has a split-independent position.
         assert_eq!(
             indexable_tests(&tests, Some(&sequence)).collect::<Vec<_>>(),
-            vec![(SlotIndex::Template(0), VarId(2))]
+            vec![(SlotIndex::Template(0), field(2))]
         );
     }
 }
@@ -7606,6 +6555,7 @@ mod predicate_and_auto_focus_tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            join_key: None,
         })
     }
 
@@ -7668,15 +6618,21 @@ mod predicate_and_auto_focus_tests {
             let rule = RuleId(rule);
             let rete = &mut self.host.rete;
             rete.set_rule_auto_focus(rule, auto_focus);
-            let mut parent = self.join;
-            for condition in 0..predicates {
-                parent = rete
-                    .beta
-                    .create_predicate_node(parent, rule, condition, false)
-                    .0;
-            }
+            let parent = Self::predicates(rete, self.join, rule, predicates);
             rete.beta
                 .create_terminal_node(parent, rule, Salience::DEFAULT);
+        }
+
+        fn predicates(
+            rete: &mut ReteNetwork,
+            parent: NodeId,
+            rule: RuleId,
+            predicates: u32,
+        ) -> NodeId {
+            (0..predicates).fold(parent, |parent, condition| {
+                let tests = test_host::tests_of(rule, condition);
+                rete.beta.create_predicate_node(parent, Some(tests)).0
+            })
         }
 
         fn relation_memory(&mut self, name: &str) -> (Symbol, AlphaMemoryId) {
@@ -7695,19 +6651,11 @@ mod predicate_and_auto_focus_tests {
         fn ncc_rule(&mut self, predicates: u32) -> Symbol {
             let (blocker, alpha) = self.relation_memory("blocker");
             let rete = &mut self.host.rete;
-            let memory = rete.beta.allocate_ncc_memory();
-            let (ncc, _) = rete
-                .beta
-                .create_ncc_node(self.join, rete.beta.root_id(), memory);
-            let (mut parent, _) = rete.beta.create_join_node(self.join, alpha, vec![], vec![]);
-            for condition in 0..predicates {
-                parent = rete
-                    .beta
-                    .create_predicate_node(parent, RuleId(1), condition, false)
-                    .0;
-            }
-            let partner = rete.beta.create_ncc_partner(parent, ncc, memory);
-            rete.beta.set_ncc_partner(ncc, partner);
+            let (first, _) = rete.beta.create_join_node(self.join, alpha, vec![], vec![]);
+            let bottom = Self::predicates(rete, first, RuleId(1), predicates);
+            let (ncc, _, _) =
+                rete.beta
+                    .create_ncc_node(self.join, bottom, false, vec![], vec![], None);
             rete.beta
                 .create_terminal_node(ncc, RuleId(1), Salience::DEFAULT);
             rete.set_rule_auto_focus(RuleId(1), true);
@@ -7767,13 +6715,11 @@ mod predicate_and_auto_focus_tests {
         assert!(!fixture.host.rete.rule_auto_focus(RuleId(1)));
 
         let root = fixture.host.rete.beta.root_id();
-        let terminal =
-            fixture
-                .host
-                .rete
-                .beta
-                .create_terminal_node(root, RuleId(1), Salience::DEFAULT);
-        fixture.host.drive().activate_root_children(&[terminal]);
+        let beta = &mut fixture.host.rete.beta;
+        let (empty, _) = beta.create_predicate_node(root, None);
+        let terminal = beta.create_terminal_node(empty, RuleId(1), Salience::DEFAULT);
+        let priming = RulePriming::new(empty, terminal, UnmatchedFacts::default());
+        fixture.host.drive().prime_rule(&priming);
         assert!(fixture.host.take_notices().is_empty());
         fixture.host.rete.set_rule_auto_focus(RuleId(1), true);
         assert!(
@@ -7849,7 +6795,7 @@ mod predicate_and_auto_focus_tests {
                 assert_relation(&mut host, other);
                 if trailing_test {
                     conditions.push(CompilableCondition::Predicate {
-                        condition_index: 0,
+                        condition: test_host::condition(0),
                         own_join: false,
                     });
                 }
@@ -7959,14 +6905,9 @@ mod predicate_and_auto_focus_tests {
             .map(|name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap());
         let mut host = TestHost::default();
         host.rete.set_rule_auto_focus(RuleId(1), true);
-        // `(exists (and (blocker) (other)))` lowers to an NCC whose
-        // subnetwork begins with a nested NCC.
         let conditions = vec![
             pattern(item),
-            CompilableCondition::Ncc(vec![CompilableCondition::Ncc(vec![
-                pattern(blocker),
-                pattern(other),
-            ])]),
+            CompilableCondition::Exists(vec![pattern(blocker), pattern(other)]),
         ];
         install(&mut host, &mut ReteCompiler::new(), 1, &conditions);
         assert_relation(&mut host, item);
@@ -7995,6 +6936,7 @@ mod activation_basis_tests {
             path: None,
             walk: None,
             conditions: Vec::new(),
+            join_key: None,
         })
     }
 
@@ -8011,7 +6953,7 @@ mod activation_basis_tests {
         let negative = pattern(missing, true, false);
         let exists = pattern(item, false, true);
         let test = |own_join| CompilableCondition::Predicate {
-            condition_index: 0,
+            condition: test_host::condition(0),
             own_join,
         };
         let (own_join, predicate) = (test(true), test(false));
@@ -8054,17 +6996,17 @@ mod activation_basis_tests {
                 vec![CompilableCondition::Ncc(vec![
                     positive.clone(),
                     CompilableCondition::Predicate {
-                        condition_index: 99,
+                        condition: test_host::condition(99),
                         own_join: false,
                     },
                 ])],
                 vec![absent],
             ),
-            // Multi-pattern exists is represented by nested NCCs. Only its outer CE counts.
             (
-                vec![CompilableCondition::Ncc(vec![CompilableCondition::Ncc(
-                    vec![positive],
-                )])],
+                vec![CompilableCondition::Exists(vec![
+                    positive.clone(),
+                    positive,
+                ])],
                 vec![absent],
             ),
         ];

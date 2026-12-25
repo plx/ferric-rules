@@ -1,0 +1,15 @@
+none
+[1]
+[b]
+[ARGACCES5] Function > expected argument #1 to be of type integer or float
+
+[FACTMCH1] This error occurred in the fact pattern network
+   Currently active fact: (t (r) (s) (m 1 b))
+   Problem resides in slot m
+      Of pattern #1 in rule some
+      Of pattern #1 in rule none
+      Of pattern #1 in rule each
+
+[3]
+each 3
+some

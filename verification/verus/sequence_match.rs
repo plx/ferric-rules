@@ -98,7 +98,7 @@
 //!   of `place_up_to_choice`'s loop, and `search` returns it as the `Ghost`
 //!   second component of its result, next to production's `is_break()`.
 //! * Precondition `width(..) < usize::MAX`: the logical width
-//!   (`logical_width`, sequence.rs:65) is a sum of in-memory `Vec` lengths;
+//!   (`logical_width`, sequence.rs:81) is a sum of in-memory `Vec` lengths;
 //!   it bounds every placed prefix so a saturated `test_extent` is exact
 //!   whenever a test is evaluated early.
 //! * Precondition `short_sources`: a source has fewer than `usize::MAX`
@@ -118,7 +118,7 @@
 //! * This is a model: no theorem here is about the production code. The Kani
 //!   refinement in kani_refinement.rs links only the helpers listed above,
 //!   on bounded inputs; the search loop itself is not machine-linked.
-//! * `validate`, `project` (sequence.rs:349), `physical_selector`/
+//! * `validate`, `project` (sequence.rs:368), `physical_selector`/
 //!   `physical_test` and the copy-on-read capture cache are not modelled.
 //! * `Step` events are specified only through the work bound, not by their
 //!   exact positions; when the visitor breaks, the matches already reported
@@ -215,40 +215,50 @@ pub open spec fn lval_eq(a: LVal, b: LVal) -> bool {
     }
 }
 
-pub open spec fn slot_index(slot: Slot) -> usize {
+/// The number of leading logical fields that must be placed to read a selector. A
+/// slot of the fact itself is always there, which counts like the first field.
+pub open spec fn slot_extent(slot: Slot) -> nat {
     match slot {
-        Slot::Ordered(i) => i,
-        Slot::Template(i) => i,
+        Slot::Ordered(i) => (i + 1) as nat,
+        Slot::Template(_) => 1,
     }
 }
 
-pub open spec fn field_at(ordered: bool, p: Seq<LVal>, slot: Slot) -> Option<LVal> {
+/// The slots of a template fact, which selectors read beside the logical fields.
+pub open spec fn fact_slots(fact: Fact) -> Seq<Val> {
+    match fact {
+        Fact::Ordered(_) => Seq::empty(),
+        Fact::Template(ss) => ss@,
+    }
+}
+
+pub open spec fn field_at(slots: Seq<Val>, p: Seq<LVal>, slot: Slot) -> Option<LVal> {
     match slot {
-        Slot::Ordered(i) => if ordered && i < p.len() {
+        Slot::Ordered(i) => if i < p.len() {
             Some(p[i as int])
         } else {
             None
         },
-        Slot::Template(i) => if !ordered && i < p.len() {
-            Some(p[i as int])
+        Slot::Template(i) => if i < slots.len() {
+            Some(LVal::One(slots[i as int]))
         } else {
             None
         },
     }
 }
 
-pub open spec fn eval(t: Test, ordered: bool, p: Seq<LVal>) -> bool
+pub open spec fn eval(t: Test, slots: Seq<Val>, p: Seq<LVal>) -> bool
     decreases t,
 {
-    match field_at(ordered, p, t.slot) {
+    match field_at(slots, p, t.slot) {
         None => false,
         Some(v) => match t.test_type {
             TestType::WholeFact => false,
             TestType::Any(bs) => exists|i: int|
                 0 <= i < bs@.len() && #[trigger] trigger_branch(bs@[i]) && forall|j: int|
-                    0 <= j < bs@[i]@.len() ==> eval(#[trigger] bs@[i]@[j], ordered, p),
+                    0 <= j < bs@[i]@.len() ==> eval(#[trigger] bs@[i]@[j], slots, p),
             TestType::Equal(k) => v == LVal::One(Val::Atom(k)),
-            TestType::EqualSlot(other) => match field_at(ordered, p, other) {
+            TestType::EqualSlot(other) => match field_at(slots, p, other) {
                 Some(w) => lval_eq(v, w),
                 None => false,
             },
@@ -260,8 +270,8 @@ pub open spec fn trigger_branch(b: Vec<Test>) -> bool {
     true
 }
 
-pub open spec fn branch_passes(b: Seq<Test>, ordered: bool, p: Seq<LVal>) -> bool {
-    forall|j: int| 0 <= j < b.len() ==> eval(#[trigger] b[j], ordered, p)
+pub open spec fn branch_passes(b: Seq<Test>, slots: Seq<Val>, p: Seq<LVal>) -> bool {
+    forall|j: int| 0 <= j < b.len() ==> eval(#[trigger] b[j], slots, p)
 }
 
 pub open spec fn max_nat(a: nat, b: nat) -> nat {
@@ -275,13 +285,13 @@ pub open spec fn max_nat(a: nat, b: nat) -> nat {
 pub open spec fn extent(t: Test) -> nat
     decreases t,
 {
-    let own = slot_index(t.slot) + 1;
+    let own = slot_extent(t.slot);
     let other: nat = match t.test_type {
-        TestType::EqualSlot(s) => (slot_index(s) + 1) as nat,
+        TestType::EqualSlot(s) => slot_extent(s),
         TestType::Any(bs) => ext_branches(bs@, bs@.len() as int),
         _ => 0,
     };
-    max_nat(own as nat, other)
+    max_nat(own, other)
 }
 
 pub open spec fn ext_branches(bs: Seq<Vec<Test>>, n: int) -> nat
@@ -350,23 +360,23 @@ pub open spec fn agree(a: Seq<LVal>, b: Seq<LVal>, n: int) -> bool {
 }
 
 /// The pruning premise: a test reads only fields below its extent.
-proof fn lemma_eval_local(t: Test, ordered: bool, a: Seq<LVal>, b: Seq<LVal>, n: int)
+proof fn lemma_eval_local(t: Test, slots: Seq<Val>, a: Seq<LVal>, b: Seq<LVal>, n: int)
     requires
         extent(t) <= n,
         agree(a, b, n),
     ensures
-        eval(t, ordered, a) == eval(t, ordered, b),
+        eval(t, slots, a) == eval(t, slots, b),
     decreases t,
 {
-    assert(field_at(ordered, a, t.slot) == field_at(ordered, b, t.slot));
+    assert(field_at(slots, a, t.slot) == field_at(slots, b, t.slot));
     match t.test_type {
         TestType::Any(bs) => {
             assert forall|i: int, j: int|
                 0 <= i < bs@.len() && 0 <= j < bs@[i]@.len() implies eval(
                 #[trigger] bs@[i]@[j],
-                ordered,
+                slots,
                 a,
-            ) == eval(bs@[i]@[j], ordered, b) by {
+            ) == eval(bs@[i]@[j], slots, b) by {
                 lemma_ext_branches_ge(bs@, bs@.len() as int, i, j);
                 assert(decreases_to!(t => t.test_type));
                 assert(decreases_to!(t.test_type => t.test_type->Any_0));
@@ -374,23 +384,23 @@ proof fn lemma_eval_local(t: Test, ordered: bool, a: Seq<LVal>, b: Seq<LVal>, n:
                 assert(decreases_to!(bs@ => bs@[i]));
                 assert(decreases_to!(bs@[i] => bs@[i]@));
                 assert(decreases_to!(bs@[i]@ => bs@[i]@[j]));
-                lemma_eval_local(bs@[i]@[j], ordered, a, b, n);
+                lemma_eval_local(bs@[i]@[j], slots, a, b, n);
             }
-            if eval(t, ordered, a) {
+            if eval(t, slots, a) {
                 let i = choose|i: int|
                     0 <= i < bs@.len() && #[trigger] trigger_branch(bs@[i]) && forall|j: int|
-                        0 <= j < bs@[i]@.len() ==> eval(#[trigger] bs@[i]@[j], ordered, a);
+                        0 <= j < bs@[i]@.len() ==> eval(#[trigger] bs@[i]@[j], slots, a);
                 assert(trigger_branch(bs@[i]));
             }
-            if eval(t, ordered, b) {
+            if eval(t, slots, b) {
                 let i = choose|i: int|
                     0 <= i < bs@.len() && #[trigger] trigger_branch(bs@[i]) && forall|j: int|
-                        0 <= j < bs@[i]@.len() ==> eval(#[trigger] bs@[i]@[j], ordered, b);
+                        0 <= j < bs@[i]@.len() ==> eval(#[trigger] bs@[i]@[j], slots, b);
                 assert(trigger_branch(bs@[i]));
             }
         },
         TestType::EqualSlot(other) => {
-            assert(field_at(ordered, a, other) == field_at(ordered, b, other));
+            assert(field_at(slots, a, other) == field_at(slots, b, other));
         },
         _ => {},
     }
@@ -426,26 +436,31 @@ pub open spec fn lvals<'a>(fields: Seq<FieldRef<'a>>) -> Seq<LVal> {
 }
 
 impl<'a> SplitView<'a> {
-    pub open spec fn ordered(&self) -> bool {
-        *self.fact is Ordered
+    pub open spec fn slots(&self) -> Seq<Val> {
+        fact_slots(*self.fact)
     }
 
     pub open spec fn view_fields(&self) -> Seq<LVal> {
         lvals(self.fields@)
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:688 fn get (minus the
+    // Models crates/ferric-rules-core/src/sequence.rs:799 fn get (minus the
     // capture copy: the borrowed field is returned and compared in place).
     pub fn get(&self, slot: &Slot) -> (r: Option<FieldRef<'a>>)
         ensures
-            r is None ==> field_at(self.ordered(), self.view_fields(), *slot) is None,
-            r matches Some(f) ==> field_at(self.ordered(), self.view_fields(), *slot) == Some(
+            r is None ==> field_at(self.slots(), self.view_fields(), *slot) is None,
+            r matches Some(f) ==> field_at(self.slots(), self.view_fields(), *slot) == Some(
                 f.lval(),
             ),
     {
         let index = match (slot, self.fact) {
-            (Slot::Ordered(index), Fact::Ordered(_)) => *index,
-            (Slot::Template(index), Fact::Template(_)) => *index,
+            (Slot::Ordered(index), _) => *index,
+            // `get_slot_value` (alpha.rs)
+            (Slot::Template(index), Fact::Template(slots)) => return if *index < slots.len() {
+                Some(FieldRef::Single(&slots[*index]))
+            } else {
+                None
+            },
             _ => return None,
         };
         if index < self.fields.len() {
@@ -527,10 +542,10 @@ fn values_eq(xs: &[Val], ys: &[Val]) -> (r: bool)
 }
 
 // Models the `slot_value.structural_eq(other_value)` comparison of the
-// `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:881 (in fn
+// `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:882 (in fn
 // evaluate_field_test_inner), on the values crates/ferric-rules-core/src/
-// sequence.rs:688 fn get returns: a capture reads as the multifield of its
-// values (sequence.rs:746 fn capture).
+// sequence.rs:799 fn get returns: a capture reads as the multifield of its
+// values (sequence.rs:812 fn capture).
 fn field_eq(a: FieldRef, b: FieldRef) -> (r: bool)
     ensures
         r == lval_eq(a.lval(), b.lval()),
@@ -544,11 +559,11 @@ fn field_eq(a: FieldRef, b: FieldRef) -> (r: bool)
     }
 }
 
-// Models crates/ferric-rules-core/src/alpha.rs:844 fn evaluate_field_test_inner
+// Models crates/ferric-rules-core/src/alpha.rs:845 fn evaluate_field_test_inner
 // for the modelled test types, with `field` = `split.get`.
 fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
     ensures
-        r == eval(*test, split.ordered(), split.view_fields()),
+        r == eval(*test, split.slots(), split.view_fields()),
     decreases test,
 {
     let value = match split.get(&test.slot) {
@@ -559,17 +574,17 @@ fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
         TestType::WholeFact => false,
         TestType::Any(branches) => {
             let ghost p = split.view_fields();
-            let ghost ordered = split.ordered();
+            let ghost slots = split.slots();
             let mut i = 0;
             while i < branches.len()
                 invariant
                     0 <= i <= branches.len(),
                     test.test_type == TestType::Any(*branches),
-                    field_at(ordered, p, test.slot) is Some,
+                    field_at(slots, p, test.slot) is Some,
                     p == split.view_fields(),
-                    ordered == split.ordered(),
+                    slots == split.slots(),
                     forall|i0: int|
-                        0 <= i0 < i ==> !branch_passes(#[trigger] branches@[i0]@, ordered, p),
+                        0 <= i0 < i ==> !branch_passes(#[trigger] branches@[i0]@, slots, p),
                 decreases branches.len() - i,
             {
                 let branch = &branches[i];
@@ -583,16 +598,16 @@ fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
                         *branch == branches@[i as int],
                         test.test_type == TestType::Any(*branches),
                         0 <= i < branches.len(),
-                        field_at(ordered, p, test.slot) is Some,
+                        field_at(slots, p, test.slot) is Some,
                         forall|i0: int|
-                            0 <= i0 < i ==> !branch_passes(#[trigger] branches@[i0]@, ordered, p),
+                            0 <= i0 < i ==> !branch_passes(#[trigger] branches@[i0]@, slots, p),
                         p == split.view_fields(),
-                        ordered == split.ordered(),
-                        forall|j0: int| 0 <= j0 < j ==> eval(#[trigger] branch@[j0], ordered, p),
+                        slots == split.slots(),
+                        forall|j0: int| 0 <= j0 < j ==> eval(#[trigger] branch@[j0], slots, p),
                     ensures
                         all ==> forall|j0: int|
-                            0 <= j0 < branch@.len() ==> eval(#[trigger] branch@[j0], ordered, p),
-                        !all ==> !eval(branch@[j as int], ordered, p) && j < branch.len(),
+                            0 <= j0 < branch@.len() ==> eval(#[trigger] branch@[j0], slots, p),
+                        !all ==> !eval(branch@[j as int], slots, p) && j < branch.len(),
                     decreases branch.len() - j,
                 {
                     proof {
@@ -614,30 +629,30 @@ fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
                     assert(forall|j: int|
                         0 <= j < branches@[i as int]@.len() ==> eval(
                             #[trigger] branches@[i as int]@[j],
-                            ordered,
+                            slots,
                             p,
                         ));
-                    assert(field_at(ordered, p, test.slot) is Some);
+                    assert(field_at(slots, p, test.slot) is Some);
                     assert(test.test_type->Any_0 == *branches);
                     assert(0 <= i < branches@.len());
                     assert(exists|i0: int|
                         0 <= i0 < branches@.len() && #[trigger] trigger_branch(branches@[i0]) && forall|j: int|
-                            0 <= j < branches@[i0]@.len() ==> eval(#[trigger] branches@[i0]@[j], ordered, p));
-                    assert(eval(*test, ordered, p));
+                            0 <= j < branches@[i0]@.len() ==> eval(#[trigger] branches@[i0]@[j], slots, p));
+                    assert(eval(*test, slots, p));
                     return true;
                 }
-                assert(!eval(branches@[i as int]@[j as int], ordered, p));
-                assert(!branch_passes(branches@[i as int]@, ordered, p));
+                assert(!eval(branches@[i as int]@[j as int], slots, p));
+                assert(!branch_passes(branches@[i as int]@, slots, p));
                 i += 1;
             }
             proof {
-                if eval(*test, ordered, p) {
+                if eval(*test, slots, p) {
                     let i0 = choose|i0: int|
                         0 <= i0 < branches@.len() && #[trigger] trigger_branch(branches@[i0])
                             && forall|j: int|
                             0 <= j < branches@[i0]@.len() ==> eval(
                                 #[trigger] branches@[i0]@[j],
-                                ordered,
+                                slots,
                                 p,
                             );
                     assert(false);
@@ -656,26 +671,25 @@ fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
     }
 }
 
-// Models the `index` closure of crates/ferric-rules-core/src/sequence.rs:428
-// (in fn test_extent).
-fn index(slot: &Slot) -> (r: usize)
+// Models crates/ferric-rules-core/src/sequence.rs:532 fn slot_extent.
+fn extent_of(slot: &Slot) -> (r: usize)
     ensures
-        r == slot_index(*slot),
+        r == sat(slot_extent(*slot)),
 {
     match slot {
-        Slot::Ordered(index) => *index,
-        Slot::Template(index) => *index,
+        Slot::Ordered(index) => index.saturating_add(1),
+        Slot::Template(_) => 1,
     }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:427 fn test_extent.
+// Models crates/ferric-rules-core/src/sequence.rs:540 fn test_extent.
 fn test_extent(test: &Test) -> (r: usize)
     ensures
         r == sat(extent(*test)),
     decreases test,
 {
     let other = match &test.test_type {
-        TestType::EqualSlot(slot) => index(slot).saturating_add(1),
+        TestType::EqualSlot(slot) => extent_of(slot),
         TestType::Any(branches) => {
             let mut best: usize = 0;
             let mut i = 0;
@@ -722,7 +736,7 @@ fn test_extent(test: &Test) -> (r: usize)
         },
         _ => 0,
     };
-    let own = index(&test.slot).saturating_add(1);
+    let own = extent_of(&test.slot);
     if own >= other {
         own
     } else {
@@ -735,7 +749,7 @@ fn test_extent(test: &Test) -> (r: usize)
 // Spec: the declarative meaning of a split
 // ===================================================================
 
-// What `segment_values` (sequence.rs:750) yields for a source.
+// What `segment_values` (sequence.rs:857) yields for a source.
 pub open spec fn seg_values(source: Source, fact: Fact) -> Option<Seq<Val>> {
     match source {
         Source::Ordered => match fact {
@@ -860,7 +874,7 @@ pub open spec fn proj_segs_from(segs: Seq<Segment>, fact: Fact, s: int, lens: Se
 
 /// The logical projection of `fact` under the capture lengths `lens`, or
 /// `None` when `lens` is not a split of `fact` (the meaning of
-/// sequence.rs:349 fn project).
+/// sequence.rs:368 fn project).
 pub open spec fn project(pat: Pattern, fact: Fact, lens: Seq<usize>) -> Option<Seq<LVal>> {
     if pat.segments@.len() == 0 {
         None
@@ -869,8 +883,8 @@ pub open spec fn project(pat: Pattern, fact: Fact, lens: Seq<usize>) -> Option<S
     }
 }
 
-pub open spec fn all_pass(tests: Seq<Test>, ordered: bool, p: Seq<LVal>) -> bool {
-    forall|i: int| 0 <= i < tests.len() ==> #[trigger] eval(tests[i], ordered, p)
+pub open spec fn all_pass(tests: Seq<Test>, slots: Seq<Val>, p: Seq<LVal>) -> bool {
+    forall|i: int| 0 <= i < tests.len() ==> #[trigger] eval(tests[i], slots, p)
 }
 
 /// THE SPEC: `lens` splits every segment of `fact` into consecutive runs,
@@ -878,7 +892,7 @@ pub open spec fn all_pass(tests: Seq<Test>, ordered: bool, p: Seq<LVal>) -> bool
 /// the k-th capture), and the projected fields pass every test.
 pub open spec fn is_match(pat: Pattern, fact: Fact, lens: Seq<usize>) -> bool {
     match project(pat, fact, lens) {
-        Some(p) => all_pass(pat.tests@, fact is Ordered, p),
+        Some(p) => all_pass(pat.tests@, fact_slots(fact), p),
         None => false,
     }
 }
@@ -931,7 +945,7 @@ pub open spec fn fields_upto(segs: Seq<Segment>, n: int) -> nat
     }
 }
 
-/// `SequencePattern::logical_width` (sequence.rs:65).
+/// `SequencePattern::logical_width` (sequence.rs:81).
 pub open spec fn width(segs: Seq<Segment>) -> nat {
     fields_upto(segs, segs.len() as int)
 }
@@ -1301,14 +1315,14 @@ proof fn lemma_capture_range(
 proof fn lemma_checked_passes(
     tests: Seq<Test>,
     needs: Seq<usize>,
-    ordered: bool,
+    slots: Seq<Val>,
     p: Seq<LVal>,
     c: int,
     q: Seq<LVal>,
     i: int,
 )
     requires
-        checked_ok(tests, needs, ordered, p, c),
+        checked_ok(tests, needs, slots, p, c),
         0 <= i < tests.len(),
         needs.len() == tests.len(),
         needs[i] == sat(extent(tests[i])),
@@ -1317,15 +1331,15 @@ proof fn lemma_checked_passes(
         c <= p.len(),
         agree(p, q, c),
     ensures
-        eval(tests[i], ordered, q),
+        eval(tests[i], slots, q),
 {
-    assert(eval(tests[i], ordered, p.take(c)));
-    lemma_eval_local(tests[i], ordered, p.take(c), q, c);
+    assert(eval(tests[i], slots, p.take(c)));
+    lemma_eval_local(tests[i], slots, p.take(c), q, c);
 }
 
-pub open spec fn checked_ok(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<LVal>, c: int) -> bool {
+pub open spec fn checked_ok(tests: Seq<Test>, needs: Seq<usize>, slots: Seq<Val>, p: Seq<LVal>, c: int) -> bool {
     forall|i: int|
-        0 <= i < tests.len() && needs[i] <= c ==> #[trigger] eval(tests[i], ordered, p.take(c))
+        0 <= i < tests.len() && needs[i] <= c ==> #[trigger] eval(tests[i], slots, p.take(c))
 }
 
 pub open spec fn ready_ok(
@@ -1334,10 +1348,10 @@ pub open spec fn ready_ok(
     checked: int,
     placed: int,
     complete: bool,
-    ordered: bool,
+    slots: Seq<Val>,
     p: Seq<LVal>,
 ) -> bool {
-    need <= checked || (need > placed && !complete) || eval(t, ordered, p)
+    need <= checked || (need > placed && !complete) || eval(t, slots, p)
 }
 
 pub open spec fn all_ready(
@@ -1345,7 +1359,7 @@ pub open spec fn all_ready(
     needs: Seq<usize>,
     checked: int,
     complete: bool,
-    ordered: bool,
+    slots: Seq<Val>,
     p: Seq<LVal>,
 ) -> bool {
     forall|i: int|
@@ -1355,7 +1369,7 @@ pub open spec fn all_ready(
             checked,
             p.len() as int,
             complete,
-            ordered,
+            slots,
             p,
         )
 }
@@ -1367,71 +1381,71 @@ pub open spec fn needs_ok(tests: Seq<Test>, needs: Seq<usize>) -> bool {
 
 /// After the tests ready at a capture pass, every test whose fields are all
 /// placed has passed on the placed prefix.
-proof fn lemma_checked_advance(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<LVal>, c: int)
+proof fn lemma_checked_advance(tests: Seq<Test>, needs: Seq<usize>, slots: Seq<Val>, p: Seq<LVal>, c: int)
     requires
-        checked_ok(tests, needs, ordered, p, c),
+        checked_ok(tests, needs, slots, p, c),
         needs_ok(tests, needs),
-        all_ready(tests, needs, c, false, ordered, p),
+        all_ready(tests, needs, c, false, slots, p),
         0 <= c <= p.len(),
         p.len() < usize::MAX,
     ensures
-        checked_ok(tests, needs, ordered, p, p.len() as int),
+        checked_ok(tests, needs, slots, p, p.len() as int),
 {
     assert(p.take(p.len() as int) =~= p);
     assert forall|i: int| 0 <= i < tests.len() && needs[i] <= p.len() implies #[trigger] eval(
         tests[i],
-        ordered,
+        slots,
         p.take(p.len() as int),
     ) by {
-        assert(ready_ok(tests[i], needs[i], c, p.len() as int, false, ordered, p));
+        assert(ready_ok(tests[i], needs[i], c, p.len() as int, false, slots, p));
         if needs[i] <= c {
-            lemma_checked_passes(tests, needs, ordered, p, c, p, i);
+            lemma_checked_passes(tests, needs, slots, p, c, p, i);
         }
     }
 }
 
 /// At a complete split the ready check accepts exactly when every test passes.
-proof fn lemma_complete_check(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<LVal>, c: int)
+proof fn lemma_complete_check(tests: Seq<Test>, needs: Seq<usize>, slots: Seq<Val>, p: Seq<LVal>, c: int)
     requires
-        checked_ok(tests, needs, ordered, p, c),
+        checked_ok(tests, needs, slots, p, c),
         needs_ok(tests, needs),
         0 <= c <= p.len(),
         p.len() < usize::MAX,
     ensures
-        all_ready(tests, needs, c, true, ordered, p) == all_pass(tests, ordered, p),
+        all_ready(tests, needs, c, true, slots, p) == all_pass(tests, slots, p),
 {
-    if all_ready(tests, needs, c, true, ordered, p) {
-        assert forall|i: int| 0 <= i < tests.len() implies #[trigger] eval(tests[i], ordered, p) by {
-            assert(ready_ok(tests[i], needs[i], c, p.len() as int, true, ordered, p));
+    if all_ready(tests, needs, c, true, slots, p) {
+        assert forall|i: int| 0 <= i < tests.len() implies #[trigger] eval(tests[i], slots, p) by {
+            assert(ready_ok(tests[i], needs[i], c, p.len() as int, true, slots, p));
             if needs[i] <= c {
-                lemma_checked_passes(tests, needs, ordered, p, c, p, i);
+                lemma_checked_passes(tests, needs, slots, p, c, p, i);
             }
         }
     }
-    if all_pass(tests, ordered, p) {
+    if all_pass(tests, slots, p) {
         assert forall|i: int| 0 <= i < tests.len() implies #[trigger] ready_ok(
             tests[i],
             needs[i],
             c,
             p.len() as int,
             true,
-            ordered,
+            slots,
             p,
         ) by {
-            assert(eval(tests[i], ordered, p));
+            assert(eval(tests[i], slots, p));
         }
     }
 }
 
 /// A ready test that fails on the placed prefix fails on every extension.
-proof fn lemma_prune(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<LVal>, c: int, q: Seq<LVal>)
+proof fn lemma_prune(tests: Seq<Test>, needs: Seq<usize>, slots: Seq<Val>, p: Seq<LVal>, c: int, q: Seq<LVal>)
     requires
         needs_ok(tests, needs),
-        !all_ready(tests, needs, c, false, ordered, p),
+        !all_ready(tests, needs, c, false, slots, p),
         p.len() < usize::MAX,
         agree(p, q, p.len() as int),
     ensures
-        !all_pass(tests, ordered, q),
+        !all_pass(tests, slots, q),
 {
     let i = choose|i: int|
         0 <= i < tests.len() && !#[trigger] ready_ok(
@@ -1440,11 +1454,11 @@ proof fn lemma_prune(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<
             c,
             p.len() as int,
             false,
-            ordered,
+            slots,
             p,
         );
     assert(extent(tests[i]) == needs[i]);
-    lemma_eval_local(tests[i], ordered, p, q, p.len() as int);
+    lemma_eval_local(tests[i], slots, p, q, p.len() as int);
 }
 
 // ===================================================================
@@ -1453,7 +1467,7 @@ proof fn lemma_prune(tests: Seq<Test>, needs: Seq<usize>, ordered: bool, p: Seq<
 
 // TRUSTED: vstd has no specification for `core::slice::from_ref`. This
 // wrapper only states its documented std behaviour (a one-element slice
-// aliasing `value`); production uses it at sequence.rs:756 and :760.
+// aliasing `value`); production uses it at sequence.rs:863 and :858.
 #[verifier::external_body]
 fn slice_from_ref<'a>(value: &'a Val) -> (r: &'a [Val])
     ensures
@@ -1462,7 +1476,7 @@ fn slice_from_ref<'a>(value: &'a Val) -> (r: &'a [Val])
     std::slice::from_ref(value)
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:750 fn segment_values.
+// Models crates/ferric-rules-core/src/sequence.rs:857 fn segment_values.
 fn segment_values<'a>(source: &Source, fact: &'a Fact) -> (r: Option<&'a [Val]>)
     ensures
         r matches Some(values) ==> seg_values(*source, *fact) == Some(values@),
@@ -1492,7 +1506,7 @@ fn segment_values<'a>(source: &Source, fact: &'a Fact) -> (r: Option<&'a [Val]>)
     }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:448 fn segment_extra.
+// Models crates/ferric-rules-core/src/sequence.rs:558 fn segment_extra.
 fn segment_extra(fields: &Vec<Field>, values: &[Val]) -> (r: Option<usize>)
     ensures
         r matches Some(e) ==> e + singles_from(fields@, 0) == values@.len() && (multis_from(
@@ -1532,7 +1546,7 @@ fn segment_extra(fields: &Vec<Field>, values: &[Val]) -> (r: Option<usize>)
     }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:459 fn is_last_capture:
+// Models crates/ferric-rules-core/src/sequence.rs:569 fn is_last_capture:
 // `fields[field + 1..].iter().all(|field| *field == Single)`.
 fn is_last_capture(fields: &Vec<Field>, field: usize) -> (r: bool)
     requires
@@ -1558,7 +1572,7 @@ fn is_last_capture(fields: &Vec<Field>, field: usize) -> (r: bool)
 }
 
 // Models the `split.lengths.clone()` a recording visitor makes (e.g.
-// crates/ferric-rules-core/src/rete.rs:3585, in fn sequence_matches).
+// crates/ferric-rules-core/src/rete.rs:2953, in fn sequence_matches).
 fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     ensures
         r@ == lengths@,
@@ -1579,7 +1593,7 @@ fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     out
 }
 
-/// A concrete `visit` callback (the `visit` argument of sequence.rs:277
+/// A concrete `visit` callback (the `visit` argument of sequence.rs:291
 /// fn search_with_prefix): records every match's capture lengths and, at
 /// every `Step`, how many matches preceded it. It breaks on a match when
 /// `stop_on_match` (as `admits` does) and on a step once `step_budget`
@@ -1614,8 +1628,8 @@ pub open spec fn visit_ok(pat: Pattern, fact: Fact, v0: Visitor, v1: Visitor, le
 
 impl Visitor {
     // Models the `SplitEvent::Match` arm of a caller's `visit` closure, e.g.
-    // crates/ferric-rules-core/src/sequence.rs:390 (in fn admits) and
-    // crates/ferric-rules-core/src/rete.rs:3578 (in fn sequence_matches).
+    // crates/ferric-rules-core/src/sequence.rs:444 (in fn admits) and
+    // crates/ferric-rules-core/src/rete.rs:2953 (in fn sequence_matches).
     pub fn on_match(&mut self, lengths: &Vec<usize>) -> (stop: bool)
         ensures
             final(self).matches@.len() == old(self).matches@.len() + 1,
@@ -1635,7 +1649,7 @@ impl Visitor {
     }
 
     // Models the `SplitEvent::Step` arm of a caller's `visit` closure, e.g.
-    // the work budget of crates/ferric-rules-core/src/snapshot.rs:529.
+    // the work budget of crates/ferric-rules-core/src/snapshot.rs:582.
     pub fn on_step(&mut self) -> (stop: bool)
         ensures
             final(self).matches@ == old(self).matches@,
@@ -1666,7 +1680,7 @@ pub open spec fn measure(segs: Seq<Segment>, s: int, f: int) -> int {
     width(segs) - fields_upto(segs, s) - f + segs.len() - s
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:467 struct Position.
+// Models crates/ferric-rules-core/src/sequence.rs:510 struct Position.
 pub struct Position {
     pub segment: usize,
     pub field: usize,
@@ -1675,7 +1689,7 @@ pub struct Position {
     pub checked: usize,
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:481 struct CaptureChoice.
+// Models crates/ferric-rules-core/src/sequence.rs:524 struct CaptureChoice.
 #[derive(Clone, Copy)]
 pub struct CaptureChoice {
     pub segment: usize,
@@ -1687,7 +1701,7 @@ pub struct CaptureChoice {
     pub captures: usize,
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:499 struct SplitSearch
+// Models crates/ferric-rules-core/src/sequence.rs:548 struct SplitSearch
 // (without the `prefix` filter, i.e. as used by `search`). `work` is ghost
 // instrumentation with no production counterpart: it counts the iterations
 // of `place_up_to_choice`'s loop, i.e. the search effort that the work-bound
@@ -1725,7 +1739,7 @@ pub open spec fn state_at<'a>(
     &&& (multis_from(segs[s].fields@, f) == 0 ==> e == 0)
     &&& 0 <= c <= p.len()
     &&& p.len() == fields_upto(segs, s) + f
-    &&& checked_ok(pat.tests@, needs, fact is Ordered, p, c)
+    &&& checked_ok(pat.tests@, needs, fact_slots(fact), p, c)
     &&& linked(pat, fact, lens, p, s, f, o)
 }
 
@@ -1894,7 +1908,7 @@ impl<'a> SplitSearch<'a> {
         )
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:518 fn ready_tests_pass
+    // Models crates/ferric-rules-core/src/sequence.rs:628 fn ready_tests_pass
     // (the `prefix` filter is absent, i.e. always true, as in `search`).
     fn ready_tests_pass(&self, checked: usize, complete: bool) -> (r: bool)
         requires
@@ -1905,7 +1919,7 @@ impl<'a> SplitSearch<'a> {
                 self.needs@,
                 checked as int,
                 complete,
-                self.split.ordered(),
+                self.split.slots(),
                 self.split.view_fields(),
             ),
     {
@@ -1925,7 +1939,7 @@ impl<'a> SplitSearch<'a> {
                         checked as int,
                         placed as int,
                         complete,
-                        self.split.ordered(),
+                        self.split.slots(),
                         p,
                     ),
             decreases self.tests().len() - i,
@@ -1941,7 +1955,7 @@ impl<'a> SplitSearch<'a> {
                     checked as int,
                     placed as int,
                     complete,
-                    self.split.ordered(),
+                    self.split.slots(),
                     p,
                 ));
                 return false;
@@ -2508,11 +2522,11 @@ proof fn lemma_at_end<'a>(
             pat, fact, sources, needs, p, lens, s, pat.segments@[s].fields@.len() as int, o, e, c,
         ),
     ensures
-        is_match(pat, fact, lens) == all_ready(pat.tests@, needs, c, true, fact is Ordered, p),
+        is_match(pat, fact, lens) == all_ready(pat.tests@, needs, c, true, fact_slots(fact), p),
         forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) && has_prefix(x, lens) ==> x == lens,
 {
     lemma_link_end(pat, fact, lens, p, s);
-    lemma_complete_check(pat.tests@, needs, fact is Ordered, p, c);
+    lemma_complete_check(pat.tests@, needs, fact_slots(fact), p, c);
     assert(lens + Seq::<usize>::empty() =~= lens);
     assert(project(pat, fact, lens + Seq::<usize>::empty()) == Some(p));
     assert forall|x: Seq<usize>| #[trigger]
@@ -2543,7 +2557,7 @@ proof fn lemma_dead_end<'a>(
         needs_ok(pat.tests@, needs),
         p.len() < usize::MAX,
         state_at(pat, fact, sources, needs, p, lens, s, f, o, e, c),
-        !all_ready(pat.tests@, needs, c, false, fact is Ordered, p),
+        !all_ready(pat.tests@, needs, c, false, fact_slots(fact), p),
     ensures
         forall|x: Seq<usize>| #[trigger] is_match(pat, fact, x) ==> !has_prefix(x, lens),
 {
@@ -2554,7 +2568,7 @@ proof fn lemma_dead_end<'a>(
             let q = proj_state(pat.segments@, fact, s, f, o, rest).unwrap();
             assert(project(pat, fact, lens + rest) == Some(p + q));
             assert(agree(p, p + q, p.len() as int));
-            lemma_prune(pat.tests@, needs, fact is Ordered, p, c, p + q);
+            lemma_prune(pat.tests@, needs, fact_slots(fact), p, c, p + q);
         }
     }
 }
@@ -2716,7 +2730,7 @@ proof fn lemma_measure_pos(segs: Seq<Segment>, s: int, f: int)
 // ===================================================================
 
 impl<'a> SplitSearch<'a> {
-    // Models crates/ferric-rules-core/src/sequence.rs:617 fn place_single.
+    // Models crates/ferric-rules-core/src/sequence.rs:727 fn place_single.
     fn place_single(&mut self, segment: usize, offset: usize)
         requires
             segment < old(self).sources@.len(),
@@ -2735,7 +2749,7 @@ impl<'a> SplitSearch<'a> {
         assert(self.split.view_fields() =~= old(self).split.view_fields().push(LVal::One(*value)));
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:623 fn place_capture.
+    // Models crates/ferric-rules-core/src/sequence.rs:733 fn place_capture.
     fn place_capture(&mut self, segment: usize, offset: usize, length: usize)
         requires
             segment < old(self).sources@.len(),
@@ -2762,7 +2776,7 @@ impl<'a> SplitSearch<'a> {
         assert(self.split.view_fields() =~= old(self).split.view_fields().push(LVal::Many(values@)));
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:535 fn next_choice. The
+    // Models crates/ferric-rules-core/src/sequence.rs:645 fn next_choice. The
     // `bool` is production's `is_break()`.
     fn next_choice(
         &mut self,
@@ -2906,7 +2920,7 @@ impl<'a> SplitSearch<'a> {
         (false, None)
     }
 
-    // Models crates/ferric-rules-core/src/sequence.rs:564 fn
+    // Models crates/ferric-rules-core/src/sequence.rs:613 fn
     // place_up_to_choice. The result is production's `is_break()`.
     fn place_up_to_choice(
         &mut self,
@@ -2941,7 +2955,7 @@ impl<'a> SplitSearch<'a> {
     {
         let ghost pat = *self.plan;
         let ghost fact = *self.split.fact;
-        let ghost ordered = self.split.ordered();
+        let ghost slots = self.split.slots();
         let ghost segs = self.segs();
         let ghost sources = self.sources@;
         let ghost needs = self.needs@;
@@ -2965,7 +2979,7 @@ impl<'a> SplitSearch<'a> {
                 plan == self.plan,
                 pat == *self.plan,
                 fact == *self.split.fact,
-                ordered == self.split.ordered(),
+                slots == self.split.slots(),
                 segs == self.segs(),
                 segs == old(self).segs(),
                 pat == *old(self).plan,
@@ -3059,7 +3073,7 @@ impl<'a> SplitSearch<'a> {
                 return false;
             }
             proof {
-                lemma_checked_advance(self.tests(), needs, ordered, p, checked as int);
+                lemma_checked_advance(self.tests(), needs, slots, p, checked as int);
                 lemma_at_capture(
                     pat, fact, sources, needs, p, lens, s, f, offset as int, extra as int,
                     checked as int,
@@ -3117,8 +3131,8 @@ pub open spec fn short_sources(pat: Pattern, fact: Fact) -> bool {
         }
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:277 fn search_with_prefix
-// with the always-true prefix filter, i.e. sequence.rs:262 fn search. The
+// Models crates/ferric-rules-core/src/sequence.rs:296 fn search_with_prefix
+// with the always-true prefix filter, i.e. sequence.rs:281 fn search. The
 // result is production's `ControlFlow::is_break()` paired with a ghost
 // component (erased; no production counterpart): the number of iterations of
 // `place_up_to_choice`'s loop that the search ran.
@@ -3226,7 +3240,7 @@ pub fn search(plan: &Pattern, fact: &Fact, visitor: &mut Visitor) -> (r: (bool, 
         assert forall|i0: int|
             0 <= i0 < search.tests().len() && search.needs@[i0] <= 0 implies #[trigger] eval(
             search.tests()[i0],
-            search.split.ordered(),
+            search.split.slots(),
             search.split.view_fields().take(0),
         ) by {
             assert(search.needs@[i0] == sat(extent(search.tests()[i0])));
@@ -3328,7 +3342,7 @@ proof fn lemma_seen_is_visited(pat: Pattern, fact: Fact, v0: Visitor, v: Visitor
 }
 
 /// Every matching split, in the order the search reports them.
-// Models crates/ferric-rules-core/src/sequence.rs:406 fn matches (the
+// Models crates/ferric-rules-core/src/sequence.rs:510 fn matches (the
 // collect-everything visitor over `search`).
 pub fn search_all(plan: &Pattern, fact: &Fact) -> (r: Vec<Vec<usize>>)
     requires
@@ -3364,7 +3378,7 @@ pub fn search_all(plan: &Pattern, fact: &Fact) -> (r: Vec<Vec<usize>>)
     visitor.matches
 }
 
-// Models crates/ferric-rules-core/src/sequence.rs:388 fn admits.
+// Models crates/ferric-rules-core/src/sequence.rs:492 fn admits.
 pub fn admits(plan: &Pattern, fact: &Fact) -> (r: bool)
     requires
         width(plan.segments@) < usize::MAX,
@@ -3451,7 +3465,7 @@ fn example_admits() {
         assert(proj_segs_from(segs, fact, 1, Seq::empty()) == Some(Seq::<LVal>::empty()));
         assert(project(pat, fact, lens) == Some(p + Seq::<LVal>::empty()));
         assert((p + Seq::<LVal>::empty())[0] == LVal::One(Val::Atom(7)));
-        assert(eval(pat.tests@[0], true, p + Seq::<LVal>::empty()));
+        assert(eval(pat.tests@[0], Seq::empty(), p + Seq::<LVal>::empty()));
         assert(is_match(pat, fact, lens));
     }
     assert(short_sources(pat, fact));
@@ -3476,7 +3490,7 @@ fn example_admits() {
                     let p = (seq![LVal::One(others[0])] + tail.0) + q;
                     assert(project(pat, rejected, lens) == Some(p));
                     assert(p[0] == LVal::One(Val::Atom(9)));
-                    assert(!eval(pat.tests@[0], true, p));
+                    assert(!eval(pat.tests@[0], Seq::empty(), p));
                 }
             }
         }

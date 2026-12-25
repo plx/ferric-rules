@@ -1,0 +1,17 @@
+; If several patterns start a field with a variable, a constraint refers to the last of
+; them and a test CE to the first, so these two make different joins.
+(deffacts data (go 1) (go 2) (n 1) (n 2) (m 2) (p 1) (l 1) (r 2 1))
+(defrule constraint (go 1) (l ?x) (p ?x) (m ?u&:(neq ?u ?x)) (n ?v)
+  => (printout t "constraint " ?v crlf))
+(defrule test-ce (go 1) (l ?x) (p ?x) (m ?u) (test (neq ?u ?x)) (n ?v)
+  => (printout t "test-ce " ?v crlf))
+(defrule first (go 1) (l ?x) (p ?y&?x) (m ?u&:(neq ?u ?x)) (n ?v)
+  => (printout t "first " ?v crlf))
+(defrule last (go 1) (l ?x) (p ?y&?x) (m ?u) (test (neq ?u ?y)) (n ?v)
+  => (printout t "last " ?v crlf))
+(defrule again (go 2) (l ?x) (r ?u ?x) (test (> ?u ?x)) (n ?v)
+  => (printout t "again " ?v crlf))
+(defrule again-by-other-name (go 2) (l ?x) (r ?u ?y&?x) (test (> ?u ?x)) (n ?v)
+  => (printout t "again-by-other-name " ?v crlf))
+(defrule its-own (go 2) (l ?x) (r ?u ?y&?x) (test (> ?u ?y)) (n ?v)
+  => (printout t "its-own " ?v crlf))

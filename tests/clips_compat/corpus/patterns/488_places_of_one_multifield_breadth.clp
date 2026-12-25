@@ -1,0 +1,21 @@
+; CLIPS does not tell `(k ?x $?)` from `(k $? ?x)`. A match enters the conditions of
+; all these rules in one turn, newest first, although each place of the `$?` needs
+; another view of the fact.
+(deftemplate t (multislot s) (multislot m))
+(defrule k1 (exists (k ?x $?) (test (numberp ?x))) => (printout t "k1" crlf))
+(defrule k2 (exists (k $? ?z) (test (numberp ?z))) => (printout t "k2" crlf))
+(defrule k3 (exists (k ?x $?) (test (integerp ?x))) => (printout t "k3" crlf))
+(defrule l1 (exists (l $? ?z) (test (> ?z 5))) => (printout t "l1" crlf))
+(defrule l2 (l $? ?z) => (printout t "l2 " ?z crlf))
+(defrule l3 (exists (l ? $?) (test (> 2 1))) => (printout t "l3" crlf))
+(defrule m1 (not (and (m $? ?z) (test (oddp (+ ?z ?z))))) (m $? ?) => (printout t "m1" crlf))
+(defrule m2 (exists (m ? $?) (test (> 2 1))) => (printout t "m2" crlf))
+(defrule n1 (exists (n ?x $?)) => (printout t "n1" crlf))
+(defrule n2 (exists (n ?x $?)) (test (> 2 1)) => (printout t "n2" crlf))
+(defrule n3 (exists (n $? ?x)) => (printout t "n3" crlf))
+(defrule n4 (not (n $? ?x)) => (printout t "n4" crlf))
+(defrule n5 (not (n ?x $?)) (test (> 2 1)) => (printout t "n5" crlf))
+(defrule n6 (not (n ?x $?)) => (printout t "n6" crlf))
+(defrule t1 (exists (t (m $? ?x&:(> ?x 1)))) => (printout t "t1" crlf))
+(defrule t2 (exists (t (s $?) (m $? ?x&:(> ?x 1)))) => (printout t "t2" crlf))
+(defrule t3 (exists (t (m $? ?x&:(> ?x 1)))) (test (> 2 1)) => (printout t "t3" crlf))

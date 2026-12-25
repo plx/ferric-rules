@@ -28,7 +28,8 @@
 //!   (any indexes) pass `validate_conditions`.
 //! * `maximum_new_beta_nodes_counts_ncc_partners`: for zero to three
 //!   top-level (empty) NCCs or patterns, the beta-node demand is the
-//!   terminal plus two nodes per NCC or one per pattern.
+//!   terminal plus two nodes per NCC or one per pattern, and two nodes for an
+//!   empty LHS.
 //!
 //! Harness technique and bounds: inputs live in stack arrays, every list
 //! length is concrete (a loop over the lengths), every list holds a single
@@ -65,8 +66,8 @@
 //!   pattern on an empty `AlphaNetwork` (no `ReteNetwork` involved) ran out
 //!   of memory after 350 s (fresh `FxHashMap` insertions for the entry node
 //!   and the path cache).
-//! * `ensure_join_node`, `compile_rule`, `compile_conditions`,
-//!   `install_condition_plan` and `remove_rules` need a `BetaNetwork` or a
+//! * The functions that find or create beta nodes, `compile_rule`,
+//!   `compile_conditions`, `install_condition_plan` and `remove_rules` need a `BetaNetwork` or a
 //!   `ReteNetwork`, which CBMC cannot build here (measured in the beta proof
 //!   module and in the end-to-end attempts summarized under "Known gaps" in
 //!   docs/verification.md: `BetaNetwork::new`'s single node-map
@@ -78,15 +79,19 @@
 //! verification/verus/core_compiler.rs: `validate_conditions` accepts exactly
 //! the specified condition trees of any shape and size (including the
 //! 64-node limit, reported with the rule's real node count, and acceptance
-//! implies every NCC is non-empty), variable reuse is reported exactly, `maximum_new_beta_nodes`
-//! is exact and bounds every installation, alpha paths and join nodes are
-//! shared exactly when their keys are equal and reused on recompilation, and
-//! the snapshot's alpha-cache and join-cache checks accept every compiled
-//! state. "Compiled networks pass `validate_consistency`" is not proved
-//! anywhere (neither on production code nor on the model).
+//! implies every NCC is non-empty), variable reuse is reported exactly,
+//! `maximum_new_beta_nodes` is exact and bounds every installation, alpha paths
+//! are shared exactly when their keys are equal, and the snapshot's checks of both
+//! caches accept every compiled state. Beta nodes are shared exactly when their
+//! keys and sequence plans are equal, apart from two exceptions that the model
+//! leaves out: a rule that reads no field of a pattern shares its node whatever the
+//! plan, and a rule with tens of thousands of variables can need a join of its own.
+//! "Compiled networks pass `validate_consistency`" is not proved anywhere (neither
+//! on production code nor on the model).
 
 use super::*;
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+use crate::symbol::SymbolId;
 
 /// The specification's reading of `CompileError::ResourceLimit`: which limit
 /// was hit (identified by the resource name's length, which differs for every
@@ -143,6 +148,7 @@ fn plain_pattern(negated: bool, exists: bool) -> CompilablePattern {
         path: None,
         walk: None,
         conditions: Vec::new(),
+        join_key: None,
     }
 }
 
@@ -240,15 +246,27 @@ fn top_level_predicates_are_accepted() {
     for n in 0..4_usize {
         let predicates = [
             CompilableCondition::Predicate {
-                condition_index: kani::any(),
+                condition: MatchCondition {
+                    index: kani::any(),
+                    key: None,
+                    variables: Vec::new(),
+                },
                 own_join: kani::any(),
             },
             CompilableCondition::Predicate {
-                condition_index: kani::any(),
+                condition: MatchCondition {
+                    index: kani::any(),
+                    key: None,
+                    variables: Vec::new(),
+                },
                 own_join: kani::any(),
             },
             CompilableCondition::Predicate {
-                condition_index: kani::any(),
+                condition: MatchCondition {
+                    index: kani::any(),
+                    key: None,
+                    variables: Vec::new(),
+                },
                 own_join: kani::any(),
             },
         ];
@@ -345,16 +363,17 @@ fn maximum_new_beta_nodes_counts_ncc_partners() {
             CompilableCondition::Ncc(Vec::new()),
             CompilableCondition::Ncc(Vec::new()),
         ];
-        // The terminal, plus an NCC node and its partner per NCC.
-        assert_eq!(maximum_new_beta_nodes(&nccs[..n]), 1 + 2 * n);
+        // The terminal, plus an NCC node and its partner per NCC, or the node of
+        // an empty LHS.
+        assert_eq!(maximum_new_beta_nodes(&nccs[..n]), 1 + (2 * n).max(1));
         std::mem::forget(nccs);
         let patterns = [
             CompilableCondition::Pattern(plain_pattern(kani::any(), kani::any())),
             CompilableCondition::Pattern(plain_pattern(kani::any(), kani::any())),
             CompilableCondition::Pattern(plain_pattern(kani::any(), kani::any())),
         ];
-        // The terminal, plus one node per pattern.
-        assert_eq!(maximum_new_beta_nodes(&patterns[..n]), 1 + n);
+        // The same with one node per pattern.
+        assert_eq!(maximum_new_beta_nodes(&patterns[..n]), 1 + n.max(1));
         std::mem::forget(patterns);
     }
 }

@@ -37,10 +37,20 @@ pub struct EngineConfig {
         serde(default = "default_max_action_loop_iterations")
     )]
     pub max_action_loop_iterations: usize,
-    /// Maximum number of partial matches held at a time, counted as the tokens
-    /// of the match network, the activations on the agenda, and the facts that a
-    /// `not` or `exists` lists for a token. `None`, the default, sets no limit,
-    /// like CLIPS.
+    /// Maximum number of partial matches held at a time. `None`, the default, sets
+    /// no limit, like CLIPS. These count:
+    ///
+    /// - the tokens of the match network and the activations on the agenda;
+    /// - the facts that a `not` or `exists` lists for a token;
+    /// - the tokens and the results that a `not` or `exists` over several conditions
+    ///   lists;
+    /// - the matches that a pattern with multifields keeps if it has a constraint
+    ///   that calls a function with its own fields only, if it stands in a `not` or
+    ///   `exists` and has a test CE or any constraint that calls a function, or if a
+    ///   comparison of its fields is an error for some values. That is one with `<`,
+    ///   `<=`, `>`, `>=`, `<>` or `!=`, or one with `eq`, `neq` or `=(...)` and a sum
+    ///   such as `(+ ?x 1)`, in a constraint or, with a variable of an earlier
+    ///   pattern, in a test CE after the pattern.
     ///
     /// A few conditions can match in more ways than fit in memory: three
     /// patterns that share no variable match a thousand facts each in a billion

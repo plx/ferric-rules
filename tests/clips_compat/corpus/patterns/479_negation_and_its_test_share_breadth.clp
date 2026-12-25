@@ -1,0 +1,13 @@
+; A test CE after a negated or existential condition belongs to its join.
+(defrule start (declare (salience 10)) => (set-strategy breadth))
+(defrule n1 (a ?x) (not (b ?x)) => (printout t "n1 " ?x crlf))
+(defrule n2 (a ?x) (not (b ?x)) (test (> ?x 1)) => (printout t "n2 " ?x crlf))
+(defrule n3 (a ?y) (not (b ?y)) (c) => (printout t "n3 " ?y crlf))
+(defrule n4 (a ?y) (not (b ?y)) (test (> ?y 1)) (c) => (printout t "n4 " ?y crlf))
+(defrule e1 (a ?x) (exists (d ?)) (test (> ?x 1)) => (printout t "e1 " ?x crlf))
+(defrule e2 (a ?x) (exists (d ?)) => (printout t "e2 " ?x crlf))
+(defrule e3 (a ?z) (exists (d ?)) (test (> ?z 1)) (c) => (printout t "e3 " ?z crlf))
+(defrule g1 (a ?x) (not (and (b ?x) (d ?))) (test (> ?x 1)) => (printout t "g1 " ?x crlf))
+(defrule g2 (a ?x) (not (and (b ?x) (d ?))) => (printout t "g2 " ?x crlf))
+(defrule g3 (a ?z) (not (and (b ?z) (d ?))) (test (> ?z 1)) => (printout t "g3 " ?z crlf))
+(deffacts f (c) (d 1) (d 2) (a 1) (a 2) (a 3) (b 3))

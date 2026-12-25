@@ -127,8 +127,7 @@ fn escaped_shared_values_survive_concurrent_engine_use_and_destruction() {
                 .token_store
                 .get(activation.token)
                 .unwrap()
-                .bindings
-                .as_ref()
+                .values
                 .iter()
                 .flatten()
                 .cloned()

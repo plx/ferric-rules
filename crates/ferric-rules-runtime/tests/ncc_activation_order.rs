@@ -196,7 +196,7 @@ fn primary_result_migration_matches_reference_before_after_and_between_parents()
 }
 
 #[test]
-fn one_shared_subnetwork_result_unblocks_every_ncc_partner() {
+fn one_result_of_a_shared_group_unblocks_every_rule() {
     let mut engine = Engine::with_rules(
         "(deffacts seed (item 1) (blocker) (other))
       (defrule r1 (item ?x) (not (and (blocker) (other))) => (printout t r1 crlf))
@@ -205,11 +205,8 @@ fn one_shared_subnetwork_result_unblocks_every_ncc_partner() {
     )
     .unwrap();
     assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 3);
-    // Identical NCC nodes are not shared yet, so their relative tie order is
-    // outside this regression. Every partner must still receive the removal.
-    let mut fired: Vec<_> = engine.get_output("t").unwrap().lines().collect();
-    fired.sort_unstable();
-    assert_eq!(fired, ["r1", "r2"]);
+    // The order of CLIPS 6.30.
+    assert_eq!(engine.get_output("t"), Some("r1\nr2\n"));
     engine.rete().debug_assert_consistency();
 }
 
@@ -284,15 +281,13 @@ fn nested_and_overlapping_ncc_paths_settle_before_rule_firing() {
 }
 
 #[test]
-fn multi_exists_retains_current_topology_ties_and_correlated_completion_order() {
-    // Simple multi-pattern exists is still represented by two embedded NCCs.
-    // CLIPS emits 1,2,3 for the first case; changing that pre-existing topology
-    // boundary is separate from #400's blocker and successor chronology fixes.
+fn exists_group_passes_on_the_matches_that_a_result_concerns_newest_first() {
+    // The outputs are those of CLIPS 6.30 with the depth strategy.
     for (source, output) in [
         (
             "(deffacts seed (item 1) (item 2) (item 3) (blocker) (other))
           (defrule r (item ?x) (exists (blocker) (other)) => (printout t ?x crlf))",
-            "3\n2\n1\n",
+            "1\n2\n3\n",
         ),
         (
             "(deffacts seed (key a) (key c) (sym a) (sym b) (sym d) (marker))

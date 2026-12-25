@@ -1,26 +1,50 @@
-//! NCC (Negated Conjunctive Condition) memory: tracks subnetwork results for NCC nodes.
+//! NCC (Negated Conjunctive Condition) memory: which subnetwork result holds
+//! which partial match.
 //!
 //! In Rete, NCC implements `(not (and (pattern1) (pattern2) ...))` by building
 //! a "subnetwork" of join nodes that evaluate the conjunction. An NCC node in
-//! the main beta network watches the subnetwork's results:
+//! the main beta network watches the subnetwork's results. While there is one for
+//! a parent token, the node does not pass the token on. `(exists (and ...))` uses
+//! the same node the other way round: a result lets the token pass.
 //!
-//! - When a parent token enters the NCC node, we check the subnetwork results
-//! - If NO results exist for this parent (result count = 0), the token is
-//!   "unblocked" and propagates downstream via a pass-through token
-//! - If ANY results exist (count > 0), the token is "blocked" and does not propagate
+//! ## Groups
 //!
-//! When subnetwork results are added/removed, we update the result count:
-//! - Count transitions 0→N: block the parent (retract its pass-through)
-//! - Count transitions N→0: unblock the parent (create pass-through)
+//! The memory follows the right memory and the block lists of CLIPS's join from
+//! the right (`drive.c`, `retract.c`). There a result concerns every parent token
+//! that agrees with it on the variables which the conjunction reads, not only the
+//! one it extends. Parent tokens and results that agree on these variables form a
+//! group.
+//!
+//! ## Held and open tokens
+//!
+//! A parent token is either open or held by one result of its group. A new parent
+//! token goes to the oldest result, and a new result is offered to the open parent
+//! tokens, the newest first. When a result that holds tokens goes away, they are
+//! released in the opposite order: each is held by the next younger result, or it
+//! is open again if there is none.
+//!
+//! So the oldest result holds all of them, unless test CEs follow the condition.
+//! While these fail, a parent token can be open although there are results. Any of
+//! them can hold it later, when the test CEs pass.
+//!
+//! A parent token is barred if the test CEs will never let it pass. It takes no
+//! part in this any more and belongs to no group.
 //!
 //! ## NCC partner
 //!
 //! The NCC partner node sits at the bottom of the subnetwork. When a token
-//! reaches the partner, it signals the NCC node to increment the result count
-//! for the corresponding parent token.
+//! reaches the partner, it is a new result of the NCC node.
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use slotmap::SlotMap;
+use smallvec::SmallVec;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+use crate::binding::ValueRef;
 use crate::ordered_set::OrderedSet;
 use crate::token::TokenId;
 
@@ -29,33 +53,231 @@ use crate::token::TokenId;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NccMemoryId(pub u32);
 
-/// NCC memory tracks the relationship between parent tokens and subnetwork results.
+/// What the tokens of a group agree on: the value of each variable that the
+/// conjunction reads from the partial match before it, or nothing if it has no value.
 ///
-/// For each parent token entering the NCC node, we track how many subnetwork
-/// result tokens exist. When the count is 0, the parent token is "unblocked"
-/// and has a pass-through token propagated downstream. When count > 0, the
-/// parent is "blocked."
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+/// The values belong to the partial matches. No group copies them, and only the first
+/// one hashes them.
+#[derive(Clone, Debug, Default)]
+pub struct NccGroupKey {
+    values: KeyValues,
+    hash: u64,
+}
+
+/// Most groups read one variable or none.
+#[derive(Clone, Debug, Default)]
+enum KeyValues {
+    #[default]
+    None,
+    One(Option<ValueRef>),
+    Many(Arc<[Option<ValueRef>]>),
+}
+
+impl NccGroupKey {
+    pub(crate) fn values(&self) -> &[Option<ValueRef>] {
+        match &self.values {
+            KeyValues::None => &[],
+            KeyValues::One(value) => std::slice::from_ref(value),
+            KeyValues::Many(values) => values,
+        }
+    }
+
+    pub(crate) fn stored_hash(&self) -> u64 {
+        self.hash
+    }
+
+    /// Whether two keys are clones of one another.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        matches!(
+            (&self.values, &other.values),
+            (KeyValues::Many(a), KeyValues::Many(b)) if Arc::ptr_eq(a, b)
+        )
+    }
+}
+
+impl FromIterator<Option<ValueRef>> for NccGroupKey {
+    fn from_iter<I: IntoIterator<Item = Option<ValueRef>>>(values: I) -> Self {
+        let values: SmallVec<[Option<ValueRef>; 1]> = values.into_iter().collect();
+        let mut state = rustc_hash::FxHasher::default();
+        for value in &values {
+            value
+                .as_ref()
+                .map(ValueRef::structural_hash)
+                .hash(&mut state);
+        }
+        let mut values = values;
+        let values = match values.len() {
+            0 => KeyValues::None,
+            1 => KeyValues::One(values.pop().flatten()),
+            _ => KeyValues::Many(values.into_vec().into()),
+        };
+        Self {
+            values,
+            hash: state.finish(),
+        }
+    }
+}
+
+impl PartialEq for NccGroupKey {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |pair: (&Option<ValueRef>, &Option<ValueRef>)| match pair {
+            (Some(a), Some(b)) => a.is(b) || a.structural_eq(b),
+            (None, None) => true,
+            _ => false,
+        };
+        let (values, others) = (self.values(), other.values());
+        self.hash == other.hash
+            && values.len() == others.len()
+            && (self.is(other) || values.iter().zip(others).all(same))
+    }
+}
+
+impl Eq for NccGroupKey {}
+
+slotmap::new_key_type! {
+    /// Identifies a group within an [`NccMemory`].
+    pub(crate) struct NccGroupId;
+}
+
+/// A parent token that has reached the NCC node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NccParent {
+    /// Greater for a token that arrived later.
+    pub(crate) rank: u64,
+    /// The token that passes this one on, if there is one.
+    pub(crate) passed: Option<TokenId>,
+    /// Its group, unless it is barred.
+    pub(crate) group: Option<NccGroupId>,
+}
+
+/// The parent tokens that a result holds.
+///
+/// CLIPS links a parent token in front of those that a result holds already. When
+/// that result goes away, it hands them to the next one from the front on, which
+/// reverses their order. To do this at once for any number of them, they are in
+/// two sets: the first held first, they are `earlier` backwards and then `later`.
+#[derive(Default)]
+pub(crate) struct HeldTokens {
+    earlier: OrderedSet<TokenId>,
+    later: OrderedSet<TokenId>,
+}
+
+impl HeldTokens {
+    fn is_empty(&self) -> bool {
+        self.earlier.is_empty() && self.later.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.earlier.len() + self.later.len()
+    }
+
+    /// All of them, the first held first.
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = TokenId> + '_ {
+        self.earlier.iter().rev().chain(&self.later).copied()
+    }
+
+    fn contains(&self, parent: TokenId) -> bool {
+        self.later.contains(&parent) || self.earlier.contains(&parent)
+    }
+
+    pub(crate) fn push(&mut self, parent: TokenId) {
+        self.later.insert(parent);
+    }
+
+    pub(crate) fn remove(&mut self, parent: TokenId) -> bool {
+        self.later.remove(&parent) || self.earlier.remove(&parent)
+    }
+
+    /// Remove the one held last.
+    fn pop(&mut self) -> Option<TokenId> {
+        let last = self.iter().next_back()?;
+        self.remove(last);
+        Some(last)
+    }
+
+    /// Take over what another result held, the one held last first. Only the
+    /// shorter of the two sequences moves.
+    fn take_over(&mut self, mut other: Self) {
+        if self.len() < other.len() {
+            std::mem::swap(&mut other.earlier, &mut other.later);
+            for parent in self.iter().rev() {
+                other.earlier.insert(parent);
+            }
+            *self = other;
+        } else {
+            for parent in other.iter().rev() {
+                self.push(parent);
+            }
+        }
+    }
+}
+
+/// Snapshots have one sequence.
+#[cfg(feature = "serde")]
+impl serde::Serialize for HeldTokens {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.iter())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for HeldTokens {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self {
+            earlier: OrderedSet::default(),
+            later: OrderedSet::deserialize(deserializer)?,
+        })
+    }
+}
+
+/// Results and parent tokens that agree on what the conjunction reads.
+#[derive(Default)]
+pub(crate) struct NccGroup {
+    pub(crate) key: NccGroupKey,
+    /// Oldest first.
+    pub(crate) results: OrderedSet<TokenId>,
+    /// The parent tokens that no result holds, in no order that matters.
+    pub(crate) open: OrderedSet<TokenId>,
+}
+
+impl NccGroup {
+    fn is_empty(&self) -> bool {
+        self.results.is_empty() && self.open.is_empty()
+    }
+
+    /// The oldest result, or the next one after another, that is not `gone`.
+    fn next_result(&self, after: Option<TokenId>, gone: &HashSet<TokenId>) -> Option<TokenId> {
+        let mut next = match after {
+            Some(result) => self.results.after(&result),
+            None => self.results.iter().next().copied(),
+        };
+        while let Some(result) = next.filter(|result| gone.contains(result)) {
+            next = self.results.after(&result);
+        }
+        next
+    }
+}
+
+/// NCC memory: the parent tokens and subnetwork results of one NCC node.
+///
+/// It keeps track of who holds whom. What that means for the token that passes a
+/// parent token on is up to the node.
+///
+/// Only a token that enters needs its key. After that, the memory knows its group.
 pub struct NccMemory {
     pub id: NccMemoryId,
-    /// Parent token → count of subnetwork result tokens
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) result_count: HashMap<TokenId, usize>,
-    /// Subnetwork result token → NCC parent token it blocks.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) result_owner: HashMap<TokenId, TokenId>,
-    /// All results for each parent, oldest first, for constant-time migration.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) parent_results: HashMap<TokenId, OrderedSet<TokenId>>,
-    /// The one result currently responsible for blocking each parent.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) primary_result: HashMap<TokenId, TokenId>,
-    /// Chronology of primary-blocker assignment, shared across the network.
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) block_order: HashMap<TokenId, u64>,
-    /// Parent token → pass-through token (when unblocked, count == 0)
-    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
-    pub(crate) unblocked: HashMap<TokenId, TokenId>,
+    pub(crate) parents: HashMap<TokenId, NccParent>,
+    /// All results with their groups.
+    results: HashMap<TokenId, NccGroupId>,
+    pub(crate) groups: SlotMap<NccGroupId, NccGroup>,
+    /// The groups by the hashes of their keys.
+    keys: HashMap<u64, SmallVec<[NccGroupId; 1]>>,
+    /// The results that hold parent tokens.
+    pub(crate) held: HashMap<TokenId, HeldTokens>,
+    /// The results that are gone, but have yet to release what they held. Empty between
+    /// two operations on the network.
+    gone: HashSet<TokenId>,
+    pub(crate) next_rank: u64,
 }
 
 impl NccMemory {
@@ -64,202 +286,254 @@ impl NccMemory {
     pub fn new(id: NccMemoryId) -> Self {
         Self {
             id,
-            result_count: HashMap::default(),
-            result_owner: HashMap::default(),
-            parent_results: HashMap::default(),
-            primary_result: HashMap::default(),
-            block_order: HashMap::default(),
-            unblocked: HashMap::default(),
+            parents: HashMap::default(),
+            results: HashMap::default(),
+            groups: SlotMap::with_key(),
+            keys: HashMap::default(),
+            held: HashMap::default(),
+            gone: HashSet::default(),
+            next_rank: 0,
         }
     }
 
-    /// Increment the result count for a parent token.
-    ///
-    /// Returns the new count.
-    pub fn increment_results(&mut self, parent_token_id: TokenId) -> usize {
-        let count = self.result_count.entry(parent_token_id).or_insert(0);
-        *count += 1;
-        *count
+    /// The group with a key, which is new if there is none.
+    fn group_with(&mut self, key: NccGroupKey) -> NccGroupId {
+        let known = self.keys.entry(key.hash).or_default();
+        let groups = &self.groups;
+        if let Some(&group) = known.iter().find(|&&group| groups[group].key == key) {
+            return group;
+        }
+        let group = self.groups.insert(NccGroup {
+            key,
+            ..NccGroup::default()
+        });
+        known.push(group);
+        group
     }
 
-    /// Add a concrete subnetwork result token for a parent token.
-    ///
-    /// `order` is the network-wide attachment sequence, used only when this
-    /// result becomes the parent's first support. Later supports retain it.
-    ///
-    /// Returns `(old_count, new_count)` for the parent token.
-    pub fn add_result(
-        &mut self,
-        parent_token_id: TokenId,
-        result_token_id: TokenId,
-        order: u64,
-    ) -> (usize, usize) {
-        if let Some(existing_parent) = self.result_owner.get(&result_token_id) {
-            let current = self.result_count(*existing_parent);
-            return (current, current);
-        }
-
-        let old_count = self.result_count(parent_token_id);
-        let new_count = self.increment_results(parent_token_id);
-        self.result_owner.insert(result_token_id, parent_token_id);
-        self.parent_results
-            .entry(parent_token_id)
-            .or_default()
-            .insert(result_token_id);
-        if old_count == 0 {
-            self.primary_result.insert(parent_token_id, result_token_id);
-            self.block_order.insert(parent_token_id, order);
-        }
-        (old_count, new_count)
-    }
-
-    /// Decrement the result count for a parent token.
-    ///
-    /// Returns the new count. Caller should check if count went to 0 (unblocked).
-    pub fn decrement_results(&mut self, parent_token_id: TokenId) -> usize {
-        if let Some(count) = self.result_count.get_mut(&parent_token_id) {
-            if *count > 0 {
-                *count -= 1;
+    /// Forget a group if it has become empty.
+    fn drop_if_empty(&mut self, id: NccGroupId) {
+        let empty = self.groups.get(id).filter(|group| group.is_empty());
+        let Some(hash) = empty.map(|group| group.key.hash) else {
+            return;
+        };
+        self.groups.remove(id);
+        if let Some(known) = self.keys.get_mut(&hash) {
+            known.retain(|group| *group != id);
+            if known.is_empty() {
+                self.keys.remove(&hash);
             }
-            let new_count = *count;
-            if new_count == 0 {
-                self.result_count.remove(&parent_token_id);
+        }
+    }
+
+    fn group_of_parent(&self, parent: TokenId) -> Option<&NccGroup> {
+        self.groups.get(self.parents.get(&parent)?.group?)
+    }
+
+    fn group_of_result(&self, result: TokenId) -> Option<&NccGroup> {
+        self.groups.get(*self.results.get(&result)?)
+    }
+
+    /// Add a parent token, which is open at first. Returns the oldest result of
+    /// its group.
+    pub fn enter(&mut self, key: NccGroupKey, parent: TokenId) -> Option<TokenId> {
+        let id = self.group_with(key);
+        let entered = NccParent {
+            rank: self.next_rank,
+            passed: None,
+            group: Some(id),
+        };
+        self.next_rank += 1;
+        self.parents.insert(parent, entered);
+        let group = &mut self.groups[id];
+        group.open.insert(parent);
+        group.next_result(None, &self.gone)
+    }
+
+    /// The next younger result of the same group.
+    #[must_use]
+    pub fn next_result(&self, result: TokenId) -> Option<TokenId> {
+        self.group_of_result(result)?
+            .next_result(Some(result), &self.gone)
+    }
+
+    /// Whether a parent token has reached the node.
+    #[must_use]
+    pub fn has_entered(&self, parent: TokenId) -> bool {
+        self.parents.contains_key(&parent)
+    }
+
+    /// Add a result. Returns the open parent tokens of its group, newest first.
+    pub fn add_result(&mut self, key: NccGroupKey, result: TokenId) -> SmallVec<[TokenId; 4]> {
+        let id = self.group_with(key);
+        self.results.insert(result, id);
+        let group = &mut self.groups[id];
+        group.results.insert(result);
+        let mut open: SmallVec<[TokenId; 4]> = group.open.iter().copied().collect();
+        if open.len() > 1 {
+            open.sort_unstable_by_key(|parent| std::cmp::Reverse(self.parents[parent].rank));
+        }
+        open
+    }
+
+    /// Whether a parent token is open.
+    #[must_use]
+    pub fn is_open(&self, parent: TokenId) -> bool {
+        self.group_of_parent(parent)
+            .is_some_and(|group| group.open.contains(&parent))
+    }
+
+    /// Let a result of its group hold an open parent token.
+    pub fn hold(&mut self, parent: TokenId, result: TokenId) {
+        let id = self.parents.get(&parent).and_then(|parent| parent.group);
+        if let Some(group) = id.and_then(|id| self.groups.get_mut(id)) {
+            if group.results.contains(&result) && group.open.remove(&parent) {
+                self.held.entry(result).or_default().push(parent);
             }
-            new_count
+        }
+    }
+
+    /// Take an open parent token that has not passed out of its group for good.
+    pub fn bar(&mut self, parent: TokenId) {
+        let Some(entered) = self.parents.get_mut(&parent) else {
+            return;
+        };
+        let Some(id) = entered.group.filter(|_| entered.passed.is_none()) else {
+            return;
+        };
+        if self.groups[id].open.remove(&parent) {
+            entered.group = None;
+            self.drop_if_empty(id);
+        }
+    }
+
+    /// Remove a result. Returns whether it held parent tokens. Until
+    /// [`release_next`](Self::release_next) settles them, they are neither open nor
+    /// held by a result that counts. Nothing changes if that is still to come for a
+    /// result that has been removed before.
+    pub fn remove_result(&mut self, result: TokenId) -> bool {
+        let Some(&id) = self.results.get(&result) else {
+            return false;
+        };
+        let holds = self.held.contains_key(&result) || self.gone.contains(&result);
+        if holds {
+            self.gone.insert(result);
         } else {
-            0
+            self.forget_result(id, result);
         }
+        holds
     }
 
-    /// Remove a concrete subnetwork result token.
-    ///
-    /// `replacement_order` records a fresh attachment when the removed result
-    /// was primary and another support survives; other removals ignore it.
-    ///
-    /// Returns `(parent_token_id, new_count)` if the token was tracked.
-    pub fn remove_result(
-        &mut self,
-        result_token_id: TokenId,
-        replacement_order: u64,
-    ) -> Option<(TokenId, usize)> {
-        let removed = self.remove_result_support(result_token_id)?;
-        if self.primary_result.get(&removed.0) == Some(&result_token_id) {
-            self.reassign_primary(removed.0, replacement_order);
-        }
-        Some(removed)
+    fn forget_result(&mut self, id: NccGroupId, result: TokenId) {
+        self.results.remove(&result);
+        self.groups[id].results.remove(&result);
+        self.drop_if_empty(id);
     }
 
-    /// Remove support before settling primary transitions for a whole cascade.
-    pub(crate) fn remove_result_support(
-        &mut self,
-        result_token_id: TokenId,
-    ) -> Option<(TokenId, usize)> {
-        let parent_token_id = self.result_owner.remove(&result_token_id)?;
-        if let Some(results) = self.parent_results.get_mut(&parent_token_id) {
-            results.remove(&result_token_id);
-            if results.is_empty() {
-                self.parent_results.remove(&parent_token_id);
+    /// Settle the parent tokens that a removed result held. The next younger result
+    /// holds all of them now if there is one. Otherwise the one held last is open
+    /// again and returned; the caller repeats this until none is left.
+    pub fn release_next(&mut self, result: TokenId) -> Option<TokenId> {
+        if !self.gone.contains(&result) {
+            return None;
+        }
+        let id = *self.results.get(&result)?;
+        let group = &mut self.groups[id];
+        if let Some(next) = group.next_result(Some(result), &self.gone) {
+            if let Some(held) = self.held.remove(&result) {
+                self.held.entry(next).or_default().take_over(held);
+            }
+        } else if let Some(held) = self.held.get_mut(&result) {
+            let last = held.pop();
+            if held.is_empty() {
+                self.held.remove(&result);
+            }
+            if let Some(parent) = last {
+                group.open.insert(parent);
+                return Some(parent);
             }
         }
-        let new_count = self.decrement_results(parent_token_id);
-        Some((parent_token_id, new_count))
+        self.gone.remove(&result);
+        self.forget_result(id, result);
+        None
     }
 
-    /// Choose the oldest surviving result; return false when the parent unblocks.
-    pub(crate) fn reassign_primary(&mut self, parent: TokenId, order: u64) -> bool {
-        if let Some(result) = self
-            .parent_results
-            .get(&parent)
-            .and_then(|results| results.iter().next())
-            .copied()
-        {
-            self.primary_result.insert(parent, result);
-            self.block_order.insert(parent, order);
-            true
-        } else {
-            self.primary_result.remove(&parent);
-            self.block_order.remove(&parent);
-            false
+    /// Whether a result holds parent tokens.
+    pub(crate) fn is_holder(&self, result: TokenId) -> bool {
+        self.held.contains_key(&result)
+    }
+
+    /// The result that holds a parent token, if it is gone and no other one can take over
+    /// from it.
+    pub(crate) fn released_by(&self, parent: TokenId) -> Option<TokenId> {
+        let group = self.group_of_parent(parent)?;
+        let mut results = group.results.iter().copied();
+        let holds = |result: &TokenId| self.held.get(result).is_some_and(|it| it.contains(parent));
+        let holder = results.find(holds)?;
+        let released =
+            self.gone.contains(&holder) && group.next_result(Some(holder), &self.gone).is_none();
+        released.then_some(holder)
+    }
+
+    /// The parent tokens that a result holds, in the order in which it releases them.
+    pub(crate) fn releases(&self, result: TokenId) -> impl Iterator<Item = TokenId> + '_ {
+        let held = self.held.get(&result);
+        held.into_iter().flat_map(|held| held.iter().rev())
+    }
+
+    /// Record the token that passes a parent token on.
+    pub fn set_passed(&mut self, parent: TokenId, passed: TokenId) {
+        if let Some(parent) = self.parents.get_mut(&parent) {
+            parent.passed = Some(passed);
         }
     }
 
-    pub(crate) fn block_orders(&self) -> impl Iterator<Item = &u64> {
-        self.block_order.values()
-    }
-
-    pub(crate) fn block_orders_mut(&mut self) -> impl Iterator<Item = &mut u64> {
-        self.block_order.values_mut()
-    }
-
-    /// Get the current result count for a parent token.
-    ///
-    /// Returns 0 if the parent token is not tracked.
+    /// The token that passes a parent token on.
     #[must_use]
-    pub fn result_count(&self, parent_token_id: TokenId) -> usize {
-        self.result_count
-            .get(&parent_token_id)
-            .copied()
-            .unwrap_or(0)
+    pub fn passed(&self, parent: TokenId) -> Option<TokenId> {
+        self.parents.get(&parent)?.passed
     }
 
-    /// Record a parent token as unblocked with its pass-through token.
-    pub fn set_unblocked(&mut self, parent_token_id: TokenId, passthrough_token_id: TokenId) {
-        self.unblocked.insert(parent_token_id, passthrough_token_id);
-    }
-
-    /// Get the pass-through token for an unblocked parent token.
-    #[must_use]
-    pub fn get_passthrough(&self, parent_token_id: TokenId) -> Option<TokenId> {
-        self.unblocked.get(&parent_token_id).copied()
-    }
-
-    /// Remove the unblocked entry for a parent token.
-    ///
-    /// Returns the pass-through token ID if it was unblocked.
-    pub fn remove_unblocked(&mut self, parent_token_id: TokenId) -> Option<TokenId> {
-        self.unblocked.remove(&parent_token_id)
-    }
-
-    /// Check if a parent token is currently blocked.
-    ///
-    /// A parent is blocked if it has a non-zero result count.
-    #[must_use]
-    pub fn is_blocked(&self, parent_token_id: TokenId) -> bool {
-        self.result_count(parent_token_id) > 0
+    /// Forget the token that passes a parent token on, and return it.
+    pub fn take_passed(&mut self, parent: TokenId) -> Option<TokenId> {
+        self.parents.get_mut(&parent)?.passed.take()
     }
 
     /// Remove all tracking for a parent token (cleanup on parent retraction).
-    pub fn remove_parent_token(&mut self, parent_token_id: TokenId) {
-        self.result_count.remove(&parent_token_id);
-        if let Some(results) = self.parent_results.remove(&parent_token_id) {
-            for result in &results {
-                self.result_owner.remove(result);
+    pub fn remove_parent(&mut self, parent: TokenId) {
+        let Some(id) = self.parents.remove(&parent).and_then(|it| it.group) else {
+            return;
+        };
+        let group = &mut self.groups[id];
+        if !group.open.remove(&parent) {
+            // Without test CEs the oldest result holds all tokens. With them, the
+            // test CEs have failed for this one with the results that are older
+            // than its own.
+            let mut results = group.results.iter();
+            let held = &mut self.held;
+            let holder = results.find(|&it| held.get_mut(it).is_some_and(|it| it.remove(parent)));
+            if let Some(result) = holder.filter(|&result| held[result].is_empty()) {
+                held.remove(result);
             }
         }
-        self.primary_result.remove(&parent_token_id);
-        self.block_order.remove(&parent_token_id);
-        self.unblocked.remove(&parent_token_id);
+        self.drop_if_empty(id);
     }
 
     /// Clear all state from this NCC memory.
     pub fn clear(&mut self) {
-        self.result_count.clear();
-        self.result_owner.clear();
-        self.parent_results.clear();
-        self.primary_result.clear();
-        self.block_order.clear();
-        self.unblocked.clear();
+        self.parents.clear();
+        self.results.clear();
+        self.groups.clear();
+        self.keys.clear();
+        self.held.clear();
+        self.gone.clear();
+        self.next_rank = 0;
     }
 
     /// Check if the NCC memory has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.result_count.is_empty()
-            && self.result_owner.is_empty()
-            && self.unblocked.is_empty()
-            && self.parent_results.is_empty()
-            && self.primary_result.is_empty()
-            && self.block_order.is_empty()
+        self.parents.is_empty() && self.groups.is_empty()
     }
 
     /// Verify internal consistency of the NCC memory.
@@ -272,671 +546,756 @@ impl NccMemory {
     #[doc(hidden)]
     #[allow(clippy::too_many_lines)]
     pub fn validate_consistency(&self) -> Result<(), String> {
-        crate::snapshot::require_eq!(
-            self.result_count.len(),
-            self.parent_results.len(),
-            "NCC result parent index length mismatch"
+        let id = self.id;
+        crate::snapshot::require!(
+            self.next_rank <= crate::snapshot::MAX_TOKEN_COUNTER,
+            "NccMemory {id:?}: ranks are out of range"
         );
-        crate::snapshot::require_eq!(
-            self.result_count.len(),
-            self.primary_result.len(),
-            "NCC primary result index length mismatch"
-        );
-        crate::snapshot::require_eq!(
-            self.result_count.len(),
-            self.block_order.len(),
-            "NCC block chronology length mismatch"
-        );
-        for (&parent, &count) in &self.result_count {
-            let results = self
-                .parent_results
-                .get(&parent)
-                .ok_or("missing NCC parent results")?;
-            crate::snapshot::require_eq!(results.len(), count, "NCC parent results count mismatch");
-            let primary = self
-                .primary_result
-                .get(&parent)
-                .ok_or("missing NCC primary result")?;
-            crate::snapshot::require!(results.contains(primary), "dangling NCC primary result");
+        let mut ranks = HashSet::default();
+        let mut barred = 0;
+        for parent in self.parents.values() {
             crate::snapshot::require!(
-                results.iter().next() == Some(primary),
-                "NCC primary result is not the oldest support"
+                parent.rank < self.next_rank && ranks.insert(parent.rank),
+                "NccMemory {id:?}: invalid rank of a parent token"
             );
-            crate::snapshot::require!(
-                self.block_order.contains_key(&parent),
-                "missing NCC block chronology"
-            );
-            for result in results {
+            if parent.group.is_none() {
+                barred += 1;
                 crate::snapshot::require!(
-                    self.result_owner.get(result) == Some(&parent),
-                    "inconsistent NCC parent results"
+                    parent.passed.is_none(),
+                    "NccMemory {id:?}: barred parent token passes"
                 );
             }
         }
-        // Check 1: no token is both in result_count (blocked) and unblocked
-        for parent_token_id in self.unblocked.keys() {
+        crate::snapshot::require!(
+            self.gone.is_empty(),
+            "NccMemory {id:?}: unfinished release of parent tokens"
+        );
+        let mut results = 0;
+        let mut placed = HashSet::default();
+        for (group_id, group) in &self.groups {
+            crate::snapshot::require!(!group.is_empty(), "NccMemory {id:?}: empty group");
+            results += group.results.len();
             crate::snapshot::require!(
-                !self.result_count.contains_key(parent_token_id),
-                "NccMemory {:?}: parent token {parent_token_id:?} is both blocked (count > 0) and unblocked",
-                self.id
+                group
+                    .results
+                    .iter()
+                    .all(|result| self.results.get(result) == Some(&group_id)),
+                "NccMemory {id:?}: result in several groups"
+            );
+            for parent in &group.open {
+                let known = self.parents.get(parent).and_then(|parent| parent.group);
+                crate::snapshot::require!(
+                    known == Some(group_id) && placed.insert(*parent),
+                    "NccMemory {id:?}: parent token {parent:?} is unknown or in two places"
+                );
+            }
+            let same = self.keys.get(&group.key.hash);
+            crate::snapshot::require!(
+                same.is_some_and(|same| same.iter().filter(|&&it| it == group_id).count() == 1),
+                "NccMemory {id:?}: group cannot be found by its key"
             );
         }
-
-        // Check 2: all entries in result_count should have count > 0
-        for (&token_id, &count) in &self.result_count {
+        crate::snapshot::require!(
+            results == self.results.len(),
+            "NccMemory {id:?}: result without a group"
+        );
+        crate::snapshot::require!(
+            self.keys.values().map(SmallVec::len).sum::<usize>() == self.groups.len(),
+            "NccMemory {id:?}: key without a group"
+        );
+        for (result, held) in &self.held {
+            let group = self.results.get(result).copied();
             crate::snapshot::require!(
-                count > 0,
-                "NccMemory {:?}: token {token_id:?} has zero count in result_count map",
-                self.id
+                group.is_some() && !held.is_empty(),
+                "NccMemory {id:?}: {result:?} is no result that holds parent tokens"
             );
+            for parent in held.iter() {
+                let known = self.parents.get(&parent).and_then(|parent| parent.group);
+                crate::snapshot::require!(
+                    known == group && placed.insert(parent),
+                    "NccMemory {id:?}: parent token {parent:?} is unknown or in two places"
+                );
+            }
         }
+        crate::snapshot::require!(
+            placed.len() + barred == self.parents.len(),
+            "NccMemory {id:?}: parent token without a group"
+        );
+        Ok(())
+    }
 
-        // Check 3: each tracked result token points to a parent with a non-zero count.
-        let mut per_parent_results: HashMap<TokenId, usize> = HashMap::default();
-        for (&result_token, &parent_token) in &self.result_owner {
-            let _ = result_token;
-            crate::snapshot::require!(
-                self.result_count.contains_key(&parent_token),
-                "NccMemory {:?}: result token references parent {parent_token:?} with no count entry",
-                self.id
-            );
-            *per_parent_results.entry(parent_token).or_insert(0) += 1;
-        }
+    /// Whether the memory has a result that is not about to go.
+    pub(crate) fn has_result(&self, result: TokenId) -> bool {
+        self.results.contains_key(&result) && !self.gone.contains(&result)
+    }
 
-        // Check 4: parent counts match tracked result tokens.
-        for (&parent_token, &count) in &self.result_count {
-            let tracked = per_parent_results.get(&parent_token).copied().unwrap_or(0);
-            crate::snapshot::require_eq!(
-                tracked, count,
-                "NccMemory {:?}: parent {parent_token:?} count mismatch: count={count}, tracked-results={tracked}",
-                self.id
-            );
+    /// The number of parent tokens and results in the memory. A parent token has one
+    /// place at a time, whether it is open, held or barred, so it counts once.
+    pub(crate) fn listed_matches(&self) -> usize {
+        self.parents.len() + self.results.len() - self.gone.len()
+    }
+
+    /// The group of a result or, if it is not barred, of a parent token.
+    pub(crate) fn group_of(&self, token: TokenId) -> Option<(NccGroupId, &NccGroup)> {
+        let parent = || self.parents.get(&token)?.group;
+        let id = self.results.get(&token).copied().or_else(parent)?;
+        Some((id, self.groups.get(id)?))
+    }
+
+    /// Whether a parent token is barred.
+    pub(crate) fn is_barred(&self, parent: TokenId) -> bool {
+        let parent = self.parents.get(&parent);
+        parent.is_some_and(|parent| parent.group.is_none())
+    }
+
+    /// Give the groups their keys again, which a snapshot does not store. `key` finds the
+    /// one of a token, and `same` compares two of them.
+    pub(crate) fn restore_keys<E: From<&'static str>>(
+        &mut self,
+        mut key: impl FnMut(TokenId) -> Result<NccGroupKey, E>,
+        mut same: impl FnMut(&NccGroupKey, &NccGroupKey) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        self.keys.clear();
+        let ids: Vec<_> = self.groups.keys().collect();
+        for id in ids {
+            let group = &self.groups[id];
+            let member = group.results.iter().chain(&group.open).next();
+            let key = key(*member.ok_or("empty group of an NCC node")?)?;
+            let known = self.keys.entry(key.hash).or_default();
+            for other in &*known {
+                if same(&self.groups[*other].key, &key)? {
+                    return Err("two groups of an NCC node agree".into());
+                }
+            }
+            known.push(id);
+            self.groups[id].key = key;
         }
         Ok(())
+    }
+}
+
+/// Snapshots have each group once, as its results and its open parent tokens. Everything
+/// else about the groups follows from that and from the tokens.
+#[cfg(feature = "serde")]
+mod stored {
+    use super::{
+        Deserialize, HashMap, HeldTokens, NccGroup, NccMemory, NccMemoryId, NccParent, OrderedSet,
+        Serialize, SlotMap, TokenId,
+    };
+
+    #[derive(Serialize, Deserialize)]
+    struct Stored<P, G, H> {
+        id: NccMemoryId,
+        /// Parent tokens with their ranks and the tokens that pass them on.
+        parents: P,
+        groups: G,
+        held: H,
+        next_rank: u64,
+    }
+
+    impl Serialize for NccMemory {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let parents = self.parents.iter();
+            let parents = parents.map(|(id, parent)| (id, parent.rank, parent.passed));
+            let groups = self.groups.values();
+            Stored {
+                id: self.id,
+                parents: parents.collect::<Vec<_>>(),
+                groups: groups.map(|it| (&it.results, &it.open)).collect::<Vec<_>>(),
+                held: self.held.iter().collect::<Vec<_>>(),
+                next_rank: self.next_rank,
+            }
+            .serialize(serializer)
+        }
+    }
+
+    /// The groups are complete once `NccMemory::restore_keys` has given them their keys.
+    /// Validation finds tokens that are in several places or in none.
+    impl<'de> Deserialize<'de> for NccMemory {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            type Parents = Vec<(TokenId, u64, Option<TokenId>)>;
+            type Groups = Vec<(OrderedSet<TokenId>, OrderedSet<TokenId>)>;
+            type Held = Vec<(TokenId, HeldTokens)>;
+            let stored = Stored::<Parents, Groups, Held>::deserialize(deserializer)?;
+            let counts = (stored.parents.len(), stored.held.len());
+            let mut parents: HashMap<_, _> = stored
+                .parents
+                .into_iter()
+                .map(|(id, rank, passed)| {
+                    let group = None;
+                    (
+                        id,
+                        NccParent {
+                            rank,
+                            passed,
+                            group,
+                        },
+                    )
+                })
+                .collect();
+            let mut memory = Self {
+                groups: SlotMap::with_key(),
+                held: stored.held.into_iter().collect(),
+                next_rank: stored.next_rank,
+                ..Self::new(stored.id)
+            };
+            if counts != (parents.len(), memory.held.len()) {
+                return Err(serde::de::Error::custom("duplicate entry in an NCC memory"));
+            }
+            for (results, open) in stored.groups {
+                let group = NccGroup {
+                    results,
+                    open,
+                    ..NccGroup::default()
+                };
+                let id = memory.groups.insert_with_key(|id| {
+                    for parent in &group.open {
+                        if let Some(parent) = parents.get_mut(parent) {
+                            parent.group = Some(id);
+                        }
+                    }
+                    group
+                });
+                let results = memory.groups[id].results.iter();
+                memory.results.extend(results.map(|&result| (result, id)));
+            }
+            for (result, held) in &memory.held {
+                for parent in held.iter() {
+                    if let Some(parent) = parents.get_mut(&parent) {
+                        parent.group = memory.results.get(result).copied();
+                    }
+                }
+            }
+            memory.parents = parents;
+            Ok(memory)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slotmap::SlotMap;
-
-    impl NccMemory {
-        pub(super) fn next_test_order(&self) -> u64 {
-            self.block_orders()
-                .copied()
-                .max()
-                .map_or(0, |order| order + 1)
-        }
-        pub(super) fn add_test_result(
-            &mut self,
-            parent: TokenId,
-            result: TokenId,
-        ) -> (usize, usize) {
-            self.add_result(parent, result, self.next_test_order())
-        }
-        pub(super) fn remove_test_result(&mut self, result: TokenId) -> Option<(TokenId, usize)> {
-            self.remove_result(result, self.next_test_order())
-        }
-    }
-
-    fn make_token_ids(n: usize) -> Vec<TokenId> {
-        let mut temp: SlotMap<TokenId, ()> = SlotMap::with_key();
-        (0..n).map(|_| temp.insert(())).collect()
-    }
-
-    #[test]
-    fn new_ncc_memory_is_empty() {
-        let mem = NccMemory::new(NccMemoryId(0));
-        assert!(mem.is_empty());
-        assert_eq!(mem.result_count(make_token_ids(1)[0]), 0);
-    }
-
-    #[test]
-    fn increment_from_zero_returns_one() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(2);
-
-        let (old_count, new_count) = mem.add_test_result(tokens[0], tokens[1]);
-        assert_eq!(old_count, 0);
-        assert_eq!(new_count, 1);
-        assert_eq!(mem.result_count(tokens[0]), 1);
-        assert!(mem.is_blocked(tokens[0]));
-
-        mem.debug_assert_consistency();
-    }
-
-    #[test]
-    fn increment_from_one_returns_two() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(3);
-
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[1]);
-        let (old_count, new_count) = mem.add_test_result(tokens[0], tokens[2]);
-        assert_eq!(old_count, 1);
-        assert_eq!(new_count, 2);
-        assert_eq!(mem.result_count(tokens[0]), 2);
-
-        mem.debug_assert_consistency();
-    }
-
-    #[test]
-    fn decrement_from_two_returns_one() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(3);
-
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[1]);
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[2]);
-
-        let removed = mem.remove_test_result(tokens[2]);
-        assert_eq!(removed, Some((tokens[0], 1)));
-        assert!(mem.is_blocked(tokens[0]));
-
-        mem.debug_assert_consistency();
-    }
-
-    #[test]
-    fn decrement_from_one_returns_zero() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(2);
-
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[1]);
-
-        let removed = mem.remove_test_result(tokens[1]);
-        assert_eq!(removed, Some((tokens[0], 0)));
-        assert!(!mem.is_blocked(tokens[0]));
-
-        mem.debug_assert_consistency();
-    }
-
-    #[test]
-    fn set_and_get_unblocked() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(2);
-
-        mem.set_unblocked(tokens[0], tokens[1]);
-
-        assert_eq!(mem.get_passthrough(tokens[0]), Some(tokens[1]));
-        assert!(!mem.is_empty());
-
-        mem.debug_assert_consistency();
-    }
-
-    #[test]
-    fn remove_unblocked_returns_passthrough() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(2);
-
-        mem.set_unblocked(tokens[0], tokens[1]);
-        let pt = mem.remove_unblocked(tokens[0]);
-
-        assert_eq!(pt, Some(tokens[1]));
-        assert_eq!(mem.get_passthrough(tokens[0]), None);
-        assert!(mem.is_empty());
-    }
-
-    #[test]
-    fn remove_parent_token_cleans_everything() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(3);
-
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[1]);
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[2]);
-
-        mem.remove_parent_token(tokens[0]);
-
-        assert_eq!(mem.result_count(tokens[0]), 0);
-        assert!(!mem.is_blocked(tokens[0]));
-        assert!(mem.is_empty());
-
-        mem.debug_assert_consistency();
-    }
-
-    #[test]
-    fn remove_parent_token_cleans_unblocked() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(2);
-
-        mem.set_unblocked(tokens[0], tokens[1]);
-
-        mem.remove_parent_token(tokens[0]);
-
-        assert_eq!(mem.get_passthrough(tokens[0]), None);
-        assert!(mem.is_empty());
-    }
-
-    #[test]
-    fn consistency_check_passes_on_valid_state() {
-        let mut mem = NccMemory::new(NccMemoryId(0));
-        let tokens = make_token_ids(4);
-
-        // Token 0: blocked with count 2
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[1]);
-        let (_old, _new) = mem.add_test_result(tokens[0], tokens[2]);
-
-        // Token 1: unblocked with passthrough
-        mem.set_unblocked(tokens[3], tokens[1]);
-
-        mem.debug_assert_consistency();
-    }
-}
-
-#[cfg(test)]
-mod proptests {
-    use super::*;
+    use crate::value::Value;
     use proptest::prelude::*;
     use slotmap::SlotMap;
 
-    // ---------------------------------------------------------------------------
-    // Operation enum and shadow model
-    // ---------------------------------------------------------------------------
-
-    /// An operation that can be applied to an `NccMemory`.
-    ///
-    /// Indices into pre-allocated token pools (0..5) are used to refer to both
-    /// parent tokens and result tokens, keeping the operation space finite.
-    #[derive(Clone, Debug)]
-    enum Op {
-        /// Add a subnetwork result token (`result_idx`) for a parent token (`parent_idx`).
-        AddResult {
-            parent_idx: usize,
-            result_idx: usize,
-        },
-        /// Remove a subnetwork result token by index.
-        RemoveResult { result_idx: usize },
-        /// Record a parent token as unblocked with a pass-through token.
-        ///
-        /// Only applied when the parent has `result_count == 0` to keep the
-        /// blocked/unblocked invariant intact.
-        SetUnblocked {
-            parent_idx: usize,
-            passthrough_idx: usize,
-        },
-        /// Remove the unblocked entry for a parent token.
-        RemoveUnblocked { parent_idx: usize },
-        /// Remove all tracking for a parent token (parent retraction).
-        RemoveParentToken { parent_idx: usize },
-        /// Clear everything.
-        Clear,
+    fn tokens<const N: usize>() -> [TokenId; N] {
+        let mut ids: SlotMap<TokenId, ()> = SlotMap::with_key();
+        [(); N].map(|()| ids.insert(()))
     }
 
-    /// Shadow model that mirrors the semantics of `NccMemory` using simple
-    /// index-keyed maps, so we can verify against the real implementation.
+    fn key(value: i64) -> NccGroupKey {
+        NccGroupKey::from_iter([Some(ValueRef::new(Value::Integer(value)))])
+    }
+
+    fn memory() -> NccMemory {
+        NccMemory::new(NccMemoryId(0))
+    }
+
+    #[test]
+    fn a_result_is_offered_to_the_open_tokens_of_its_group_newest_first() {
+        let [old, other, new, first, second] = tokens();
+        let mut memory = memory();
+        assert!(memory.is_empty());
+        for (parent, group) in [(old, 1), (other, 2), (new, 1)] {
+            assert_eq!(memory.enter(key(group), parent), None);
+        }
+        assert_eq!(memory.add_result(key(1), first).as_slice(), [new, old]);
+        memory.hold(new, first);
+        assert_eq!(memory.add_result(key(1), second).as_slice(), [old]);
+        assert!(memory.is_open(old) && !memory.is_open(new));
+        assert!(memory.is_open(other));
+        memory.debug_assert_consistency();
+    }
+
+    #[test]
+    fn a_token_is_held_only_by_a_result() {
+        let [parent, result] = tokens();
+        let mut memory = memory();
+        memory.enter(key(1), parent);
+        memory.hold(parent, result);
+        assert!(memory.is_open(parent));
+        memory.add_result(key(1), result);
+        memory.hold(parent, result);
+        assert!(!memory.is_open(parent));
+        memory.debug_assert_consistency();
+    }
+
+    /// The parent tokens that a removed result opens again.
+    fn opened(memory: &mut NccMemory, result: TokenId) -> Vec<TokenId> {
+        std::iter::from_fn(|| memory.release_next(result)).collect()
+    }
+
+    #[test]
+    fn tokens_leave_the_oldest_result_last_held_first() {
+        let [a, b, first, second, third] = tokens();
+        let mut memory = memory();
+        memory.add_result(key(1), first);
+        for parent in [a, b] {
+            assert_eq!(memory.enter(key(1), parent), Some(first));
+            memory.hold(parent, first);
+        }
+        memory.add_result(key(1), second);
+        memory.add_result(key(1), third);
+        assert!(!memory.remove_result(third));
+
+        assert!(memory.remove_result(first));
+        assert!(memory.validate_consistency().is_err(), "not settled yet");
+        assert_eq!(opened(&mut memory, first), []);
+        memory.debug_assert_consistency();
+
+        assert!(memory.remove_result(second));
+        assert_eq!(memory.release_next(second), Some(a));
+        assert!(memory.is_open(a) && !memory.is_open(b));
+        memory.remove_parent(b);
+        assert_eq!(opened(&mut memory, second), []);
+        memory.debug_assert_consistency();
+        memory.remove_parent(a);
+        assert!(memory.is_empty());
+    }
+
+    /// What a removed result held can go before it is released, and a cascade can come
+    /// upon the result once more.
+    #[test]
+    fn a_result_can_be_removed_twice_before_its_release() {
+        let [a, first, second] = tokens();
+        for parent_goes in [false, true] {
+            let mut memory = memory();
+            memory.add_result(key(1), first);
+            memory.enter(key(1), a);
+            memory.hold(a, first);
+            assert!(memory.remove_result(first));
+            if parent_goes {
+                memory.remove_parent(a);
+            }
+            memory.add_result(key(1), second);
+            assert!(memory.remove_result(first));
+            assert_eq!(opened(&mut memory, first), []);
+            memory.debug_assert_consistency();
+            assert_eq!(memory.remove_result(second), !parent_goes);
+            assert_eq!(opened(&mut memory, second).len(), usize::from(!parent_goes));
+            memory.debug_assert_consistency();
+        }
+    }
+
+    #[test]
+    fn a_younger_result_can_hold_tokens_beside_an_older_one() {
+        let [a, b, c, first, second, third] = tokens();
+        let mut memory = memory();
+        memory.enter(key(1), a);
+        memory.enter(key(1), b);
+        memory.add_result(key(1), first);
+        assert_eq!(memory.add_result(key(1), second).as_slice(), [b, a]);
+        memory.hold(a, second);
+        memory.add_result(key(1), third);
+        assert_eq!(memory.enter(key(1), c), Some(first));
+        assert_eq!(memory.next_result(first), Some(second));
+        memory.hold(c, first);
+        memory.debug_assert_consistency();
+
+        // Only the results after its own take over a token. Those that go in the
+        // same operation do not count.
+        assert!(memory.remove_result(second));
+        assert!(!memory.remove_result(third));
+        assert_eq!(memory.next_result(first), None);
+        assert_eq!(opened(&mut memory, second), [a]);
+        assert!(memory.is_open(a) && memory.is_open(b));
+        assert!(!memory.is_open(c));
+        memory.debug_assert_consistency();
+
+        memory.add_result(key(1), third);
+        memory.hold(a, third);
+        for parent in [a, b, c] {
+            memory.remove_parent(parent);
+            memory.debug_assert_consistency();
+        }
+        assert!(memory.held.is_empty());
+        for result in [first, third] {
+            assert!(!memory.remove_result(result));
+        }
+        assert!(memory.is_empty());
+    }
+
+    #[test]
+    fn a_result_takes_over_tokens_behind_those_that_it_holds() {
+        // Whichever of the two sequences is shorter.
+        for held in 0..4 {
+            let released = 3 - held;
+            let [first, second] = tokens();
+            let parents: [_; 5] = tokens();
+            let parents = &parents[2..];
+            let mut memory = memory();
+            memory.add_result(key(1), first);
+            for &parent in &parents[..released] {
+                memory.enter(key(1), parent);
+                memory.hold(parent, first);
+            }
+            memory.add_result(key(1), second);
+            assert_eq!(memory.remove_result(first), released > 0);
+            // Another change of the network finds the next result first.
+            for &parent in &parents[released..] {
+                assert_eq!(memory.enter(key(1), parent), Some(second));
+                memory.hold(parent, second);
+            }
+            assert_eq!(memory.release_next(first), None);
+            memory.debug_assert_consistency();
+            assert!(memory.remove_result(second));
+            let expected: Vec<_> = parents[..released]
+                .iter()
+                .chain(parents[released..].iter().rev())
+                .copied()
+                .collect();
+            assert_eq!(opened(&mut memory, second), expected);
+        }
+    }
+
+    #[test]
+    fn barred_tokens_take_no_part_until_they_are_removed() {
+        let [barred, passing, passed, first] = tokens();
+        let mut memory = memory();
+        for parent in [barred, passing] {
+            memory.enter(key(1), parent);
+        }
+        memory.set_passed(passing, passed);
+        memory.bar(passing);
+        assert!(memory.is_open(passing), "it passes already");
+        memory.bar(barred);
+        assert!(memory.has_entered(barred) && !memory.is_open(barred));
+        assert_eq!(memory.add_result(key(1), first).as_slice(), [passing]);
+        memory.hold(barred, first);
+        assert!(!memory.remove_result(first));
+        memory.debug_assert_consistency();
+        memory.remove_parent(barred);
+        memory.remove_parent(passing);
+        assert!(memory.is_empty());
+        memory.debug_assert_consistency();
+
+        memory.enter(key(1), barred);
+        memory.bar(barred);
+        assert!(memory.groups.is_empty() && memory.is_barred(barred));
+        memory.clear();
+        assert!(memory.is_empty());
+        memory.debug_assert_consistency();
+    }
+
+    #[test]
+    fn passed_tokens_follow_their_parent() {
+        let [parent, passed] = tokens();
+        let mut memory = memory();
+        memory.set_passed(parent, passed);
+        assert_eq!(memory.passed(parent), None);
+        memory.enter(key(1), parent);
+        assert!(memory.has_entered(parent));
+        memory.set_passed(parent, passed);
+        assert_eq!(memory.passed(parent), Some(passed));
+        assert_eq!(memory.take_passed(parent), Some(passed));
+        assert_eq!(memory.take_passed(parent), None);
+        memory.clear();
+        assert!(memory.is_empty() && !memory.has_entered(parent));
+    }
+
+    #[test]
+    fn multifields_group_by_content() {
+        let value = |numbers: &[i64]| {
+            let fields = numbers.iter().map(|&it| Value::Integer(it));
+            let value = ValueRef::new(Value::Multifield(Box::new(fields.collect())));
+            NccGroupKey::from_iter([Some(value)])
+        };
+        assert_eq!(value(&[1, 2]), value(&[1, 2]));
+        assert_ne!(value(&[1, 2]), value(&[2, 1]));
+        assert_ne!(value(&[1]), key(1));
+        assert_ne!(key(1), NccGroupKey::from_iter([None]));
+        assert_ne!(key(1), NccGroupKey::default());
+
+        let [parent, other, result] = tokens();
+        let mut memory = memory();
+        memory.enter(value(&[1, 2]), parent);
+        memory.enter(value(&[2, 1]), other);
+        assert_eq!(
+            memory.add_result(value(&[1, 2]), result).as_slice(),
+            [parent]
+        );
+    }
+
+    /// Groups whose keys have the same hash are told apart all the same.
+    #[test]
+    fn groups_with_one_hash_stay_apart() {
+        let [one, other, result] = tokens();
+        let mut memory = memory();
+        let colliding = NccGroupKey {
+            hash: key(1).hash,
+            ..key(2)
+        };
+        memory.enter(key(1), one);
+        memory.enter(colliding.clone(), other);
+        memory.debug_assert_consistency();
+        assert_eq!(memory.groups.len(), 2);
+        assert_eq!(memory.add_result(colliding, result).as_slice(), [other]);
+        memory.remove_parent(one);
+        memory.debug_assert_consistency();
+        assert!(memory.is_open(other) && memory.has_result(result));
+        memory.remove_result(result);
+        memory.remove_parent(other);
+        assert!(memory.is_empty() && memory.keys.is_empty());
+    }
+
+    fn only_group(memory: &mut NccMemory) -> &mut NccGroup {
+        assert_eq!(memory.groups.len(), 1);
+        memory.groups.values_mut().next().unwrap()
+    }
+
+    #[test]
+    fn inconsistent_memories_are_rejected() {
+        let [parent, result, unknown] = tokens();
+        let corrupt = |change: &dyn Fn(&mut NccMemory)| {
+            let mut memory = memory();
+            memory.enter(key(1), parent);
+            memory.add_result(key(1), result);
+            memory.hold(parent, result);
+            memory.debug_assert_consistency();
+            change(&mut memory);
+            memory.validate_consistency().unwrap_err()
+        };
+        corrupt(&|memory| memory.next_rank = 0);
+        corrupt(&|memory| memory.next_rank = u64::MAX);
+        corrupt(&|memory| {
+            memory.groups.clear();
+        });
+        corrupt(&|memory| {
+            memory.groups.insert(NccGroup::default());
+        });
+        corrupt(&|memory| {
+            memory.add_result(key(2), result);
+        });
+        corrupt(&|memory| {
+            memory.keys.clear();
+        });
+        corrupt(&|memory| {
+            memory
+                .keys
+                .entry(0)
+                .or_default()
+                .push(NccGroupId::default());
+        });
+        corrupt(&|memory| {
+            only_group(memory).key = key(2);
+        });
+        corrupt(&|memory| {
+            only_group(memory).results.clear();
+        });
+        corrupt(&|memory| {
+            only_group(memory).results.insert(unknown);
+        });
+        corrupt(&|memory| {
+            only_group(memory).open.insert(parent);
+        });
+        corrupt(&|memory| {
+            only_group(memory).open.insert(unknown);
+        });
+        corrupt(&|memory| {
+            memory.held.insert(unknown, HeldTokens::default());
+        });
+        corrupt(&|memory| {
+            memory.held.entry(result).or_default().push(unknown);
+        });
+        corrupt(&|memory| {
+            memory.held.clear();
+        });
+        corrupt(&|memory| {
+            memory.parents.get_mut(&parent).unwrap().group = None;
+        });
+        corrupt(&|memory| {
+            memory.results.insert(unknown, NccGroupId::default());
+        });
+        corrupt(&|memory| {
+            memory.enter(key(1), unknown);
+            memory.bar(unknown);
+            memory.set_passed(unknown, result);
+        });
+        corrupt(&|memory| {
+            memory.remove_result(result);
+        });
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Enter(i64),
+        /// The bits say which offers of the result succeed.
+        Result(i64, u8),
+        RemoveResults(usize, usize),
+        RemoveParent(usize),
+        Bar(usize),
+    }
+
+    /// What CLIPS keeps: a list of the parent tokens that each result blocks, with
+    /// the one linked last in front.
     #[derive(Default)]
     struct Model {
-        /// `parent_idx` to number of result tokens pointing to it
-        result_count: std::collections::HashMap<usize, usize>,
-        /// `result_idx` to `parent_idx` it blocks
-        result_owner: std::collections::HashMap<usize, usize>,
-        /// `parent_idx` to `passthrough_idx` (when unblocked, count == 0)
-        unblocked: std::collections::HashMap<usize, usize>,
+        /// All that are not barred, with their groups, in order of arrival.
+        parents: Vec<(TokenId, i64)>,
+        /// Oldest first.
+        results: Vec<(TokenId, i64, Vec<TokenId>)>,
+        barred: Vec<(TokenId, i64)>,
     }
 
     impl Model {
-        fn result_count(&self, parent_idx: usize) -> usize {
-            self.result_count.get(&parent_idx).copied().unwrap_or(0)
-        }
-
-        fn is_blocked(&self, parent_idx: usize) -> bool {
-            self.result_count(parent_idx) > 0
-        }
-
-        fn get_passthrough(&self, parent_idx: usize) -> Option<usize> {
-            self.unblocked.get(&parent_idx).copied()
-        }
-
-        fn add_result(&mut self, parent_idx: usize, result_idx: usize) -> (usize, usize) {
-            // If this result token is already tracked, return current count unchanged.
-            if self.result_owner.contains_key(&result_idx) {
-                let existing_parent = self.result_owner[&result_idx];
-                let cur = self.result_count(existing_parent);
-                return (cur, cur);
-            }
-            let old_count = self.result_count(parent_idx);
-            *self.result_count.entry(parent_idx).or_insert(0) += 1;
-            self.result_owner.insert(result_idx, parent_idx);
-            let new_count = self.result_count(parent_idx);
-            // A newly-blocked parent must lose its unblocked entry
-            if old_count == 0 && new_count > 0 {
-                self.unblocked.remove(&parent_idx);
-            }
-            (old_count, new_count)
-        }
-
-        fn remove_result(&mut self, result_idx: usize) -> Option<(usize, usize)> {
-            let parent_idx = self.result_owner.remove(&result_idx)?;
-            let count = self.result_count.get_mut(&parent_idx)?;
-            *count -= 1;
-            let new_count = *count;
-            if new_count == 0 {
-                self.result_count.remove(&parent_idx);
-            }
-            Some((parent_idx, new_count))
-        }
-
-        fn remove_parent(&mut self, parent_idx: usize) {
-            self.result_count.remove(&parent_idx);
-            self.result_owner.retain(|_, owner| *owner != parent_idx);
-            self.unblocked.remove(&parent_idx);
-        }
-
-        fn is_empty(&self) -> bool {
-            self.result_count.is_empty()
-                && self.result_owner.is_empty()
-                && self.unblocked.is_empty()
+        fn is_held(&self, parent: TokenId) -> bool {
+            self.results.iter().any(|it| it.2.contains(&parent))
         }
     }
-
-    /// Strategy that produces individual `Op` values over pools of 5 tokens.
-    fn op_strategy() -> impl Strategy<Value = Op> {
-        prop_oneof![
-            // Weighted toward mutations that are likely to be interesting
-            3 => (0..5_usize, 0..5_usize).prop_map(|(p, r)| Op::AddResult { parent_idx: p, result_idx: r }),
-            2 => (0..5_usize).prop_map(|r| Op::RemoveResult { result_idx: r }),
-            2 => (0..5_usize, 0..5_usize).prop_map(|(p, pt)| Op::SetUnblocked { parent_idx: p, passthrough_idx: pt }),
-            2 => (0..5_usize).prop_map(|p| Op::RemoveUnblocked { parent_idx: p }),
-            2 => (0..5_usize).prop_map(|p| Op::RemoveParentToken { parent_idx: p }),
-            1 => Just(Op::Clear),
-        ]
-    }
-
-    /// Apply an operation to both the real `NccMemory` and the shadow `Model`.
-    ///
-    /// Where the operation has a precondition (e.g., `SetUnblocked` requires
-    /// count == 0), we check the model first and skip if the precondition is unmet.
-    fn apply_op(op: &Op, mem: &mut NccMemory, model: &mut Model, tokens: &[TokenId]) {
-        match *op {
-            Op::AddResult {
-                parent_idx,
-                result_idx,
-            } => {
-                // A result token cannot be its own parent in a well-formed Rete network,
-                // but the memory doesn't enforce this; apply unconditionally.
-                let (old_count, _new_count) =
-                    mem.add_test_result(tokens[parent_idx], tokens[result_idx]);
-                model.add_result(parent_idx, result_idx);
-                // When the parent transitions from 0→N results it becomes blocked.
-                // A blocked parent cannot simultaneously be unblocked; the Rete engine
-                // is responsible for removing the unblocked entry on this transition.
-                // We mirror that behavior here so both stay consistent.
-                if old_count == 0 {
-                    mem.remove_unblocked(tokens[parent_idx]);
-                    // The shadow model already handles this in add_result.
-                }
-            }
-            Op::RemoveResult { result_idx } => {
-                mem.remove_test_result(tokens[result_idx]);
-                model.remove_result(result_idx);
-            }
-            Op::SetUnblocked {
-                parent_idx,
-                passthrough_idx,
-            } => {
-                // Invariant: only set unblocked when result_count == 0.
-                if !model.is_blocked(parent_idx) {
-                    mem.set_unblocked(tokens[parent_idx], tokens[passthrough_idx]);
-                    model.unblocked.insert(parent_idx, passthrough_idx);
-                }
-            }
-            Op::RemoveUnblocked { parent_idx } => {
-                mem.remove_unblocked(tokens[parent_idx]);
-                model.unblocked.remove(&parent_idx);
-            }
-            Op::RemoveParentToken { parent_idx } => {
-                mem.remove_parent_token(tokens[parent_idx]);
-                model.remove_parent(parent_idx);
-            }
-            Op::Clear => {
-                mem.clear();
-                *model = Model::default();
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------------------
-    // Property tests
-    // ---------------------------------------------------------------------------
 
     proptest! {
-        /// Running arbitrary op sequences never violates internal consistency
-        /// as reported by `debug_assert_consistency`.
+        /// Every parent token is on the list of the same result as in CLIPS, and at
+        /// the same place, whatever happens to the others.
         #[test]
-        fn arbitrary_ops_maintain_consistency(
-            ops in proptest::collection::vec(op_strategy(), 0..100)
+        fn results_hold_the_tokens_that_they_block_in_clips(
+            steps in proptest::collection::vec(
+                prop_oneof![
+                    4 => (0..3_i64).prop_map(Step::Enter),
+                    4 => (0..3_i64, prop_oneof![Just(u8::MAX), any::<u8>()])
+                        .prop_map(|(group, passes)| Step::Result(group, passes)),
+                    4 => (0..8_usize, 1..4_usize)
+                        .prop_map(|(at, count)| Step::RemoveResults(at, count)),
+                    2 => (0..8_usize).prop_map(Step::RemoveParent),
+                    1 => (0..8_usize).prop_map(Step::Bar),
+                ],
+                0..60,
+            )
         ) {
-            let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
-            let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
-
-            let mut mem = NccMemory::new(NccMemoryId(0));
+            let mut ids: SlotMap<TokenId, ()> = SlotMap::with_key();
+            let mut memory = memory();
             let mut model = Model::default();
-
-            for op in &ops {
-                apply_op(op, &mut mem, &mut model, &tokens);
-                // Panics (and thus fails the property test) if any invariant is violated.
-                mem.debug_assert_consistency();
-            }
-        }
-
-        /// After random op sequences, `result_count`, `is_blocked`, and
-        /// `get_passthrough` all match the shadow model.
-        #[test]
-        fn model_matches_implementation(
-            ops in proptest::collection::vec(op_strategy(), 0..100)
-        ) {
-            let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
-            let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
-
-            let mut mem = NccMemory::new(NccMemoryId(0));
-            let mut model = Model::default();
-
-            for op in &ops {
-                apply_op(op, &mut mem, &mut model, &tokens);
-            }
-
-            for idx in 0..5 {
-                // result_count matches the shadow model
-                prop_assert_eq!(
-                    mem.result_count(tokens[idx]),
-                    model.result_count(idx),
-                    "result_count mismatch for token index {}",
-                    idx
-                );
-                // is_blocked is consistent with result_count > 0
-                prop_assert_eq!(
-                    mem.is_blocked(tokens[idx]),
-                    model.is_blocked(idx),
-                    "is_blocked mismatch for token index {}",
-                    idx
-                );
-                // get_passthrough matches the shadow model
-                let expected_pt = model.get_passthrough(idx).map(|pt_idx| tokens[pt_idx]);
-                prop_assert_eq!(
-                    mem.get_passthrough(tokens[idx]),
-                    expected_pt,
-                    "get_passthrough mismatch for token index {}",
-                    idx
-                );
-            }
-
-            // is_empty matches
-            prop_assert_eq!(
-                mem.is_empty(),
-                model.is_empty(),
-                "is_empty mismatch"
-            );
-        }
-
-        /// `add_result` returns the correct (old_count, new_count) pair.
-        ///
-        /// The old count is the result_count before the call; the new count is
-        /// old_count + 1 (unless the result token was already tracked, in which
-        /// case both values equal the current count).
-        #[test]
-        fn add_result_count_accuracy(
-            prior_results in proptest::collection::vec((0..5_usize, 1..5_usize), 0..5),
-            new_result_idx in 1..5_usize,
-            parent_idx in 0..1_usize,
-        ) {
-            // parent uses index 0; results use indices 1-4 so they can't alias parent.
-            let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
-            let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
-
-            let mut mem = NccMemory::new(NccMemoryId(0));
-            let mut model = Model::default();
-
-            // Add prior results (all share the same parent for simplicity)
-            for &(_, r_idx) in &prior_results {
-                mem.add_test_result(tokens[parent_idx], tokens[r_idx]);
-                model.add_result(parent_idx, r_idx);
-            }
-
-            let old_count_expected = model.result_count(parent_idx);
-            let (old_count_actual, new_count_actual) =
-                mem.add_test_result(tokens[parent_idx], tokens[new_result_idx]);
-
-            prop_assert_eq!(
-                old_count_actual, old_count_expected,
-                "add_result old_count wrong"
-            );
-
-            // If the result was already tracked, new_count equals old_count.
-            let already_tracked = model.result_owner.contains_key(&new_result_idx);
-            if already_tracked {
-                prop_assert_eq!(
-                    new_count_actual, old_count_expected,
-                    "add_result new_count should equal old when already tracked"
-                );
-            } else {
-                prop_assert_eq!(
-                    new_count_actual,
-                    old_count_expected + 1,
-                    "add_result new_count should be old + 1 for fresh result"
-                );
-            }
-
-            mem.debug_assert_consistency();
-        }
-
-        /// A token cannot be simultaneously blocked (result_count > 0) and
-        /// recorded in the unblocked map.
-        #[test]
-        fn blocked_and_unblocked_mutually_exclusive(
-            ops in proptest::collection::vec(op_strategy(), 0..100)
-        ) {
-            let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
-            let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
-
-            let mut mem = NccMemory::new(NccMemoryId(0));
-            let mut model = Model::default();
-
-            for op in &ops {
-                apply_op(op, &mut mem, &mut model, &tokens);
-
-                // For every token, it must not be both blocked and unblocked.
-                for (idx, &tok) in tokens.iter().enumerate() {
-                    let blocked = mem.is_blocked(tok);
-                    let has_passthrough = mem.get_passthrough(tok).is_some();
-                    prop_assert!(
-                        !(blocked && has_passthrough),
-                        "token index {} is both blocked and has a passthrough token",
-                        idx
-                    );
+            for step in steps {
+                match step {
+                    Step::Enter(group) => {
+                        let parent = ids.insert(());
+                        let mut results = model.results.iter_mut();
+                        let oldest = results.find(|it| it.1 == group);
+                        let offered = memory.enter(key(group), parent);
+                        prop_assert_eq!(offered, oldest.as_ref().map(|it| it.0));
+                        if let Some((result, _, held)) = oldest {
+                            memory.hold(parent, *result);
+                            held.insert(0, parent);
+                        }
+                        model.parents.push((parent, group));
+                    }
+                    Step::Result(group, passes) => {
+                        let result = ids.insert(());
+                        let open: Vec<_> = model
+                            .parents
+                            .iter()
+                            .rev()
+                            .filter(|it| it.1 == group && !model.is_held(it.0))
+                            .map(|it| it.0)
+                            .collect();
+                        let offered = memory.add_result(key(group), result);
+                        prop_assert_eq!(offered.as_slice(), open.as_slice());
+                        let mut held = Vec::new();
+                        for (index, parent) in open.into_iter().enumerate() {
+                            if passes & 1 << (index % 8) != 0 {
+                                memory.hold(parent, result);
+                                held.insert(0, parent);
+                            }
+                        }
+                        model.results.push((result, group, held));
+                    }
+                    Step::RemoveResults(at, count) => {
+                        // A retraction withdraws all results before it settles them,
+                        // and can remove a parent token in between.
+                        let mut removed = Vec::new();
+                        for _ in 0..count.min(model.results.len()) {
+                            let at = at % model.results.len();
+                            let (result, group, held) = model.results.remove(at);
+                            let holds = memory.remove_result(result);
+                            prop_assert_eq!(holds, !held.is_empty());
+                            // Where the younger ones start.
+                            for earlier in &mut removed {
+                                let (younger, ..): &mut (usize, _, _, _) = earlier;
+                                *younger -= usize::from(*younger > at);
+                            }
+                            removed.push((at, result, group, held));
+                        }
+                        let listed = model.parents.len() + model.barred.len() + model.results.len();
+                        prop_assert_eq!(memory.listed_matches(), listed);
+                        for &(_, result, _, _) in &removed {
+                            prop_assert!(!memory.has_result(result));
+                        }
+                        let gone = removed.iter().find_map(|it| it.3.get(at % 3).copied());
+                        if let Some(gone) = gone {
+                            let at = model.parents.iter().position(|it| it.0 == gone).unwrap();
+                            model.parents.remove(at);
+                            memory.remove_parent(gone);
+                        }
+                        for (younger, result, group, held) in removed {
+                            let mut results = model.results[younger..].iter_mut();
+                            let mut next = results.find(|it| it.1 == group);
+                            for parent in held.into_iter().filter(|&it| Some(it) != gone) {
+                                if let Some(next) = &mut next {
+                                    next.2.insert(0, parent);
+                                } else {
+                                    let opened = memory.release_next(result);
+                                    prop_assert_eq!(opened, Some(parent));
+                                }
+                            }
+                            prop_assert_eq!(memory.release_next(result), None);
+                        }
+                    }
+                    Step::RemoveParent(at) => {
+                        let count = model.parents.len() + model.barred.len();
+                        if count == 0 {
+                            continue;
+                        }
+                        let at = at % count;
+                        let (parent, _) = if at < model.parents.len() {
+                            model.parents.remove(at)
+                        } else {
+                            model.barred.remove(at - model.parents.len())
+                        };
+                        for result in &mut model.results {
+                            result.2.retain(|&held| held != parent);
+                        }
+                        memory.remove_parent(parent);
+                    }
+                    Step::Bar(at) => {
+                        if model.parents.is_empty() {
+                            continue;
+                        }
+                        let at = at % model.parents.len();
+                        let (parent, _) = model.parents[at];
+                        memory.bar(parent);
+                        if !model.is_held(parent) {
+                            model.barred.push(model.parents.remove(at));
+                        }
+                    }
                 }
-            }
-        }
-
-        /// After `remove_parent_token(p)`, result_count is 0, is_blocked is false,
-        /// and get_passthrough returns None for that parent.
-        #[test]
-        fn remove_parent_token_completeness(
-            result_count in 0..5_usize,
-            mark_unblocked in any::<bool>(),
-        ) {
-            let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
-            let tokens: Vec<TokenId> = (0..10).map(|_| token_map.insert(())).collect();
-            // tokens[0] = parent, tokens[1..=5] = results, tokens[6] = passthrough
-
-            let mut mem = NccMemory::new(NccMemoryId(0));
-
-            // Add `result_count` distinct result tokens for the parent.
-            for i in 1..=result_count {
-                mem.add_test_result(tokens[0], tokens[i]);
-            }
-
-            // Optionally mark it unblocked (only valid when result_count == 0).
-            if mark_unblocked && result_count == 0 {
-                mem.set_unblocked(tokens[0], tokens[6]);
-            }
-
-            mem.remove_parent_token(tokens[0]);
-
-            prop_assert_eq!(mem.result_count(tokens[0]), 0,
-                "result_count must be 0 after remove_parent_token");
-            prop_assert!(!mem.is_blocked(tokens[0]),
-                "is_blocked must be false after remove_parent_token");
-            prop_assert_eq!(mem.get_passthrough(tokens[0]), None,
-                "get_passthrough must be None after remove_parent_token");
-
-            mem.debug_assert_consistency();
-        }
-
-        /// After `clear()`, `is_empty()` is true regardless of prior state.
-        #[test]
-        fn clear_resets_everything(
-            ops in proptest::collection::vec(op_strategy(), 0..50)
-        ) {
-            let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
-            let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
-
-            let mut mem = NccMemory::new(NccMemoryId(0));
-            let mut model = Model::default();
-
-            for op in &ops {
-                apply_op(op, &mut mem, &mut model, &tokens);
-            }
-
-            mem.clear();
-
-            prop_assert!(mem.is_empty(), "is_empty must be true after clear()");
-            mem.debug_assert_consistency();
-        }
-
-        /// `remove_result` returns the correct (parent_token_id, new_count) pair.
-        #[test]
-        fn remove_result_returns_correct_values(
-            result_idxs in proptest::collection::vec(1..5_usize, 1..5),
-            remove_idx in 1..5_usize,
-        ) {
-            let mut token_map: SlotMap<TokenId, ()> = SlotMap::with_key();
-            let tokens: Vec<TokenId> = (0..5).map(|_| token_map.insert(())).collect();
-            // tokens[0] = parent, tokens[1..4] = results
-
-            let mut mem = NccMemory::new(NccMemoryId(0));
-            let mut model = Model::default();
-
-            for &r_idx in &result_idxs {
-                mem.add_test_result(tokens[0], tokens[r_idx]);
-                model.add_result(0, r_idx);
-            }
-
-            let actual = mem.remove_test_result(tokens[remove_idx]);
-            let expected = model.remove_result(remove_idx);
-
-            match (actual, expected) {
-                (Some((actual_parent, actual_count)), Some((_, expected_count))) => {
-                    // The parent should be tokens[0]
-                    prop_assert_eq!(actual_parent, tokens[0],
-                        "remove_result parent should be tokens[0]");
-                    prop_assert_eq!(actual_count, expected_count,
-                        "remove_result new_count mismatch");
+                prop_assert_eq!(memory.validate_consistency(), Ok(()));
+                let parents = model.parents.len() + model.barred.len();
+                prop_assert_eq!(memory.parents.len(), parents);
+                prop_assert_eq!(memory.listed_matches(), parents + model.results.len());
+                for &(parent, _) in &model.parents {
+                    prop_assert_eq!(memory.is_open(parent), !model.is_held(parent));
                 }
-                (None, None) => { /* both say "not found" — correct */ }
-                _ => {
-                    prop_assert!(false, "remove_result presence mismatch: actual={actual:?}");
+                for &(result, _, ref expected) in &model.results {
+                    prop_assert!(memory.has_result(result));
+                    let held = memory.held.get(&result).into_iter();
+                    let held: Vec<_> = held.flat_map(|it| it.iter().rev()).collect();
+                    prop_assert_eq!(&held, expected);
                 }
+                // The keys of all groups can be found again.
+                let groups: HashMap<_, _> = model
+                    .parents
+                    .iter()
+                    .copied()
+                    .chain(model.results.iter().map(|it| (it.0, it.1)))
+                    .collect();
+                memory
+                    .restore_keys::<&'static str>(
+                        |token| Ok(key(groups[&token])),
+                        |key, other| Ok(key == other),
+                    )
+                    .unwrap();
+                prop_assert_eq!(memory.validate_consistency(), Ok(()));
             }
-
-            mem.debug_assert_consistency();
         }
     }
 }

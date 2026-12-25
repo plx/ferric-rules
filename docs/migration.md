@@ -481,9 +481,144 @@ engines that do not use it. See
   `EngineError.native` with code 16.
 - In `ferric-rules-core`, `ReteNetwork::set_partial_match_limit` sets the limit.
 
+## Pre-1.0 joins that rules share
+
+Rules now share the joins that they share in CLIPS 6.30: `not`, `exists` and
+negated groups as well as patterns, whatever the variables are called, and only if
+the test CEs that follow are the same. A rule added over existing facts goes
+through the facts as in CLIPS. Equal-salience ties can therefore change, and an
+auto-focus rule added at run time can push its module where it did not before. A rule with
+groups of conditions can be activated once more when a condition in a group loses its
+support, and test CEs behind the group are then evaluated again. The
+[activation ordering contract](compatibility.md#activation-ordering-contract)
+describes the order. An error in a condition that several rules share now names
+all of them.
+
+A test CE that compares a field of the pattern before it with a variable of an
+earlier pattern, such as `(a ?x) (b ?y) (test (> ?y ?x))`, now runs as a native
+comparison, like the constraint `?y&:(> ?y ?x)`. So do the comparisons in an `and`, as
+in `?y&:(and (> ?y ?x) (< ?y 9))`, and those in the `or` of a constraint that reads no
+earlier pattern. The diagnostic of an error in them
+therefore no longer ends in a location such as `at line 1:33`. The error of a native
+comparison names the function that the source has, also in a constraint such as
+`?y&:(> ?x ?y)`, for which it named `<`, and `-` for a subtraction.
+
+A test CE after a `not` or `exists` runs again when what decided the condition goes
+or, as long as the test fails, for every further fact that could decide it, once for each
+way in which the fact matches. A test
+that prints or counts can therefore do so more often than before, like in CLIPS. If
+the test CE after a `not` that starts a rule is FALSE at a reset, the rule no longer
+matches before the next one
+([Test CEs after a negated or existential condition](compatibility.md#test-ces-after-a-negated-or-existential-condition)).
+
+The [limit on partial matches](compatibility.md#limit-on-partial-matches),
+`max_partial_matches`, counts more than before, so hosts may have to raise a tight
+one. It now includes what a `not` or `exists` over several conditions lists, and
+every way in which a fact matches a pattern with multifields if a test CE compares one
+of its fields with a variable of an earlier pattern, as in
+`(p ?x) (seq $? ?y $?) (test (> ?y ?x))`, and the comparison is an error for some
+values: `<`, `<=`, `>`, `>=`, `<>` or `!=`, or `eq` or `neq` with a sum such as
+`(+ ?x 1)`. Such a pattern now keeps these matches in memory as soon as the fact is
+there, as in CLIPS, but not for `=`, `eq` or `neq` on their own, nor for a test CE that
+is not just a comparison, such as `(test (> (abs ?y) ?x))`.
+
+Hosts that build `ferric_rules_core` rules themselves need these changes:
+
+- `CompilablePattern::conditions` holds `MatchCondition`s: the index of the
+  condition, the variables that the host reads to evaluate it, and a key that tells
+  whether two rules mean the same. It also applies
+  to positive patterns, whose test CEs belong there. A condition without a key is never
+  shared.
+- `CompilablePattern::join_key` is a new field. It lists all tests that the pattern has
+  in its join in the order of CLIPS, whether they are in `variable_slots`,
+  `negated_variable_slots` or `conditions`, and rules share the join if these are the
+  same. Without it, the comparisons themselves and the keys of the conditions decide.
+  In these keys, a variable that a condition of the rule binds is
+  `ExpressionToken::Variable` with its name. The compiler puts the two other new
+  variants in its place: `Bound` for a field of an earlier fact or its address, and
+  `Address` for that of the fact that the pattern matches.
+- `PatternPath::variables` holds `PathVariable`s: the first and the last field that a
+  variable starts, and whether CLIPS compares each by a primitive.
+- In a `SequencePattern` of a template, `SlotIndex::Ordered` selects a logical field, as
+  for ordered facts, and `SlotIndex::Template` a slot of the fact. Slots that no split
+  concerns need no segment.
+- `Comparison::exchanged` makes a comparison whose first argument is not the field, so
+  that an error names the function in the source. `Comparison` has a private field for
+  that, so build it with one of its constructors, `new` or `exchanged`, instead of a
+  literal.
+- `CompilableCondition::Predicate` holds a `MatchCondition` too, and
+  `CompilableCondition::Exists` is new. Give an `exists` over several conditions
+  as that instead of two nested `Ncc`.
+- `MatchHost::test_identity` is gone, since the keys replace it. `PredicateMatch`
+  has two new fields, `node` and `fact`. A condition is now tested before its match
+  is stored: `parent_token` is the match before it, and `fact` what the pattern
+  adds. `bindings` replaces `token`. It holds the variables that the condition reads,
+  numbered as `rule` does, also if another rule built the node.
+- A `Token` holds only what its own join binds, in `values`, which replaces
+  `bindings`. `TokenStore::value` looks a value up by its `BoundField`: the join that
+  binds it, and its place among what that join binds. `JoinTest::beta_var` and the
+  indexes of a `BetaMemory` name values in the same way, and `insert_indexed` and
+  `remove_indexed` take a function that finds them. `create_join_node` takes the slots
+  to bind without variables.
+- `NetworkDrive::retract_fact` takes the `FactEntry` that the fact base returned
+  for the removed fact.
+- Collect the `RulePriming`s of a rule with several variants, as with an `or`, in one of
+  them with `RulePriming::append`, and prime all variants together.
+- `ReteNetwork::rule_match` returns what the match of an activation binds, with the
+  numbers of its rule.
+- `ReteNetwork::rules_with_condition` also names all rules that share a condition
+  on several patterns.
+- `BetaNode::Join` has a new field, `host_tests`, and its `bindings` include the
+  address that `fact_binding` was for. `BetaNode::Predicate` has `host_tests`
+  instead of `rule`, `condition_index` and `own_join`, `BetaNode::Terminal` has
+  `variables`, and `BetaNode::Ncc` has `exists`, `correlated`, `tied` and `passing`.
+- `BetaNode::Join::bindings` and `MatchSearch::bindings` are `BoundSlots`: the slots that
+  the node binds in their order, with `None` for the address of the fact, and without
+  variables, since each rule has its own numbers (`RuleVariables`).
+- `MatchSearch` has `matching` and `passing` instead of `conditions`: the tests on a
+  match of the pattern, and those that the partial match has to pass after that. Both
+  are `HostTests`, which list each rule that has the tests as a `TestOwner`.
+- `BetaNetwork::create_ncc_node` creates the partner and the memory as well, so
+  `create_ncc_partner`, `set_ncc_partner`, `allocate_ncc_memory` and
+  `link_ncc_after_subnetwork` are gone. `create_predicate_node` takes the tests as
+  `HostTests`. `create_terminal_node_with_complexity` is gone too, because a terminal
+  also records the variables of its rule. A rule has one terminal only.
+- `NccMemory` tracks which result holds which partial match, by the variables that
+  they agree on, and has other methods.
+- `ExistsMemory::add_support` and `remove_support` take a place in the chronology, like
+  `add_blocker` and `remove_blocker` of a `NegativeMemory`, and facts have to be added in
+  the order of their assertion.
+- `ValueRef::Shared` holds a `SharedValue`, which dereferences to the value and keeps its
+  hash. Partial matches share large values of a fact, so the same one can be in several.
+- After decoding a `ReteNetwork`, call `ReteNetwork::restore` with the facts and the epoch
+  of their addresses before anything else. A snapshot leaves out what tokens hold of their
+  facts and what groups of conditions read of the facts before them.
+- `MatchHost::is_fixed` is a new method that tells whether the outcome of a
+  condition can change. The default, `false`, is always right.
+- The hidden snapshot checks take more: `ReteNetwork::validate_snapshot_rules` and
+  `validate_snapshot_rules_checked` a closure that returns `RuleMetadata` instead of
+  a tuple, the latter also one that checks which variables a rule finds, and
+  `ReteCompiler::validate_snapshot` and `validate_snapshot_checked` the symbol table.
+  `ReteNetwork::validate_snapshot_checked` takes no epoch any more, and
+  `validate_snapshot_binding_values` and `validate_snapshot_binding_values_checked` are
+  gone, as `restore` has replaced them.
+
+## Pre-1.0 snapshot schema 23
+
+Snapshots are written with schema 23. Schema 22 snapshots are rejected with
+`UnsupportedVersion(22)` because rules now share the joins that they share in
+CLIPS, so a network of schema 22 has other nodes. The snapshot of a rule base with many
+test CEs is larger than before, because each join holds the tests that rules must have
+in common to share it. One with many partial matches is smaller, because it no longer
+holds a copy of what they bind.
+
+`Engine::serialize` now restores an engine from the bytes before it returns them, so it
+also reports what exceeds a limit only there. It reports a value that cannot be encoded
+as `SerializationError::Encode` before it looks for other inconsistencies.
+
 ## Pre-1.0 snapshot schema 22
 
-Snapshots are written with schema 22. Schema 21 snapshots are rejected with
+Schema 21 snapshots are rejected with
 `UnsupportedVersion(21)` because ASCII symbols and strings are now stored as text
 instead of arrays of numbers, and because the stored declarations of ordered
 relations now name every module that uses one.
@@ -1092,7 +1227,7 @@ Review your CLIPS codebase for features that Ferric does not support:
   cancel first, and `and`/`or` groups do not count.
   Snapshot validation allows eight compiled NCC dependency levels, enough for
   every rule within the four-level source limit (each `exists` compiles to a
-  double negation). See
+  double negation at most). See
   [the compatibility limits](compatibility.md#source-and-compiled-network-limits).
 
 If your rules use only `defrule`, `deftemplate`, `deffacts`, `deffunction`,
@@ -1385,13 +1520,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 22); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 23); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
-  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20
-  and schema-21 snapshots are rejected explicitly. Export durable application
-  data through the producing version before upgrading; see
+  schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20,
+  schema-21 and schema-22 snapshots are rejected explicitly. Export durable
+  application data through the producing version before upgrading; see
   [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

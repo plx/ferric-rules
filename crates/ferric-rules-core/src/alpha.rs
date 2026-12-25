@@ -23,7 +23,9 @@ use crate::value::{AtomKey, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SlotIndex {
-    /// Ordered fact field by position (0-based).
+    /// Ordered fact field by position (0-based). In a pattern with a
+    /// [`SequencePattern`](crate::SequencePattern), the logical field of that plan, for
+    /// a template as well.
     Ordered(usize),
     /// Template fact slot by position (0-based).
     Template(usize),
@@ -929,6 +931,11 @@ impl AlphaNetwork {
             .get(fact_id)
             .map(|mems| mems.to_vec())
             .unwrap_or_default()
+    }
+
+    /// Whether any alpha memory holds a fact.
+    pub(crate) fn contains_fact(&self, fact_id: FactId) -> bool {
+        self.fact_to_memories.contains_key(fact_id)
     }
 
     /// Clear all facts from all alpha memories, preserving network structure.

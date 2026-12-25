@@ -81,7 +81,7 @@ pub enum StringEncoding {
 }
 
 /// Models `Result<Symbol, EncodingError>` as returned by `intern_symbol`
-/// (symbol.rs:210); the only error it produces is `NonAsciiSymbol(s)`.
+/// (symbol.rs:217); the only error it produces is `NonAsciiSymbol(s)`.
 pub enum InternResult {
     Ok(SymbolId),
     NonAsciiSymbol(Seq<u8>),
@@ -100,7 +100,7 @@ pub struct SymbolTable {
     pub utf8: Pool,
 }
 
-/// Models `SymbolTableCheckpoint` (symbol.rs:69).
+/// Models `SymbolTableCheckpoint` (symbol.rs:76).
 pub struct Checkpoint {
     pub ascii_len: nat,
     pub utf8_len: nat,
@@ -115,7 +115,7 @@ pub open spec fn is_ascii(s: Seq<u8>) -> bool {
 // Model of the production functions
 // ---------------------------------------------------------------------------
 
-/// Models `SymbolTable::new` (symbol.rs:77 fn new).
+/// Models `SymbolTable::new` (symbol.rs:84 fn new).
 pub open spec fn new_table() -> SymbolTable {
     SymbolTable {
         ascii: Pool { to_id: Map::empty(), strings: Seq::empty() },
@@ -123,13 +123,13 @@ pub open spec fn new_table() -> SymbolTable {
     }
 }
 
-/// Models `SymbolTable::checkpoint` (symbol.rs:88 fn checkpoint).
+/// Models `SymbolTable::checkpoint` (symbol.rs:95 fn checkpoint).
 pub open spec fn checkpoint(t: SymbolTable) -> Checkpoint {
     Checkpoint { ascii_len: t.ascii.strings.len(), utf8_len: t.utf8.strings.len() }
 }
 
-/// Models the common body of `intern_ascii` (symbol.rs:125) and
-/// `intern_utf8` (symbol.rs:140):
+/// Models the common body of `intern_ascii` (symbol.rs:132) and
+/// `intern_utf8` (symbol.rs:147):
 /// ```text
 /// if let Some(&id) = self.X_to_id.get(s) { return id; }
 /// let id = self.X_strings.len() as u32;
@@ -146,13 +146,13 @@ pub open spec fn pool_intern(p: Pool, s: Seq<u8>) -> (Pool, u32) {
     }
 }
 
-/// Models `SymbolTable::intern_ascii` (symbol.rs:125 fn intern_ascii).
+/// Models `SymbolTable::intern_ascii` (symbol.rs:132 fn intern_ascii).
 pub open spec fn intern_ascii(t: SymbolTable, s: Seq<u8>) -> (SymbolTable, SymbolId) {
     let (p, id) = pool_intern(t.ascii, s);
     (SymbolTable { ascii: p, utf8: t.utf8 }, SymbolId::Ascii(id))
 }
 
-/// Models `SymbolTable::intern_utf8` (symbol.rs:140 fn intern_utf8).
+/// Models `SymbolTable::intern_utf8` (symbol.rs:147 fn intern_utf8).
 pub open spec fn intern_utf8(t: SymbolTable, s: Seq<u8>) -> (SymbolTable, SymbolId) {
     let (p, id) = pool_intern(t.utf8, s);
     (SymbolTable { ascii: t.ascii, utf8: p }, SymbolId::Utf8(id))
@@ -176,7 +176,7 @@ pub open spec fn pool_restore(p: Pool, len: nat) -> Pool
     }
 }
 
-/// Models `SymbolTable::restore` (symbol.rs:99 fn restore); `None` models
+/// Models `SymbolTable::restore` (symbol.rs:106 fn restore); `None` models
 /// the `assert!` panic for a checkpoint newer than the table.
 pub open spec fn restore(t: SymbolTable, cp: Checkpoint) -> Option<SymbolTable> {
     if cp.ascii_len <= t.ascii.strings.len() && cp.utf8_len <= t.utf8.strings.len() {
@@ -191,7 +191,7 @@ pub open spec fn restore(t: SymbolTable, cp: Checkpoint) -> Option<SymbolTable> 
     }
 }
 
-/// Models `SymbolTable::resolve` (symbol.rs:157 fn resolve); `None` models
+/// Models `SymbolTable::resolve` (symbol.rs:164 fn resolve); `None` models
 /// the index-out-of-bounds panic.
 pub open spec fn resolve(t: SymbolTable, id: SymbolId) -> Option<Seq<u8>> {
     match id {
@@ -208,7 +208,7 @@ pub open spec fn resolve(t: SymbolTable, id: SymbolId) -> Option<Seq<u8>> {
     }
 }
 
-/// Models `SymbolTable::resolve_str` (symbol.rs:166 fn resolve_str):
+/// Models `SymbolTable::resolve_str` (symbol.rs:173 fn resolve_str):
 /// the ASCII arm is `get(i).and_then(|b| from_utf8(b).ok())`.
 pub open spec fn resolve_str(t: SymbolTable, id: SymbolId) -> Option<Seq<u8>> {
     match id {
@@ -227,12 +227,12 @@ pub open spec fn resolve_str(t: SymbolTable, id: SymbolId) -> Option<Seq<u8>> {
     }
 }
 
-/// Models `SymbolTable::len` (symbol.rs:178 fn len).
+/// Models `SymbolTable::len` (symbol.rs:185 fn len).
 pub open spec fn len(t: SymbolTable) -> nat {
     t.ascii.strings.len() + t.utf8.strings.len()
 }
 
-/// Models `SymbolTable::intern_symbol` (symbol.rs:210 fn intern_symbol).
+/// Models `SymbolTable::intern_symbol` (symbol.rs:217 fn intern_symbol).
 pub open spec fn intern_symbol(t: SymbolTable, s: Seq<u8>, enc: StringEncoding) -> (
     SymbolTable,
     InternResult,
@@ -253,7 +253,7 @@ pub open spec fn intern_symbol(t: SymbolTable, s: Seq<u8>, enc: StringEncoding) 
     }
 }
 
-/// Models `SymbolTable::find_symbol` (symbol.rs:232 fn find_symbol).
+/// Models `SymbolTable::find_symbol` (symbol.rs:239 fn find_symbol).
 pub open spec fn find_symbol(t: SymbolTable, s: Seq<u8>, enc: StringEncoding) -> Option<SymbolId> {
     match enc {
         StringEncoding::Ascii | StringEncoding::AsciiSymbolsUtf8Strings => {

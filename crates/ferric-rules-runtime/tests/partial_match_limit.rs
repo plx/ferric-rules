@@ -344,6 +344,194 @@ fn facts_that_block_or_support_a_match_count() {
     }
 }
 
+/// A group lists the partial matches that reach it, also while it lets none of them
+/// through, and the matches of its conditions. Rules can share all that leads to a
+/// group and still have a group each.
+#[test]
+fn what_groups_list_counts_for_each_group() {
+    const RULES: usize = 3;
+    let numbers = |relation: &str, count: usize| {
+        let facts = (0..count).map(|number| format!("({relation} {number})"));
+        format!("(assert {})", facts.collect::<String>())
+    };
+    let waiting = [numbers("a", 10)];
+    let blocked = [numbers("a", 1), numbers("b", 2), numbers("c", 5)];
+    for (conditions, facts, shared, each) in [
+        // Nothing supports the ten matches.
+        ("(a ?x) (exists (b ?x) (c# ?x))", &waiting[..], 10, 10),
+        // Nothing blocks them, but the test CE does not let them pass.
+        (
+            "(a ?x) (not (and (b ?x) (c# ?x))) (test (> ?x #00))",
+            &waiting,
+            10,
+            10,
+        ),
+        // The rules share the subnetwork with its 2 + 10 matches, and each group
+        // has 10 results for one partial match.
+        (
+            "(a ?x) (not (and (b ?) (c ?))) (test (> ?x #00))",
+            &blocked,
+            13,
+            11,
+        ),
+    ] {
+        let rules: Vec<_> = (1..=RULES)
+            .map(|number| {
+                let conditions = conditions.replace('#', &number.to_string());
+                format!("(defrule r{number} {conditions} =>)")
+            })
+            .collect();
+        let first: Vec<_> = rules.iter().chain(facts).cloned().collect();
+        let late: Vec<_> = facts.iter().chain(&rules).cloned().collect();
+        let needed = shared + RULES * each;
+        for changes in [first, late] {
+            let run = |limit| {
+                let mut engine = limited(limit);
+                let mut result = Ok(());
+                for change in &changes {
+                    result = result.and_then(|()| engine.load_str(change).map(drop));
+                    assert_consistent(&engine);
+                }
+                (engine, result)
+            };
+            let (mut stopped, result) = run(needed - 1);
+            let errors = result.unwrap_err();
+            assert!(
+                errors[0].to_string().contains("partial matches"),
+                "{conditions}: {errors:?}"
+            );
+            assert_stopped(&mut stopped, needed - 1);
+            stopped.reset().unwrap();
+            assert_eq!(stopped.rete().partial_matches(), 0, "{conditions}");
+
+            let (mut engine, result) = run(needed);
+            result.unwrap_or_else(|errors| panic!("{conditions}: {errors:?}"));
+            assert_eq!(engine.rete().partial_matches(), needed, "{conditions}");
+            engine.eval_str("(undefrule r2)").unwrap();
+            assert_consistent(&engine);
+            assert_eq!(
+                engine.rete().partial_matches(),
+                needed - each,
+                "{conditions}"
+            );
+            let facts: Vec<_> = engine.facts().unwrap().map(|(fact, _)| fact).collect();
+            for fact in facts {
+                engine.retract(fact).unwrap();
+                assert_consistent(&engine);
+            }
+            assert_eq!(engine.rete().partial_matches(), 0, "{conditions}");
+        }
+    }
+}
+
+/// If a fact matches two conditions of a rule, the match of the first one has to know when
+/// other rules got it. That takes one entry, for any number of them.
+#[test]
+fn the_time_of_a_repeated_match_counts_once_for_all_rules() {
+    const RULES: usize = 20;
+    let engine = |limit| {
+        let mut engine = limited(limit);
+        for rule in 0..RULES {
+            let source = format!("(defrule r{rule} (a ?) (b ?) (c {rule}) =>)");
+            engine.load_str(&source).unwrap();
+        }
+        engine
+            .load_str("(defrule twice (a ?) (b ?) (b ?) =>)")
+            .unwrap();
+        let result = engine.load_str("(assert (a 1) (b 1))").map(drop);
+        assert_consistent(&engine);
+        (engine, result)
+    };
+    // The matches of one, two and three conditions, an activation and the entry.
+    engine(4).1.unwrap_err();
+    let (mut engine, result) = engine(5);
+    result.unwrap();
+    assert_eq!(engine.rete().partial_matches(), 5);
+    for (rule, left) in [("twice", 3), ("r19", 3), ("*", 0)] {
+        engine.eval_str(&format!("(undefrule {rule})")).unwrap();
+        assert_consistent(&engine);
+        assert_eq!(engine.rete().partial_matches(), left, "{rule}");
+    }
+}
+
+/// Groups that read no variable, so that one result can hold every match. The
+/// test CEs keep a match back until a global changes, or for good.
+const HELD_RULES: &str = "
+    (defglobal ?*open* = 1)
+    (defrule none (a ?x) (not (and (b ?) (c))) =>)
+    (defrule none-now (a ?x) (not (and (b ?) (c))) (test (> ?*open* 0)) =>)
+    (defrule none-ever (a ?x) (not (and (b ?) (c))) (test (> ?x 2)) =>)
+    (defrule some (a ?x) (exists (b ?) (c)) =>)
+    (defrule some-now (a ?x) (exists (b ?) (c)) (test (> ?*open* 0)) =>)
+    (defrule some-ever (a ?x) (exists (b ?) (c)) (test (> ?x 2)) =>)";
+
+/// Matches go from the oldest result to the next one, are held by a younger one
+/// because a test CE has failed for the others, or go together with results.
+const HELD_CHANGES: &[&str] = &[
+    "+(c)",
+    "+(a 1)",
+    "+(b 1)",
+    "+(a 2)",
+    "+(a 3)",
+    "+(b 2)",
+    "!(bind ?*open* 0)",
+    "+(a 4)",
+    "+(b 3)",
+    "-(b 1)",
+    "+(a 5)",
+    "!(bind ?*open* 1)",
+    "+(b 4)",
+    "-(b 2)",
+    "-(a 3)",
+    "+(b 1)",
+    "-(b 3)",
+    "-(b 4)",
+    "-(b 1)",
+    "+(b 2)",
+    "!(undefrule some-now)",
+    "+(b 3)",
+    "-(a 1)",
+    "-(c)",
+    "+(c)",
+    "-(a 5)",
+];
+
+/// A group lists the matches that each result holds. A match counts once there,
+/// whether a result holds it or not and however often it goes to another result.
+#[test]
+fn matches_that_results_hand_over_count_once() {
+    let relation = |engine: &Engine, name: &str| engine.find_facts(name).unwrap().len();
+    let play = |limit| {
+        let mut unlimited = Subject::new(Engine::new(EngineConfig::utf8()));
+        unlimited.start(HELD_RULES).unwrap();
+        let mut subject = Subject::new(limited(limit));
+        let mut most = 0;
+        subject.start(HELD_RULES)?;
+        for change in HELD_CHANGES {
+            unlimited.apply(change).unwrap();
+            subject.apply(change)?;
+            assert_consistent(&subject.engine);
+            let engine = &unlimited.engine;
+            let [matches, b, c] = ["a", "b", "c"].map(|it| relation(engine, it));
+            // The conditions of a group go on from each match, so each has results
+            // of its own, which concern all matches.
+            let listed = engine.rules().len() * (matches + matches * b * c);
+            // Without a limit, only tokens and activations count.
+            let expected = engine.rete().partial_matches() + listed;
+            assert_eq!(
+                subject.engine.rete().partial_matches(),
+                expected,
+                "{change}"
+            );
+            most = most.max(expected);
+        }
+        Ok::<_, String>(most)
+    };
+    let needed = play(1000).unwrap();
+    assert_eq!(play(needed), Ok(needed));
+    assert!(play(needed - 1).unwrap_err().contains("partial matches"));
+}
+
 /// A `not` or `exists` that starts a rule is matched last in a reset, but a
 /// fact that an initializer asserts before then reaches it at once.
 #[test]
@@ -572,6 +760,79 @@ const CHANGES: &[&str] = &[
     "-(a 1)",
 ];
 
+/// Rules that share joins of every kind under other names of variables, with other
+/// fields bound and with other conditions behind them.
+const SHARING_RULES: &str = "
+    (defglobal ?*calls* = 0)
+    (deffunction called (?n) (bind ?*calls* (+ ?*calls* 1)) (> ?n 0))
+    (defrule join (a ?x ?) (b ?x) =>)
+    (defrule join-other (a ?p ?q) (b ?p) (test (called ?q)) =>)
+    (defrule join-more (a ? ?q) (b ?r) (test (called ?r)) (c ?q) =>)
+    (defrule join-again (a ? ?z) (b ?n) (test (called ?n)) =>)
+    (defrule not (a ?x ?) (not (b ?x)) =>)
+    (defrule not-more (a ?y ?z) (not (b ?y)) (c ?z) =>)
+    (defrule not-search (a ?x ?) (not (b ?y&:(called (+ ?x ?y)))) (c ?) =>)
+    (defrule not-search-more (a ?p ?) (not (b ?q&:(called (+ ?p ?q)))) =>)
+    (defrule exists (a ?x ?) (exists (b ?x)) =>)
+    (defrule exists-more (a ?p ?q) (exists (b ?p)) (c ?q) =>)
+    (defrule group (a ?x ?) (not (and (b ?x) (c ?y))) =>)
+    (defrule group-more (a ?p ?q) (not (and (b ?p) (c ?r))) (b ?q) =>)
+    (defrule group-tested (a ?x ?) (not (and (b ?x) (c ?y))) (test (called ?x)) =>)
+    (defrule group-any (a ?x ?) (not (and (b ?y) (c ?y))) =>)
+    (defrule group-any-more (a ? ?z) (not (and (b ?m) (c ?m))) (c ?z) =>)
+    (defrule some (a ?x ?) (exists (b ?x) (c ?y)) =>)
+    (defrule some-more (a ?p ?) (exists (b ?p) (c ?q)) (b ?) =>)
+    (defrule some-tested (a ?p ?q) (exists (b ?p) (c ?)) (test (called ?q)) =>)
+    (defrule nested (a ?x ?) (not (and (exists (b ?x) (c ?y)) (d ?x))) =>)
+    (defrule nested-more (a ?p ?) (not (and (exists (b ?p) (c ?q)) (d ?p))) (b ?) =>)
+    (defrule leading (not (and (b ?x) (d ?x))) (a ? ?) =>)
+    (defrule leading-more (not (and (b ?y) (d ?y))) (c ?) =>)
+    (defrule splits (a ?x ?) (seq $?p ?x $?q) =>)
+    (defrule splits-more (a ?k ?) (seq $? ?k $?z) (not (d ?k)) =>)
+    (defrule walk (a ?x ?) (seq $? ?y&:(called ?y) $?) =>)
+    (defrule walk-more (a ?p ?) (seq $?s ?q&:(called ?q) $?) (c ?q) =>)
+    (defrule places (a ? ?) (seq ?p $?) =>)
+    (defrule places-more (a ? ?) (seq ?p&:(called ?p) $? ?) =>)
+    (defrule address ?f <- (a ? ?) (b ?) =>)";
+
+/// Changes for [`SHARING_RULES`], with rules that share what older ones have
+/// matched, bind more of it or go on behind it, and rules that leave shared joins.
+const SHARING_CHANGES: &[&str] = &[
+    "+(a 1 2)",
+    "+(c 2)",
+    "+(b 1)",
+    "+(seq 1 2 1)",
+    "+(d 1)",
+    "(defrule late-join (a ?x ?y) (b ?x) (c ?y) =>)
+     (defrule late-address ?f <- (a ?x ?y) (b ?x) (b ?z&:(neq ?f ?z)) =>)",
+    "+(a 2 1)",
+    "(defrule late-quantified (a ?x ?y) (not (b ?x)) (not (c ?y)) =>)
+     (defrule late-group (a ?x ?y) (not (and (b ?x) (c ?z))) (not (d ?y)) =>)
+     (defrule late-some (a ?x ?y) (exists (b ?x) (c ?z)) (exists (d ?)) =>)",
+    "+(b 2)",
+    "(defrule late-inner (a ?x ?y) (not (and (b ?x) (c ?y) (d ?))) =>)
+     (defrule late-first (not (and (b ?x) (d ?x))) (not (and (b ?x) (c ?x))) =>)",
+    "-(b 1)",
+    "(defrule late-splits (seq $?l ?m $?r) (or (a ?m ?) (b ?m) (not (d ?m))) =>)
+     (defrule late-walk (a ?x ?y) (seq $? ?z&:(called ?z) $?r) (not (seq $? ?y $?)) =>)",
+    "(defrule late-places (a ?x ?) (exists (seq $? ?z) (test (called ?z))) (b ?x) =>)
+     (defrule late-places-more (a ?x ?)
+       (not (and (seq ?z&:(called ?z) ? $?) (test (> ?z ?x)))) (c ?) =>)",
+    "run",
+    "+(c 1)",
+    "!(undefrule group)",
+    "!(undefrule late-join)",
+    "+(b 1)",
+    "-(c 2)",
+    "(defrule group (a ?x ?) (not (and (b ?x) (c ?y))) (d ?x) =>)",
+    "-(d 1)",
+    "-(a 1 2)",
+    "+(a 1 1)",
+    "!(undefrule some)",
+    "-(seq 1 2 1)",
+    "run",
+];
+
 /// An engine and the facts it was given, by their text.
 struct Subject {
     engine: Engine,
@@ -590,8 +851,8 @@ impl Subject {
         loaded.map(|it| it.asserted_facts).map_err(error)
     }
 
-    fn start(&mut self) -> Result<(), String> {
-        self.load(RULES)?;
+    fn start(&mut self, rules: &str) -> Result<(), String> {
+        self.load(rules)?;
         self.engine.reset().map_err(|error| error.to_string())
     }
 
@@ -606,6 +867,10 @@ impl Subject {
                 let retracted = self.engine.retract(self.facts[fact]);
                 retracted.map_err(|error| error.to_string())
             }
+            ("!", command) => {
+                let done = self.engine.eval_str(command);
+                done.map(drop).map_err(|error| error.to_string())
+            }
             _ if change == "run" => {
                 let ran = self.engine.run(RunLimit::Count(3));
                 ran.map(drop).map_err(|error| error.to_string())
@@ -615,11 +880,11 @@ impl Subject {
     }
 }
 
-/// Exercise every kind of node and every kind of change with each limit up to
-/// one that suffices. Wherever the limit falls, the engine must agree with one
-/// without a limit until then, and stop cleanly there.
-#[test]
-fn every_limit_stops_cleanly_or_changes_nothing() {
+/// Exercise rules and changes to them and to the facts with each limit up to one
+/// that suffices. Wherever the limit falls, the engine must agree with one without
+/// a limit until then, stop cleanly there and work again after a reset. Returns
+/// how many limits were too low, and which changes reached one.
+fn sweep_limits(rules: &str, changes: &[&'static str]) -> (usize, HashSet<usize>) {
     let agenda = |engine: &Engine| {
         let agenda = &engine.rete().agenda;
         agenda
@@ -632,10 +897,10 @@ fn every_limit_stops_cleanly_or_changes_nothing() {
     let mut stopped_at = HashSet::new();
     for limit in 1.. {
         let mut reference = Subject::new(Engine::new(EngineConfig::utf8()));
-        reference.start().unwrap();
+        reference.start(rules).unwrap();
         let mut subject = Subject::new(limited(limit));
-        let mut result = subject.start();
-        for (index, change) in CHANGES.iter().enumerate() {
+        let mut result = subject.start(rules);
+        for (index, change) in changes.iter().enumerate() {
             if result.is_err() {
                 break;
             }
@@ -657,12 +922,71 @@ fn every_limit_stops_cleanly_or_changes_nothing() {
         assert!(message.contains("partial matches"), "{message}");
         stopped += 1;
         assert_stopped(&mut subject.engine, limit);
+
+        // The facts are gone, so the rules that are left need less.
+        let mut engine = subject.engine;
+        if engine.reset().is_ok() {
+            assert_consistent(&engine);
+            let mut again = Engine::new(EngineConfig::utf8());
+            again.load_str(rules).unwrap();
+            again.reset().unwrap();
+            if engine.rules() == again.rules() {
+                assert_eq!(agenda(&engine), agenda(&again), "{limit}");
+            }
+        } else {
+            assert_stopped(&mut engine, limit);
+        }
     }
+    (stopped, stopped_at)
+}
+
+#[test]
+fn every_limit_stops_cleanly_or_changes_nothing() {
+    let (stopped, stopped_at) = sweep_limits(RULES, CHANGES);
     assert!(stopped > 100, "the changes need a limit of only {stopped}");
     assert!(
         stopped_at.len() >= 5,
         "only the changes {stopped_at:?} reach a limit"
     );
+}
+
+#[test]
+fn every_limit_stops_cleanly_where_rules_share_joins() {
+    let (stopped, stopped_at) = sweep_limits(SHARING_RULES, SHARING_CHANGES);
+    assert!(stopped > 100, "the changes need a limit of only {stopped}");
+    assert!(
+        stopped_at.len() >= 8,
+        "only the changes {stopped_at:?} reach a limit"
+    );
+}
+
+#[test]
+fn every_limit_stops_cleanly_where_results_hand_over_matches() {
+    let (stopped, stopped_at) = sweep_limits(HELD_RULES, HELD_CHANGES);
+    assert!(stopped > 60, "the changes need a limit of only {stopped}");
+    assert!(
+        stopped_at.len() >= 5,
+        "only the changes {stopped_at:?} reach a limit"
+    );
+}
+
+/// The same rules, added one by one over the facts.
+#[test]
+fn every_limit_stops_cleanly_where_rules_come_late() {
+    let (functions, rules) = SHARING_RULES.split_at(SHARING_RULES.find("(defrule").unwrap());
+    let mut changes = vec!["+(a 1 2)", "+(c 2)", "+(b 1)", "+(seq 1 2 1)"];
+    changes.extend(["+(a 2 1)", "+(d 1)", "+(b 2)"]);
+    let first_rule = changes.len();
+    changes.extend(rules.lines().map(str::trim));
+    let last_rule = changes.len();
+    changes.extend(["-(b 1)", "+(c 1)", "-(c 2)", "-(d 1)", "-(a 1 2)", "run"]);
+    let (stopped, stopped_at) = sweep_limits(functions, &changes);
+    assert!(stopped > 100, "the changes need a limit of only {stopped}");
+    let late = stopped_at
+        .iter()
+        .filter(|&&it| it >= first_rule && it < last_rule);
+    let late = late.count();
+    assert!(late > 15, "only {late} rules reach a limit");
 }
 
 /// A pattern with a call keeps the splits of a fact, also while nothing joins
@@ -702,4 +1026,76 @@ fn the_splits_that_a_pattern_keeps_count() {
         .unwrap();
     engine.load_str(&wide).unwrap_err();
     assert_stopped(&mut engine, 100);
+}
+
+/// The matches of a pattern with multifields that count while nothing joins them, by
+/// the tests on its fields.
+#[test]
+fn a_pattern_keeps_its_splits_only_for_tests_that_need_them() {
+    for (condition, kept) in [
+        ("(seq $? ?y $?)", 0),
+        ("(seq $? ?y&~?x $?)", 0),
+        ("(seq $? ?y&:(> ?y ?x) $?)", 10),
+        ("(seq $? ?y $?) (test (> ?y ?x))", 10),
+        ("(seq $? ?y $?) (test (> ?y (+ ?x 1)))", 10),
+        ("(seq $? ?y&:(numberp ?y) $?)", 10),
+        ("(seq $? ?y&:(= ?y ?x) $?)", 0),
+        ("(seq $? ?y&:(= ?y 1) $?)", 1),
+        ("(seq $? ?y&:(and (neq ?y 1) (neq ?y 2)) $?)", 0),
+        ("(seq $? ?y&:(or (neq ?y 1) (> ?y 2)) $?)", 9),
+        ("(seq $? ?y $?) (test (and (neq ?y ?x) (> ?y ?x)))", 10),
+        ("(seq $? ?y $?) (test (= ?y ?x))", 0),
+        ("(seq $? ?y $?) (test (eq ?y ?x))", 0),
+        ("(seq $? ?y $?) (test (<> ?y ?x))", 10),
+        ("(seq $? ?y $?) (test (!= ?y ?x))", 10),
+        ("(seq $? ?y $?) (test (eq ?y (+ ?x 1)))", 10),
+        ("(seq $? ?y $?) (test (neq (- ?y 1) ?x))", 10),
+        ("(seq $? ?y&=(+ ?x 1) $?)", 10),
+        ("(seq $? ?y&:(neq ?y ?x) $?)", 0),
+        ("(seq $? ?y $?) (test (> (abs ?y) ?x))", 0),
+        ("(seq $? ?y $?) (test (evenp ?x)) (test (> ?y ?x))", 0),
+        ("(seq $? ?y $?) (test (neq ?y ?x))", 0),
+        ("(seq $? ?y $?) (test (> ?y 3))", 0),
+        ("(not (and (seq $? ?y $?) (test (neq ?y 3))))", 10),
+        ("(not (seq $? ?y&:(= ?y ?x) $?))", 10),
+        ("(not (seq $? ?x $?))", 0),
+    ] {
+        let mut engine = limited(100);
+        let rule = format!("(defrule r (never ?x) {condition} =>)");
+        engine.load_str(&rule).unwrap();
+        engine
+            .load_str("(assert (seq 0 1 2 3 4 5 6 7 8 9))")
+            .unwrap();
+        assert_eq!(engine.rete().partial_matches(), kept, "{condition}");
+        assert_consistent(&engine);
+    }
+}
+
+/// A late rule that needs matches of a known pattern in a memory of its own takes
+/// them over, or finds them, only as far as the limit allows.
+#[test]
+fn the_matches_that_a_late_rule_keeps_count() {
+    let rules = "(deffunction any (?x) TRUE)
+         (defrule called (never) (seq ?x&:(any ?x) $? ?) =>)
+         (defrule plain (never) (row ?x $?) =>)
+         (deffacts d (seq 1 2) (seq 3 4) (row 1) (row 2) (row 3))";
+    let elsewhere = "(defrule late (never) (seq ?x&:(any ?x) ? $?) =>)";
+    let tested = "(defrule late (never) (exists (row $? ?x) (test (any ?x))) =>)";
+    for (late, count) in [(elsewhere, 4), (tested, 5)] {
+        for limit in [count - 1, count] {
+            let mut engine = limited(limit);
+            engine.load_str(rules).unwrap();
+            engine.reset().unwrap();
+            assert_eq!(engine.rete().partial_matches(), 2);
+            let loaded = engine.load_str(late);
+            if limit < count {
+                loaded.unwrap_err();
+                assert_stopped(&mut engine, limit);
+            } else {
+                loaded.unwrap();
+                assert_eq!(engine.rete().partial_matches(), count);
+                assert_consistent(&engine);
+            }
+        }
+    }
 }

@@ -34,11 +34,12 @@
 //! * `equal_semantics_refine_production`: for an `Equal(1)` test on a
 //!   selector of either kind with index 0..=4 over four logical fields (a
 //!   scalar integer, a scalar multifield, two captures of up to two values
-//!   from {0, 1}), the model's `evaluate_field_test` over borrowed fields ==
-//!   production `evaluate_field_test` over the values `SplitView::get` is
-//!   documented to return (sequence.rs:688-699: a single field reads as its
-//!   value, a capture as the multifield of its values, a selector of the
-//!   other kind or past the fields as `None`). Unwind 3.
+//!   from {0, 1}) and one slot of the fact (the integer), the model's
+//!   `evaluate_field_test` over borrowed fields == production
+//!   `evaluate_field_test` over the values `SplitView::get` is documented to
+//!   return (sequence.rs:790-799: a single field reads as its value, a
+//!   capture as the multifield of its values, a slot as the fact has it, a
+//!   selector past the fields or slots as `None`). Unwind 3.
 //! * `equal_never_matches_a_multifield`: for ANY integer key and a capture
 //!   or scalar multifield of up to two ANY integers, the model and
 //!   production `Equal` evaluation agree and are false, even when the
@@ -172,8 +173,14 @@ mod model {
     impl<'a> SplitView<'a> {
         pub fn get(&self, slot: &Slot) -> Option<FieldRef<'a>> {
             let index = match (slot, self.fact) {
-                (Slot::Ordered(index), Fact::Ordered(_)) => *index,
-                (Slot::Template(index), Fact::Template(_)) => *index,
+                (Slot::Ordered(index), _) => *index,
+                (Slot::Template(index), Fact::Template(slots)) => {
+                    return if *index < slots.len() {
+                        Some(FieldRef::Single(&slots[*index]))
+                    } else {
+                        None
+                    }
+                }
                 _ => return None,
             };
             if index < self.fields.len() {
@@ -271,16 +278,16 @@ mod model {
         }
     }
 
-    pub fn index(slot: &Slot) -> usize {
+    pub fn extent_of(slot: &Slot) -> usize {
         match slot {
-            Slot::Ordered(index) => *index,
-            Slot::Template(index) => *index,
+            Slot::Ordered(index) => index.saturating_add(1),
+            Slot::Template(_) => 1,
         }
     }
 
     pub fn test_extent(test: &Test) -> usize {
         let other = match &test.test_type {
-            TestType::EqualSlot(slot) => index(slot).saturating_add(1),
+            TestType::EqualSlot(slot) => extent_of(slot),
             TestType::Any(branches) => {
                 let mut best: usize = 0;
                 let mut i = 0;
@@ -300,7 +307,7 @@ mod model {
             }
             _ => 0,
         };
-        let own = index(&test.slot).saturating_add(1);
+        let own = extent_of(&test.slot);
         if own >= other {
             own
         } else {
@@ -804,9 +811,10 @@ impl Run {
 /// a slot holding a multifield), 2 and 3 captures of up to two values —
 /// between the model (`evaluate_field_test` over borrowed fields) and
 /// production `evaluate_field_test` over the values `SplitView::get` is
-/// documented to return (sequence.rs:688-699: a single field reads as its
-/// value, a capture as the multifield of its values, a selector of the
-/// other fact kind or past the placed fields as `None`).
+/// documented to return (sequence.rs:790-799: a single field reads as its
+/// value, a capture as the multifield of its values, a selector past the
+/// placed fields as `None`). The fact has one slot, 0, with the scalar
+/// integer, which a template selector reads.
 fn check_field_test(
     atom: i64,
     multi: Run,
@@ -819,7 +827,7 @@ fn check_field_test(
     let model_multi = model::Val::Mf(multi.model());
     let model_first = first.model();
     let model_second = second.model();
-    let fact = model::Fact::Template(Vec::new());
+    let fact = model::Fact::Template(vec![model::Val::Atom(atom)]);
     let split = model::SplitView {
         fact: &fact,
         fields: vec![
@@ -837,8 +845,9 @@ fn check_field_test(
         second.production(),
     ];
     let get = |slot: SlotIndex| match slot {
-        SlotIndex::Template(index) => values.get(index),
-        SlotIndex::Ordered(_) => None,
+        SlotIndex::Ordered(index) => values.get(index),
+        SlotIndex::Template(0) => Some(&values[0]),
+        SlotIndex::Template(_) => None,
     };
     let expected = model::evaluate_field_test(test, &split);
     let actual = evaluate_field_test(production_test, get);
@@ -880,10 +889,10 @@ fn equal_semantics_refine_production() {
     kani::cover!(equal && index == 0, "a scalar integer equals the key");
     kani::cover!(
         !equal && !ordered && index == 0,
-        "a scalar integer differs from the key"
+        "a slot of the fact differs from the key"
     );
     kani::cover!(
-        !equal && !ordered && index == 2 && first.len > 0 && first.atoms[0] == key,
+        !equal && ordered && index == 2 && first.len > 0 && first.atoms[0] == key,
         "a capture holding the key still differs from it"
     );
     std::mem::forget(test);
@@ -894,7 +903,7 @@ fn equal_semantics_refine_production() {
 /// a scalar slot holding a multifield when it is true — of the values in
 /// `run`: the model (`evaluate_field_test` over the borrowed field) and
 /// production `evaluate_field_test` (over the multifield value a capture
-/// reads as, sequence.rs:551-554 and :602) agree, and neither matches.
+/// reads as, sequence.rs:790-799 and :844) agree, and neither matches.
 /// Returns whether the multifield holds exactly `[key]`.
 fn check_equal_on_multifield(key: i64, run: Run, scalar: bool) -> bool {
     let model_values = run.model();
@@ -911,16 +920,16 @@ fn check_equal_on_multifield(key: i64, run: Run, scalar: bool) -> bool {
         lengths: Vec::new(),
     };
     let test = model::Test {
-        slot: model::Slot::Template(0),
+        slot: model::Slot::Ordered(0),
         test_type: model::TestType::Equal(key),
     };
     let production_test = ConstantTest {
-        slot: SlotIndex::Template(0),
+        slot: SlotIndex::Ordered(0),
         test_type: ConstantTestType::Equal(AtomKey::Integer(key)),
     };
     let value = run.production();
     let get = |slot: SlotIndex| match slot {
-        SlotIndex::Template(0) => Some(&value),
+        SlotIndex::Ordered(0) => Some(&value),
         _ => None,
     };
     let expected = model::evaluate_field_test(&test, &split);

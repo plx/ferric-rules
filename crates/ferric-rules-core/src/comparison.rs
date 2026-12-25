@@ -97,6 +97,9 @@ pub struct Comparison {
     pub op: ComparisonOp,
     pub field_offset: i64,
     pub other_offset: i64,
+    /// Whether the call has its arguments the other way round, with the function that
+    /// [`ComparisonOp::swapped`] gives. Only errors tell the difference.
+    exchanged: bool,
 }
 
 impl Comparison {
@@ -106,6 +109,16 @@ impl Comparison {
             op,
             field_offset,
             other_offset,
+            exchanged: false,
+        }
+    }
+
+    /// `(op (+ other other_offset) (+ field field_offset))`.
+    #[must_use]
+    pub fn exchanged(op: ComparisonOp, field_offset: i64, other_offset: i64) -> Self {
+        Self {
+            exchanged: true,
+            ..Self::new(op.swapped(), field_offset, other_offset)
         }
     }
 
@@ -151,27 +164,30 @@ impl Comparison {
     }
 
     /// Explain an [`TestOutcome::Error`] for operands of these types; `None` is
-    /// a number.
+    /// a number. An offset below 0 stands for a subtraction.
     pub(crate) fn error(
         self,
         field: Option<&'static str>,
         other: Option<&'static str>,
     ) -> Option<ComparisonError> {
-        [(field, self.field_offset), (other, self.other_offset)]
-            .into_iter()
-            .find_map(|(actual, offset)| {
-                let function = if offset != 0 {
-                    "+"
-                } else if self.is_numeric() {
-                    self.op.name()
-                } else {
-                    return None;
-                };
-                Some(ComparisonError {
-                    function,
-                    actual: actual?,
-                })
+        let mut operands = [(field, self.field_offset), (other, self.other_offset)];
+        let mut op = self.op;
+        if self.exchanged {
+            operands.reverse();
+            op = op.swapped();
+        }
+        operands.into_iter().find_map(|(actual, offset)| {
+            let function = match offset.signum() {
+                1 => "+",
+                -1 => "-",
+                _ if self.is_numeric() => op.name(),
+                _ => return None,
+            };
+            Some(ComparisonError {
+                function,
+                actual: actual?,
             })
+        })
     }
 
     /// Decide from the numbers among the operands; `None` is any other value.
@@ -350,5 +366,51 @@ mod tests {
             }
             assert_eq!(sum_of(0, 1, &Value::Void, &one), TestOutcome::Fail);
         }
+    }
+
+    #[test]
+    fn an_error_names_the_first_function_that_was_written() {
+        let (symbol, string) = (Some("SYMBOL"), Some("STRING"));
+        let less = ComparisonOp::LessThan;
+        for (comparison, field, other, expected) in [
+            (Comparison::new(less, 0, 0), symbol, string, ("<", "SYMBOL")),
+            (
+                Comparison::exchanged(less, 0, 0),
+                symbol,
+                string,
+                ("<", "STRING"),
+            ),
+            (
+                Comparison::exchanged(less, 0, 0),
+                symbol,
+                None,
+                ("<", "SYMBOL"),
+            ),
+            (Comparison::new(less, 1, -1), None, string, ("-", "STRING")),
+            (
+                Comparison::exchanged(less, 1, 0),
+                symbol,
+                None,
+                ("+", "SYMBOL"),
+            ),
+            (
+                Comparison::exchanged(less, 1, 0),
+                symbol,
+                string,
+                ("<", "STRING"),
+            ),
+            (
+                Comparison::new(ComparisonOp::Equal, 0, 1),
+                symbol,
+                string,
+                ("+", "STRING"),
+            ),
+        ] {
+            let error = comparison.error(field, other).unwrap();
+            assert_eq!((error.function, error.actual), expected, "{comparison:?}");
+        }
+        let (one, two) = (Value::Integer(1), Value::Integer(2));
+        assert!(Comparison::exchanged(less, 0, 0).holds(&two, &one));
+        assert!(!Comparison::exchanged(less, 1, 1).holds(&one, &two));
     }
 }

@@ -2,10 +2,11 @@
 
 use super::test_host::TestHost;
 use super::MatchHost;
-use crate::beta::{BetaNode, JoinTestType};
+use crate::beta::{BetaNetwork, BetaNode, JoinTestType};
 use crate::{
-    AlphaEntryType, CompilableCondition, CompilablePattern, CompileError, FactId, NodeId,
-    ReteCompiler, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable, Value, VarId,
+    AlphaEntryType, BoundField, BoundSlots, CompilableCondition, CompilablePattern, CompileError,
+    FactId, NodeId, ReteCompiler, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable,
+    Value,
 };
 
 #[derive(Default)]
@@ -33,6 +34,7 @@ impl Network {
             path: None,
             walk: None,
             conditions: vec![],
+            join_key: None,
             entry_type: AlphaEntryType::OrderedRelation(self.symbol(relation)),
             fact_variable: address.map(|name| self.symbol(name)),
             constant_tests: vec![],
@@ -96,12 +98,21 @@ impl Network {
         self.host.rete.debug_assert_consistency();
         self.host
             .rete
-            .validate_snapshot_checked(&self.host.facts, self.host.epoch, &self.symbols)
+            .validate_snapshot_checked(&self.host.facts, &self.symbols)
             .unwrap();
         self.compiler
-            .validate_snapshot_checked(&self.host.rete)
+            .validate_snapshot_checked(&self.host.rete, &self.symbols)
             .unwrap();
     }
+}
+
+/// Where a join binds the address of its fact.
+fn address_of(beta: &BetaNetwork, join: NodeId) -> BoundField {
+    let Some(BetaNode::Join { bindings, .. }) = beta.get_node(join) else {
+        panic!("a positive pattern has a join");
+    };
+    let index = bindings.place(None).expect("a later pattern reads it");
+    BoundField { node: join, index }
 }
 
 fn positive(pattern: CompilablePattern) -> CompilableCondition {
@@ -139,7 +150,7 @@ fn rules_share_a_join_whatever_they_do_with_the_address() {
         panic!("a positive pattern has a join");
     };
     assert_eq!(tests.len(), 1);
-    assert_eq!(Some(tests[0].beta_var), beta.fact_variable(item));
+    assert_eq!(tests[0].beta_var, address_of(beta, item));
     assert_eq!(tests[0].test_type, JoinTestType::Equal);
 }
 
@@ -183,7 +194,7 @@ fn a_late_rule_gets_the_addresses_of_facts_that_are_already_matched() {
     let beta = &network.host.rete.beta;
     let memory = beta.memory_id_for_node(linked).unwrap();
     let source = beta.get_node(linked).unwrap().parent_node().unwrap();
-    let variable = beta.fact_variable(source).unwrap();
+    let variable = address_of(beta, source);
     let memory = beta.get_memory(memory).unwrap();
     assert!(memory.is_var_indexed(variable));
     let address = network.address(items[7]);
@@ -232,9 +243,10 @@ fn only_the_address_of_the_matched_fact_joins() {
     network.validate();
 }
 
+/// A snapshot does not hold what tokens bind, so there is nothing to forge.
 #[test]
-fn snapshots_reject_forged_address_bindings() {
-    let network = || {
+fn restored_tokens_bind_the_addresses_of_their_facts() {
+    let (mut network, item, join) = {
         let mut network = Network::default();
         let item = network.pattern(Some("f"), "item", &["x"]);
         // Without an index, which would report the binding first.
@@ -257,38 +269,49 @@ fn snapshots_reject_forged_address_bindings() {
             .unwrap_err()
     };
 
-    let (mut network, item, join) = network();
-    let variable = network.host.rete.beta.fact_variable(join).unwrap();
+    let address_place = address_of(&network.host.rete.beta, join).index as usize;
     let token = network.host.rete.token_store.tokens_containing(item);
     let token = token.collect::<Vec<_>>()[0];
     let bind = |network: &mut Network, value: Option<Value>| {
         let tokens = &mut network.host.rete.token_store.tokens;
-        let bindings = &mut tokens.get_mut(token).unwrap().bindings;
-        bindings.addresses = None;
-        if let Some(value) = value {
-            bindings.set(variable, crate::binding::ValueRef::new(value));
-        }
+        let values = &mut tokens.get_mut(token).unwrap().values;
+        values[address_place] = value.map(crate::binding::ValueRef::new);
+    };
+    let bound = |network: &Network| {
+        let token = network.host.rete.token_store.get(token).unwrap();
+        token.values[address_place].clone().map(|it| (*it).clone())
+    };
+    let is = |value: Option<Value>, address: &Value| {
+        value.is_some_and(|value| value.structural_eq(address))
     };
     let address = network.address(item);
+    for forged in [None, Some(Value::Integer(1))] {
+        bind(&mut network, forged);
+        let rete = &mut network.host.rete;
+        rete.restore(&network.host.facts, network.host.epoch)
+            .unwrap();
+        assert!(is(bound(&network), &address));
+        network.validate();
+    }
+    // The address belongs to the epoch in which the snapshot was taken.
     network.host.epoch = 1;
     let of_other_epoch = network.address(item);
-    for forged in [None, Some(of_other_epoch), Some(Value::Integer(1))] {
-        bind(&mut network, forged);
-        assert_eq!(rejection(&network), "inconsistent join token bindings");
-    }
-    bind(&mut network, Some(address));
-    network.host.epoch = 0;
-    network.validate();
+    let rete = &mut network.host.rete;
+    rete.restore(&network.host.facts, network.host.epoch)
+        .unwrap();
+    assert!(is(bound(&network), &of_other_epoch));
 
-    let Some(BetaNode::Join { fact_binding, .. }) = network.host.rete.beta.nodes.get_mut(&join)
-    else {
+    // A test on the address reads what its join binds.
+    let Some(BetaNode::Join { bindings, .. }) = network.host.rete.beta.nodes.get_mut(&join) else {
         panic!("a positive pattern has a join");
     };
-    assert_eq!(fact_binding.replace(VarId(0)), Some(variable));
-    assert_eq!(
-        rejection(&network),
-        "join binds its fact to a variable of another node"
-    );
+    *bindings = bindings
+        .iter()
+        .flatten()
+        .map(Some)
+        .collect::<BoundSlots>()
+        .into();
+    assert_eq!(rejection(&network), "join test reads what is not bound");
 }
 
 #[test]

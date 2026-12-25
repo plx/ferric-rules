@@ -1,0 +1,31 @@
+; Rules share a condition whatever they call its fields. The variables of a test can
+; then stand on different fields with equal values. When the rule that came first is
+; gone, the others still find theirs.
+(deftemplate edge (slot from) (slot to))
+(deffacts limits (limit 7) (limit 9))
+(deffacts data (m 5 5) (edge (from 8) (to 8)))
+(defrule none-one (declare (salience 10))
+  (limit ?w) (not (m ?y ?y&:(> (abs ?y) ?w)))
+  => (printout t "none-one " ?w crlf))
+(defrule none-other (declare (salience 10))
+  (limit ?w) (not (m ?a ?b&?a&:(> (abs ?b) ?w)))
+  => (printout t "none-other " ?w crlf))
+(defrule some-one (declare (salience 9))
+  (limit ?w) (exists (edge (from ?n) (to ?n&:(> (abs ?n) ?w))))
+  => (printout t "some-one " ?w crlf))
+(defrule some-other (declare (salience 9))
+  (limit ?w) (exists (edge (from ?a) (to ?b&?a&:(> (abs ?b) ?w))))
+  => (printout t "some-other " ?w crlf))
+(defrule group-one (declare (salience 8))
+  (limit ?w) (not (and (k) (not (m ?y ?y&:(> (abs ?y) ?w)))))
+  => (printout t "group-one " ?w crlf))
+(defrule group-other (declare (salience 8))
+  (limit ?w) (not (and (k) (not (m ?a ?b&?a&:(> (abs ?b) ?w)))))
+  => (printout t "group-other " ?w crlf))
+(defrule remove
+  =>
+  (undefrule none-one)
+  (undefrule some-one)
+  (undefrule group-one)
+  (printout t "removed" crlf)
+  (assert (limit 8) (m 8 8) (k) (limit 6)))

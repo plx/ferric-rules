@@ -1,9 +1,11 @@
 //! Validation of runtime metadata after the core graph has been checked.
 
 use super::{Engine, SerializationError};
+use crate::actions::CompiledTestCondition;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::PreparedFact;
-use ferric_rules_core::{Fact, SequenceSource, SnapshotValidationError, Value};
+use crate::variable_validation::{check_actions, variable_name, variables_read};
+use ferric_rules_core::{Fact, RuleId, SequenceSource, SnapshotValidationError, Value, VarId};
 use ferric_rules_parser::{ActionExpr, SlotType};
 
 fn ensure(condition: bool, message: &str) -> Result<(), SnapshotValidationError> {
@@ -21,6 +23,13 @@ fn check_expression_depth(depth: usize) -> Result<(), SnapshotValidationError> {
         ))
     } else {
         Ok(())
+    }
+}
+
+fn invalid_state(error: SnapshotValidationError) -> SerializationError {
+    match error {
+        SnapshotValidationError::InvalidState(message) => SerializationError::InvalidState(message),
+        SnapshotValidationError::LimitExceeded(limit) => SerializationError::LimitExceeded(limit),
     }
 }
 
@@ -50,15 +59,14 @@ impl Engine {
     }
 
     pub(super) fn validate_restored_state(&self) -> Result<(), SerializationError> {
-        self.validate_snapshot_metadata()
-            .map_err(|error| match error {
-                SnapshotValidationError::InvalidState(message) => {
-                    SerializationError::InvalidState(message)
-                }
-                SnapshotValidationError::LimitExceeded(limit) => {
-                    SerializationError::LimitExceeded(limit)
-                }
-            })
+        self.validate_snapshot_metadata().map_err(invalid_state)
+    }
+
+    /// Find what a decoded engine lacks before it can be validated.
+    pub(super) fn complete_restored_state(&mut self) -> Result<(), SerializationError> {
+        self.rete
+            .restore(&self.fact_base, self.fact_epoch)
+            .map_err(invalid_state)
     }
 
     fn validate_snapshot_value(&self, value: &Value) -> Result<(), SnapshotValidationError> {
@@ -97,11 +105,8 @@ impl Engine {
         self.globals.random.validate_snapshot()?;
         self.fact_base
             .validate_snapshot_checked(&self.symbol_table)?;
-        self.rete.validate_snapshot_checked(
-            &self.fact_base,
-            self.fact_epoch,
-            &self.symbol_table,
-        )?;
+        self.rete
+            .validate_snapshot_checked(&self.fact_base, &self.symbol_table)?;
         ensure(
             self.config.strategy == self.rete.agenda.strategy(),
             "configured strategy disagrees with restored agenda",
@@ -112,11 +117,8 @@ impl Engine {
                 .map_or(true, |limit| self.rete.partial_matches() <= limit.get()),
             "more partial matches than the configured limit",
         )?;
-        self.rete
-            .validate_snapshot_binding_values_checked(|value| {
-                self.validate_snapshot_value(value)
-            })?;
-        self.compiler.validate_snapshot_checked(&self.rete)?;
+        self.compiler
+            .validate_snapshot_checked(&self.rete, &self.symbol_table)?;
         // Installation allocates sequential IDs and reuses removed slots. The
         // index retains its capacity after removal; only a new engine is empty.
         // A forged counter must not make the next load allocate a sparse Vec.
@@ -140,10 +142,6 @@ impl Engine {
             "inconsistent rule/module index length",
         )?;
         let terminal_rules: rustc_hash::FxHashSet<_> = self.rete.snapshot_rule_ids().collect();
-        ensure(
-            terminal_rules.len() == self.rete.snapshot_rule_ids().count(),
-            "multiple terminals share an executable rule ID",
-        )?;
         let mut live_rules = 0;
         let mut live_rule_names = rustc_hash::FxHashSet::default();
         for (index, info) in self.rule_info.iter().enumerate() {
@@ -193,12 +191,19 @@ impl Engine {
                 self.validate_expression(expr, module)?;
             }
         }
-        self.rete.validate_snapshot_rules_checked(|id| {
-            self.rule_info
-                .get(id.0 as usize)
-                .and_then(Option::as_ref)
-                .map(|info| (info.salience, info.complexity, info.test_conditions.len()))
-        })?;
+        self.rete.validate_snapshot_rules_checked(
+            |id| {
+                self.rule_info
+                    .get(id.0 as usize)
+                    .and_then(Option::as_ref)
+                    .map(|info| ferric_rules_core::RuleMetadata {
+                        salience: info.salience,
+                        complexity: info.complexity,
+                        conditions: info.test_conditions.len(),
+                    })
+            },
+            |rule, conditions, variables| self.validate_rule_reads(rule, conditions, variables),
+        )?;
         ensure(
             live_rules == terminal_rules.len(),
             "terminal lacks runtime rule metadata",
@@ -282,10 +287,11 @@ impl Engine {
                 }
             }
         }
-        for id in self.rete.snapshot_template_ids() {
+        let queried = self.compiler.snapshot_template_ids();
+        for id in self.rete.snapshot_template_ids().chain(queried) {
             ensure(
                 self.template_defs.contains_key(id),
-                "alpha graph has dangling template",
+                "network has dangling template",
             )?;
         }
         for (template_id, plan) in self.rete.snapshot_template_sequence_patterns_checked()? {
@@ -512,6 +518,57 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Check that `variables` holds all that a rule's actions read of its match, or
+    /// with indices all that these match-time conditions of it read.
+    fn validate_rule_reads(
+        &self,
+        rule: RuleId,
+        conditions: Option<&[u32]>,
+        variables: &[VarId],
+    ) -> Result<(), SnapshotValidationError> {
+        let slot = rule.0 as usize;
+        let info = self.rule_info.get(slot).and_then(Option::as_ref);
+        let module = self.rule_modules.get(slot).copied().flatten();
+        let (info, module) = info.zip(module).ok_or("rule lacks runtime metadata")?;
+        ensure(
+            variables
+                .iter()
+                .all(|variable| usize::from(variable.0) < info.var_map.len()),
+            "rule reads a variable that it does not have",
+        )?;
+        let addresses = info.fact_address_vars.keys().map(String::as_str);
+        let found = if let Some(conditions) = conditions {
+            let bound: rustc_hash::FxHashSet<VarId> = variables.iter().copied().collect();
+            let addresses: std::collections::HashSet<&str> = addresses.map(variable_name).collect();
+            let encoding = self.config.string_encoding;
+            let finds = |name: &str| {
+                let symbol = self.symbol_table.find_symbol(name, encoding);
+                let variable = symbol.and_then(|symbol| info.var_map.lookup(symbol));
+                // The expression defines other variables itself.
+                variable.map_or(true, |it| bound.contains(&it) || addresses.contains(name))
+            };
+            let mut found = true;
+            for &condition in conditions {
+                let CompiledTestCondition::Expr(expression) = info
+                    .test_conditions
+                    .get(condition as usize)
+                    .ok_or("dangling predicate condition")?;
+                let read = variables_read(&self.symbol_table, expression);
+                found &= read.iter().all(|name| finds(name));
+            }
+            found
+        } else {
+            let names = variables.iter().filter_map(|&variable| {
+                self.symbol_table
+                    .resolve_symbol_str(info.var_map.name(variable))
+            });
+            let names = names.chain(addresses);
+            let names = names.map(|name| variable_name(name).to_owned()).collect();
+            check_actions(self, module, &info.actions, &[], &names).is_ok()
+        };
+        ensure(found, "rule reads a variable that is not bound")
     }
 
     fn validate_snapshot_fact(&self, fact: &Fact) -> Result<(), SnapshotValidationError> {

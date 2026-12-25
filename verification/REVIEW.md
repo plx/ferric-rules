@@ -33,7 +33,7 @@ none.
 - **Changed protocol assumptions.** The "Caller protocol" preconditions of the
   `*_memory.rs` models, and the node-protocol sections of `support_counting.rs`,
   must still match what `rete.rs` does. They name the `rete.rs` call sites that
-  discharge them, for example `negative_right_activate` calling
+  discharge them, for example `block_parent` calling
   `remove_unblocked` before `add_blocker`.
 - **Vacuous or weak theorems.** A `requires` that may be unsatisfiable, or an
   `ensures` weak enough that a plausible production bug still verifies. Where a

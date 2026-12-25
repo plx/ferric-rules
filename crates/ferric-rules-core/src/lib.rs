@@ -27,6 +27,7 @@
 
 mod tracing_support;
 
+mod fact_values;
 mod ordered_set;
 
 #[cfg(feature = "serde")]
@@ -63,14 +64,14 @@ pub use alpha::{
     ConstantTestType, SlotIndex,
 };
 pub use beta::{
-    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, JoinTest, JoinTestType, MatchSearch, RuleId,
-    Salience,
+    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType,
+    MatchSearch, RuleId, RuleVariables, Salience, TestOwner,
 };
-pub use binding::{BindingSet, VarId, VarMap};
+pub use binding::{BindingSet, BoundField, BoundSlots, VarId, VarMap};
 pub use comparison::{Comparison, ComparisonError, ComparisonOp, TestOutcome};
 pub use compiler::{
     CompilableCondition, CompilablePattern, CompilableRule, CompileError, CompileResult,
-    ConditionCompilationPlan, ReteCompiler,
+    ConditionCompilationPlan, FieldKey, JoinKey, MatchCondition, ReteCompiler,
 };
 pub use encoding::{EncodingError, StringEncoding};
 pub use exists::{ExistsMemory, ExistsMemoryId};
@@ -78,22 +79,22 @@ pub use fact::{
     Fact, FactBase, FactEntry, FactId, FactInsertionResult, FactTimestampExhausted, OrderedFact,
     TemplateFact, TemplateId, Timestamp,
 };
-pub use ncc::{NccMemory, NccMemoryId};
+pub use ncc::{NccGroupKey, NccMemory, NccMemoryId};
 pub use negative::{NegativeMemory, NegativeMemoryId};
 pub use pattern_network::{
-    ExpressionKey, ExpressionToken, FieldAccess, PatternEntry, PatternNodeId, PatternNodeKey,
-    PatternPath,
+    ExpressionKey, ExpressionToken, FieldAccess, JoinedField, PathVariable, PatternEntry,
+    PatternNodeId, PatternNodeKey, PatternPath,
 };
 pub use pattern_walk::{PatternExpression, PatternTest, PatternWalk, WalkedTest};
 pub use rete::{
     MatchHost, NetworkDrive, PredicateMatch, ReteCardinality, ReteNetwork, RulePriming,
 };
 pub use sequence::{SequenceField, SequencePattern, SequenceSegment, SequenceSource};
-pub use snapshot::SnapshotValidationError;
+pub use snapshot::{RuleMetadata, SnapshotValidationError};
 pub use strategy::ConflictResolutionStrategy;
 pub use string::FerricString;
 pub use symbol::{InstanceName, Symbol, SymbolTable};
-pub use token::{NodeId, Token, TokenId, TokenStore};
+pub use token::{BoundValues, NodeId, Token, TokenId, TokenStore};
 pub use validation::{PatternValidationError, PatternViolation, SourceLocation, ValidationStage};
 pub use value::{
     AtomKey, ExternalAddress, ExternalTypeId, FactAddress, IntoFieldValues, Multifield, Value,

@@ -183,11 +183,16 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - The hidden `compat-observe` subcommand does not follow the human output
     contract.
 - **Rete design.**
-  - Only positive joins are shared; negative and NCC joins compile separately.
+  - Rules share the joins that they share in CLIPS (`compiler.rs`, `NodeKey`). A
+    test CE belongs to the join before it, and names of variables do not matter.
   - A fact visits its patterns in the order of CLIPS's pattern network, not of
     alpha memories, and each pattern's subscribers newest node first.
-  - Multi-pattern `exists` lowers through nested NCCs, and `forall` compiles as
+  - Multi-pattern `exists` is one NCC node with `exists` set, except where CLIPS
+    keeps the two negations, at the start of another group. `forall` compiles as
     an NCC.
+  - `NccMemory` groups partial matches and results by the variables that the
+    subnetwork reads. A result blocks its whole group, as CLIPS's right memory
+    does, although it extends only one of the matches.
   - The Simplicity, Complexity and Random strategies are rejected explicitly.
   - Linear scans below `INDEX_SCAN_THRESHOLD` are by design.
 
@@ -204,7 +209,7 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - the `assert!` in `request_*_empty`;
   - `debug_assert_consistency` being available in all profiles.
 - **`serde(skip)` on lazily rebuilt derived indexes:** structural fingerprints,
-  chronology trees, `rule_ordering`, `ncc_entry_waits` and `auto_focus_rules`.
+  chronology trees, `rule_ordering` and `auto_focus_rules`.
 - **Runtime internals.**
   - Atomics in `EngineConfig` keep `Engine` `Sync`.
   - `RuleIndex` is `Vec<Option<T>>`, and IDs stay dense through slot reuse.

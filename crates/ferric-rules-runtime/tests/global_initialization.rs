@@ -283,3 +283,99 @@ fn blockers_that_come_and_go_before_the_first_match_leave_no_trace() {
         assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
     }
 }
+
+/// A condition error on the fact of an initializer ends the reset before the rules
+/// that start with a negation match. They wait for the next reset then, whatever
+/// becomes of the facts that would block them, and the engine can be saved.
+#[cfg(feature = "serde")]
+#[test]
+fn a_reset_that_an_error_cuts_short_can_be_saved() {
+    use ferric_rules_runtime::SerializationFormat;
+    for &format in SerializationFormat::ALL {
+        let save = |engine: Engine| {
+            engine.debug_assert_consistency();
+            let bytes = engine.serialize(format).unwrap();
+            Engine::deserialize(&bytes, format).unwrap()
+        };
+        let mut engine = Engine::with_rules(
+            "(defglobal ?*tests* = 0)
+             (deffunction tested () (bind ?*tests* (+ ?*tests* 1)) TRUE)
+             (defglobal ?*blocker* = (assert (a)))
+             (defrule plain (not (a)) =>)
+             (defrule tested (not (a)) (test (tested)) =>)
+             (defrule group (not (and (a) (a))) (test (tested)) =>)
+             (defrule erring (c ?x&:(> (div 1 ?x) 0)) =>)
+             (defglobal ?*last* = (assert (c 0)))",
+        )
+        .unwrap();
+        engine.reset().unwrap();
+        assert_eq!(engine.action_diagnostics().len(), 1);
+        assert_eq!(engine.fact_count(), 2);
+        for change in ["(retract 0)", "(assert (a))", "(retract 2)"] {
+            engine = save(engine);
+            engine.eval_str(change).unwrap();
+            assert_eq!(engine.agenda_len(), 0, "{change}");
+        }
+        engine = save(engine);
+        engine.load_str("(defglobal ?*last* = 1)").unwrap();
+        engine.reset().unwrap();
+        engine = save(engine);
+        assert_eq!(engine.agenda_len(), 0);
+        engine.eval_str("(retract 0)").unwrap();
+        engine = save(engine);
+        assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 3);
+    }
+}
+
+/// If the test CE after a leading negation fails as a reset comes to the rule, no fact
+/// blocks or releases it before the next reset, also not the one that an initializer had
+/// asserted by then.
+#[test]
+fn a_reset_leaves_a_negation_alone_whose_test_fails() {
+    let limit = std::num::NonZeroUsize::new(100);
+    for limit in [None, limit] {
+        let mut config = EngineConfig::utf8();
+        config.max_partial_matches = limit;
+        let mut engine = Engine::with_rules_config(
+            "(defglobal ?*level* = 0)
+             (deffunction high () (> ?*level* 0))
+             (defglobal ?*first* = (assert (alarm 0)))
+             (defrule one (not (alarm ?)) (test (high)) =>)
+             (defrule tested (not (and (alarm ?x) (test (>= ?*level* ?x)))) (test (high)) =>)
+             (defrule group (not (and (alarm ?x) (alarm ?x))) (test (high)) =>)
+             (defrule all (forall (alarm ?x) (seen ?x)) (test (high)) =>)",
+            config,
+        )
+        .unwrap();
+        let save = |engine: Engine| {
+            engine.debug_assert_consistency();
+            #[cfg(feature = "serde")]
+            let engine = {
+                let format = ferric_rules_runtime::SerializationFormat::Cbor;
+                let bytes = engine.serialize(format).unwrap();
+                Engine::deserialize(&bytes, format).unwrap()
+            };
+            engine
+        };
+        engine.reset().unwrap();
+        for change in [
+            "(assert (alarm 1))",
+            "(bind ?*level* 5)",
+            "(retract 0)",
+            "(assert (alarm 2))",
+            "(retract 2)",
+            "(retract 3)",
+        ] {
+            engine = save(engine);
+            engine.eval_str(change).unwrap();
+            assert_eq!(engine.agenda_len(), 0, "{change}");
+        }
+        engine.load_str("(defglobal ?*level* = 1)").unwrap();
+        engine.reset().unwrap();
+        engine = save(engine);
+        assert_eq!(engine.agenda_len(), 0, "the fact of the initializer blocks");
+        engine.eval_str("(retract 0)").unwrap();
+        engine = save(engine);
+        assert_eq!(engine.agenda_len(), 4);
+    }
+}

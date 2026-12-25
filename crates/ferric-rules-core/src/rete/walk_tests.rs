@@ -1,13 +1,17 @@
 //! Walked patterns, conditions that search for one match, and errors in the
 //! comparisons that the network evaluates itself.
 
+use smallvec::SmallVec;
+
 use super::activation_order_tests::{node, path, Network};
+use super::test_host::condition;
 use crate::alpha::AlphaMemoryId;
+use crate::SequenceField::{Multi, Single};
 use crate::{
     AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
     ConflictResolutionStrategy, ConstantTest, ConstantTestType, ExpressionKey, ExpressionToken,
-    FactId, JoinTest, JoinTestType, PatternExpression, PatternTest, PatternWalk, RuleId, SlotIndex,
-    StringEncoding, Value, VarId,
+    FactId, JoinTest, JoinTestType, MatchCondition, PatternExpression, PatternTest, PatternWalk,
+    RuleId, SlotIndex, StringEncoding, Value,
 };
 
 const GREATER: Comparison = Comparison::new(ComparisonOp::GreaterThan, 0, 0);
@@ -65,6 +69,36 @@ fn tested_member(network: &mut Network, tests: Vec<PatternTest>) -> CompilablePa
     path.nodes.insert(1, tested);
     pattern.walk = Some(Box::new(PatternWalk {
         tests: vec![vec![], tests, vec![]],
+        remaining: vec![],
+    }));
+    pattern
+}
+
+/// `(item ?x ? $?)`, or `(item ?x $? ?)`, which is the same pattern to CLIPS, with
+/// tests on `?x`.
+fn tested_first(
+    network: &mut Network,
+    capture_last: bool,
+    tests: Vec<PatternTest>,
+) -> CompilablePattern {
+    let mut pattern = tested_member(network, vec![]);
+    pattern.variable_slots[0].0 = SlotIndex::Ordered(0);
+    let sequence = pattern.sequence.as_mut().unwrap();
+    sequence.segments[0].fields = if capture_last {
+        vec![Single, Single, Multi]
+    } else {
+        vec![Single, Multi, Single]
+    };
+    let mut tested = node(1, None);
+    tested.ends_slot = true;
+    if !tests.is_empty() {
+        tested.tests = vec![ExpressionKey::new(ExpressionToken::Constant(
+            AtomKey::Integer(500),
+        ))];
+    }
+    pattern.path = Some(path(vec![tested]));
+    pattern.walk = Some(Box::new(PatternWalk {
+        tests: vec![tests],
         remaining: vec![],
     }));
     pattern
@@ -164,6 +198,116 @@ fn a_new_pattern_walks_the_present_facts_in_order() {
     network.install_conditions(2, &[positive(&item)]);
     assert_eq!(take_values(&mut network), []);
     assert_eq!(network.rules().len(), 2);
+}
+
+#[test]
+fn a_late_rule_tests_nothing_again_for_a_pattern_that_an_older_rule_has() {
+    let mut network = network();
+    let [older, newer] = [false, true].map(|capture_last| {
+        let test = expression(&mut network, 1, 0, 0);
+        tested_first(&mut network, capture_last, vec![test])
+    });
+    let key = network.pattern("key", false);
+    network.install_conditions(1, &[positive(&key), positive(&older)]);
+    network.assert("key", &[1]);
+    network.assert("key", &[2]);
+    network.host.erring = vec![(RuleId(1), 0)];
+    let refused = network.assert("item", &[9, 1]);
+    network.host.erring.clear();
+    let item = network.assert("item", &[3, 1, 4]);
+    assert_eq!(take_values(&mut network), [9, 3]);
+    assert_eq!(network.host.errors.len(), 1);
+    assert_eq!(network.drain().len(), 2);
+
+    // The matches of the shared first condition find the fact, newest first.
+    network.install_conditions(2, &[positive(&key), exists(&newer)]);
+    network.install_conditions(3, &[positive(&key), negated(&newer)]);
+    assert_eq!(network.drain(), [(2, vec![2]), (2, vec![1])]);
+    assert_eq!(take_values(&mut network), []);
+    assert_eq!(network.host.errors.len(), 1);
+    let splits = |network: &Network, fact| {
+        let accepted = |memory| {
+            let alpha = &network.host.rete.alpha;
+            alpha.accepted_splits(AlphaMemoryId(memory), fact).cloned()
+        };
+        [accepted(1), accepted(2)]
+    };
+    let one: SmallVec<[_; 1]> = smallvec::smallvec![smallvec::smallvec![1_usize]];
+    assert_eq!(splits(&network, item), [Some(one.clone()), Some(one)]);
+    assert_eq!(splits(&network, refused), [None, None]);
+    network.retract(item);
+    assert_eq!(network.rules(), [3, 3]);
+}
+
+#[test]
+fn a_late_rule_with_a_test_finds_all_matches_of_a_known_pattern() {
+    let mut network = network();
+    let plain = CompilablePattern {
+        walk: None,
+        ..tested_first(&mut network, false, vec![])
+    };
+    let mut tested = tested_first(&mut network, true, vec![]);
+    let variables = vec![tested.variable_slots[0].1];
+    tested.conditions = vec![MatchCondition {
+        variables,
+        ..condition(0)
+    }];
+    let key = network.pattern("key", false);
+    network.install_conditions(1, &[positive(&key), positive(&plain)]);
+    for value in 1..=2 {
+        network.assert("key", &[value]);
+        network.assert("item", &[value, 0]);
+    }
+    network.drain();
+    network.install_conditions(2, &[positive(&key), exists(&tested)]);
+    assert_eq!(network.drain(), [(2, vec![2]), (2, vec![1])]);
+    // Only the first fact is tested, once for each match of the first condition.
+    assert_eq!(take_values(&mut network), [1, 1]);
+    network.install_conditions(3, &[positive(&key), negated(&tested)]);
+    assert_eq!(network.drain(), []);
+    assert_eq!(take_values(&mut network), [1, 1]);
+}
+
+#[test]
+fn a_match_enters_all_layouts_of_its_pattern_in_one_turn() {
+    let mut network = network();
+    let [first, second] = [false, true].map(|capture_last| {
+        let limit = PatternTest::Constant(above(0, 1));
+        tested_first(&mut network, capture_last, vec![limit])
+    });
+    for (rule, pattern) in [(1, &first), (2, &second), (3, &first), (4, &second)] {
+        let tested = CompilablePattern {
+            conditions: vec![condition(rule)],
+            ..pattern.clone()
+        };
+        network.install_conditions(rule, &[exists(&tested)]);
+    }
+    // The second condition holds what the first one passes on before it can match,
+    // whichever layout the walk comes to first.
+    network.install_conditions(5, &[exists(&first), negated(&second)]);
+    network.install_conditions(6, &[exists(&second), negated(&first)]);
+    network
+        .host
+        .rete
+        .auto_focus_rules
+        .extend([RuleId(5), RuleId(6)]);
+    network.host.reset();
+    network.assert("item", &[2, 3]);
+    assert_eq!(network.rules(), [4, 3, 2, 1]);
+    assert_eq!(network.host.take_notices(), []);
+
+    // One test, and one error for all rules.
+    let relation = network.symbols.intern_symbol("item", StringEncoding::Ascii);
+    let symbol = network.symbols.intern_symbol("a", StringEncoding::Ascii);
+    let fields = [Value::Symbol(symbol.unwrap()), Value::Integer(1)];
+    let facts = &mut network.host.facts;
+    let id = facts.assert_ordered(relation.unwrap(), fields.into_iter().collect());
+    network.host.assert(id);
+    let [(_, rules)] = &mut network.host.errors[..] else {
+        panic!("one test is one error");
+    };
+    rules.sort_unstable_by_key(|rule| rule.0);
+    assert_eq!(*rules, [1, 2, 3, 4, 5, 6].map(RuleId));
 }
 
 #[test]
@@ -284,7 +428,7 @@ fn an_error_does_not_block_the_first_condition_of_a_rule() {
         positive(&CompilablePattern {
             negated,
             exists,
-            conditions: vec![0],
+            conditions: vec![condition(0)],
             ..item.clone()
         })
     };
@@ -371,7 +515,7 @@ fn an_index_does_not_hide_the_errors_of_earlier_tests() {
 
     let test = |test_type| JoinTest {
         alpha_slot: SlotIndex::Ordered(0),
-        beta_var: VarId(0),
+        beta_var: crate::binding::field(0),
         test_type,
     };
     let tests = [
