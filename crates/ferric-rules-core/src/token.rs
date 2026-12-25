@@ -116,7 +116,7 @@ impl HeldValues for TokenValues<'_> {
 /// These indices enable efficient cascading deletion when facts are retracted.
 ///
 /// Tokens also remember in which order they came, since CLIPS visits and retracts
-/// partial matches by age.
+/// partial matches by age. A clock that goes on by one each time gives them numbers.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TokenStore {
     pub(crate) tokens: SlotMap<TokenId, Token>,
@@ -132,8 +132,18 @@ pub struct TokenStore {
         serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
     )]
     pub(crate) parent_to_children: HashMap<TokenId, HashSet<TokenId>>,
-    /// When each token was inserted, in tokens inserted before it.
+    /// When each token was inserted.
     pub(crate) births: slotmap::SecondaryMap<TokenId, u64>,
+    /// When a token entered some of the nodes below its own, in this order. The nodes
+    /// that it entered next, up to the one of another entry, count as entered at the same
+    /// time. Most tokens have none, as their births tell everything that matters
+    /// (`rete/copies.rs`).
+    pub(crate) entries: slotmap::SparseSecondaryMap<
+        TokenId,
+        SmallVec<[(NodeId, u64); 1]>,
+        rustc_hash::FxBuildHasher,
+    >,
+    /// The time that the next birth or entry gets.
     pub(crate) next_birth: u64,
 }
 
@@ -147,6 +157,7 @@ impl TokenStore {
             fact_to_tokens: HashMap::default(),
             parent_to_children: HashMap::default(),
             births: slotmap::SecondaryMap::new(),
+            entries: slotmap::SparseSecondaryMap::default(),
             next_birth: 0,
         }
     }
@@ -160,9 +171,9 @@ impl TokenStore {
         let parent = token.parent;
         let fact = token.fact;
 
+        let birth = self.tick();
         let id = self.tokens.insert(token);
-        self.births.insert(id, self.next_birth);
-        self.next_birth += 1;
+        self.births.insert(id, birth);
 
         // Update fact_to_tokens index (single fact per token)
         if let Some(fact_id) = fact {
@@ -181,6 +192,35 @@ impl TokenStore {
         }
 
         id
+    }
+
+    /// Take the next number of the clock.
+    pub(crate) fn tick(&mut self) -> u64 {
+        let now = self.next_birth;
+        self.next_birth += 1;
+        now
+    }
+
+    /// Note that a token enters a node below its own now.
+    pub(crate) fn note_entry(&mut self, id: TokenId, node: NodeId) {
+        if self.tokens.contains_key(id) {
+            let now = self.tick();
+            if let Some(entries) = self.entries.get_mut(id) {
+                entries.push((node, now));
+            } else {
+                self.entries.insert(id, smallvec::smallvec![(node, now)]);
+            }
+        }
+    }
+
+    /// The entries that have been noted for a token.
+    pub(crate) fn entries_of(&self, id: TokenId) -> &[(NodeId, u64)] {
+        self.entries.get(id).map_or(&[], SmallVec::as_slice)
+    }
+
+    /// The number of entries of all tokens.
+    pub(crate) fn noted_entries(&self) -> usize {
+        self.entries.values().map(SmallVec::len).sum()
     }
 
     /// Insert a positive sequence match while preserving its positional identity.
@@ -212,6 +252,9 @@ impl TokenStore {
         // Only sequence joins record split lengths; skip the lookup otherwise.
         if !self.sequence_matches.is_empty() {
             self.sequence_matches.remove(id);
+        }
+        if !self.entries.is_empty() {
+            self.entries.remove(id);
         }
 
         // Clean up fact_to_tokens index (single fact per token)
@@ -272,7 +315,7 @@ impl TokenStore {
         }
     }
 
-    /// How many tokens were inserted before this one, removed ones included.
+    /// When a token was inserted. A later one has a greater number.
     pub(crate) fn birth(&self, id: TokenId) -> u64 {
         self.births.get(id).copied().unwrap_or_default()
     }
@@ -281,6 +324,7 @@ impl TokenStore {
     pub fn clear(&mut self) {
         self.tokens.clear();
         self.births.clear();
+        self.entries.clear();
         self.next_birth = 0;
         self.sequence_matches.clear();
         self.fact_to_tokens.clear();
@@ -494,6 +538,21 @@ impl TokenStore {
                     && births.insert(birth),
                 "invalid birth of token {token_id:?}"
             );
+        }
+        for (token_id, entries) in &self.entries {
+            let token = self.tokens.get(token_id);
+            crate::snapshot::require!(
+                !entries.is_empty() && token.is_some_and(|token| token.fact.is_some()),
+                "entry of token {token_id:?}, which is missing or has no fact"
+            );
+            let mut previous = self.birth(token_id);
+            for &(_, time) in entries {
+                crate::snapshot::require!(
+                    previous < time && time < self.next_birth && births.insert(time),
+                    "invalid entry of token {token_id:?}"
+                );
+                previous = time;
+            }
         }
 
         // 6. No empty sets exist in the index maps

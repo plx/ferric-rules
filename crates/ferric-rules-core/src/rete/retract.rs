@@ -1,9 +1,9 @@
 //! Retraction of facts and of the partial matches that build on others.
 //!
 //! CLIPS removes the matches of a fact one at a time, the last one found first.
-//! With each match go the partial matches that contain it, the newest first and
-//! what extends a partial match before the partial match itself. Whatever one of
-//! them blocks or supports is settled when its turn comes (`retract.c`). Here all
+//! With each match go the partial matches that contain it, the [last copy](super::copies)
+//! first and what extends a partial match before the partial match itself. Whatever one
+//! of them blocks or supports is settled when its turn comes (`retract.c`). Here all
 //! of them are removed at once and what they held is settled afterwards, in the
 //! order of these turns. That is the same because CLIPS ignores a partial match
 //! that waits for its removal.
@@ -12,6 +12,7 @@ use std::cmp::Reverse;
 
 use smallvec::SmallVec;
 
+use super::copies::{ChildPlaces, CopyTime};
 use super::ncc::NccRelease;
 use super::{
     ferric_span, Activation, BetaNode, Fact, FactEntry, FactId, MatchHost, NetworkDrive, NodeId,
@@ -28,30 +29,19 @@ pub(super) enum Transition {
 /// The turn of a transition: first the last match of the fact, then for each match
 /// what its partial matches hold and then what it holds itself, the newest first.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct TransitionKey(Reverse<MatchTurn>, u8, SmallVec<[Turn; 2]>);
+pub(super) struct TransitionKey(Reverse<MatchTurn>, u8, SmallVec<[CopyTime; 2]>);
 
 /// Orders the matches of a fact by when they were found: first by the
 /// installation of the rule that did not have the pattern before.
 pub(super) type MatchTurn = (u32, Place);
 
-/// The turn of a partial match among those that extend the same one, by age and by
-/// the node that it has entered. CLIPS gives each node a copy of its own.
-type Turn = (Reverse<u64>, u32);
-
 impl TransitionKey {
     /// The turn of what a match of the fact blocks or supports since `order`.
     pub(super) fn block(found: MatchTurn, kind: u8, order: u64) -> Self {
-        Self(
-            Reverse(found),
-            kind,
-            smallvec::smallvec![(Reverse(order), 0)],
-        )
+        let time = (Reverse(order), (false, 0));
+        Self(Reverse(found), kind, smallvec::smallvec![time])
     }
 }
-
-/// The places of nodes among the children of their parents.
-#[derive(Default)]
-struct ChildPlaces(rustc_hash::FxHashMap<NodeId, u32>);
 
 impl<H: MatchHost> NetworkDrive<H> {
     /// Retract a fact that the host has just removed from its facts.
@@ -180,6 +170,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             self.cleanup_negative_memories_for_token(id, owner);
         }
         for id in tokens {
+            let entries = self.token_store.entries_of(id).len();
+            self.release_listed_facts(entries);
             self.token_store.remove(id);
         }
     }
@@ -254,7 +246,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         result: TokenId,
         partner: NodeId,
         places: &mut ChildPlaces,
-    ) -> SmallVec<[Turn; 2]> {
+    ) -> SmallVec<[CopyTime; 2]> {
         let mut turns = SmallVec::new();
         let mut entered = partner;
         let mut current = Some(result);
@@ -262,26 +254,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             .filter(|id| Some(*id) != above)
             .and_then(|id| Some((id, self.token_store.get(id)?)))
         {
-            // The copies of one partial match go in the order opposite to that in
-            // which their nodes saw it, which is the order of the children.
-            let place = self.child_place(token.owner_node, entered, places);
-            turns.push((Reverse(self.token_store.birth(id)), place));
+            turns.push(self.copy_time(id, entered, places));
             entered = token.owner_node;
             current = token.parent;
         }
         turns.reverse();
         turns
-    }
-
-    fn child_place(&self, parent: NodeId, child: NodeId, places: &mut ChildPlaces) -> u32 {
-        if let Some(&place) = places.0.get(&child) {
-            return place;
-        }
-        let children = self.beta.get_node(parent).and_then(BetaNode::child_nodes);
-        let children = children.into_iter().flat_map(|children| children.iter());
-        places
-            .0
-            .extend((0..).zip(children).map(|(place, &child)| (child, place)));
-        places.0.get(&child).copied().unwrap_or_default()
     }
 }

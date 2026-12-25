@@ -95,8 +95,8 @@ impl JoinTestType {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BetaMemoryId(pub u32);
 
-/// The order in which a node sees the matches of its parent, if it was added when
-/// some of them were there already.
+/// When a node got the matches of its parent that were there before it, and the order
+/// in which it sees them.
 ///
 /// CLIPS keeps a copy of the matches for each node. New ones go to the front, or
 /// to the end if they enter a join from the right. A node that is added later
@@ -111,7 +111,7 @@ pub struct BetaMemoryId(pub u32);
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct LateOrder {
-    /// The [birth](TokenStore::birth) of the first token that came after the copy.
+    /// The time of the copy, which no [birth](TokenStore::birth) has.
     pub(crate) since: u64,
     /// Whether the node gets new tokens from the right, that is at the end.
     pub(crate) from_right: bool,
@@ -125,6 +125,20 @@ pub(crate) struct LateOrder {
     /// One of them behind [`Self::copied`], which makes the number of steps to the
     /// bit of an old token logarithmic in `depth`.
     pub(crate) skipped: Option<NodeId>,
+}
+
+impl LateOrder {
+    /// Whether the node sees all tokens as if they had come after it. Nothing is copied
+    /// from such an order, which only tells the time.
+    fn is_plain(&self) -> bool {
+        self.copied.is_none() && self.reversed == self.from_right
+    }
+
+    /// Whether the node sees a token after all older ones, not before them. `holder` has
+    /// the bit of the token.
+    fn trails(&self, holder: Option<&Self>) -> bool {
+        holder.map_or(true, |it| it.from_right == it.reversed) == self.reversed
+    }
 }
 
 /// Beta memory: stores tokens (partial matches).
@@ -148,8 +162,8 @@ pub struct BetaMemory {
     /// Which variables are currently indexed. Survives `clear()` (like alpha memory's
     /// `indexed_slots`), since the index configuration is a compile-time decision.
     pub(crate) indexed_vars: SmallVec<[BoundField; 2]>,
-    /// The orders of the nodes that do not see all tokens as if they had been there
-    /// from the start, and those of removed nodes that others were copied from.
+    /// The orders of the nodes that came after some tokens, and those of removed nodes
+    /// that others were copied from.
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) late_orders: HashMap<NodeId, LateOrder>,
 }
@@ -306,7 +320,8 @@ impl BetaMemory {
         mut tokens: SmallVec<[T; 8]>,
         birth: impl Fn(T) -> u64,
     ) -> SmallVec<[T; 8]> {
-        let Some(order) = self.late_orders.get(&node) else {
+        let order = self.late_orders.get(&node);
+        let Some(order) = order.filter(|order| !order.is_plain()) else {
             if from_right {
                 tokens.reverse();
             }
@@ -320,14 +335,27 @@ impl BetaMemory {
         let mut holder = Some(order);
         tokens.retain(|token| {
             holder = self.holder(holder, birth(*token));
-            let leads = holder.map_or(true, |it| it.from_right == it.reversed);
-            if leads == order.reversed {
+            let trails = order.trails(holder);
+            if trails {
                 last.push(*token);
             }
-            leads != order.reversed
+            !trails
         });
         tokens.extend(last.into_iter().rev());
         tokens
+    }
+
+    /// When a node got its copy of a token that was there before it. That is the time
+    /// of all its copies with a place among them, which is least for the last one.
+    pub(crate) fn late_copy(&self, node: NodeId, birth: u64) -> Option<(u64, (bool, u64))> {
+        let order = self.late_orders.get(&node);
+        let order = order.filter(|order| order.since > birth)?;
+        // From the left, the node sees the last copy first, and from the right last.
+        let trails = order.trails(self.holder(Some(order), birth)) != order.from_right;
+        Some((
+            order.since,
+            (trails, if trails { birth } else { u64::MAX - birth }),
+        ))
     }
 
     /// Which of an order and its originals has the bit of the tokens with a birth.
@@ -342,7 +370,7 @@ impl BetaMemory {
 
     /// Let a new node start with the order in which `sibling` sees the tokens that
     /// are there, or with the opposite one if it does not get new ones from the
-    /// right. `now` is the next birth, and `newest` that of the last token here.
+    /// right. `now` is the time, and `newest` the birth of the last token here.
     pub(crate) fn copy_order(
         &mut self,
         (node, from_right): (NodeId, bool),
@@ -353,16 +381,13 @@ impl BetaMemory {
             Some((sibling, from_right)) => match self.late_orders.get(&sibling) {
                 // Nothing has come since the sibling was new.
                 Some(order) if newest < order.since => (order.copied, order.reversed),
+                Some(order) if order.is_plain() => (None, order.reversed),
                 Some(order) => (Some(sibling), order.reversed),
                 None => (None, from_right),
             },
             None => (None, false),
         };
         let reversed = sibling_reversed == from_right;
-        // The node sees the tokens like this anyway.
-        if copied.is_none() && reversed == from_right {
-            return;
-        }
         let (depth, skipped) = self.steps_from(copied);
         let order = LateOrder {
             since: now,
@@ -1612,6 +1637,18 @@ impl BetaNetwork {
             } => Some((*pattern, *alpha_memory)),
             _ => None,
         }
+    }
+
+    /// When a node got its copy of a token of the node before it, if the token was there
+    /// already (see [`BetaMemory::late_copy`]).
+    pub(crate) fn late_copy(
+        &self,
+        parent: NodeId,
+        node: NodeId,
+        birth: u64,
+    ) -> Option<(u64, (bool, u64))> {
+        let memory = self.memory_id_for_node(parent)?;
+        self.get_memory(memory)?.late_copy(node, birth)
     }
 
     /// The facts that the negative and exists memories list for their tokens, and

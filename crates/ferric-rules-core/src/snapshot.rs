@@ -960,9 +960,10 @@ impl ReteNetwork {
         self.validate_token_paths(&mut work)?;
         let places = NodePlaces::new(&self.beta);
         work.spend(places.0.len())?;
+        let mut times = self.validate_token_entries(&mut work)?;
         for (&id, node) in &self.beta.nodes {
             self.validate_variables(id, node, &places, &mut work)?;
-            self.validate_beta_memory(id, &mut work)?;
+            self.validate_beta_memory(id, &mut times, &mut work)?;
         }
         // The compiler allocates parents before descendants and never reuses
         // beta IDs. Right-assert dispatch relies on this order. Check it after
@@ -1167,10 +1168,36 @@ impl ReteNetwork {
         Ok(())
     }
 
+    /// Check that the tokens whose entries are noted could enter these nodes. Returns
+    /// the times of all births and entries.
+    fn validate_token_entries(
+        &self,
+        work: &mut Work,
+    ) -> Result<rustc_hash::FxHashSet<u64>, SnapshotValidationError> {
+        let store = &self.token_store;
+        work.spend(store.births.len())?;
+        let mut times: rustc_hash::FxHashSet<u64> = store.births.values().copied().collect();
+        for (id, entries) in &store.entries {
+            work.spend(entries.len())?;
+            let owner = store.get(id).ok_or("entry of a missing token")?.owner_node;
+            let mut entered = rustc_hash::FxHashSet::default();
+            for &(node, time) in entries {
+                times.insert(time);
+                let below = self.beta.nodes.get(&node).and_then(parent) == Some(owner);
+                require!(
+                    below && entered.insert(node),
+                    "token entered a node that is not below its own, or one twice"
+                );
+            }
+        }
+        Ok(times)
+    }
+
     /// Check the memory of a node, with its index.
     fn validate_beta_memory(
         &self,
         id: NodeId,
+        times: &mut rustc_hash::FxHashSet<u64>,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
         let Some(memory) = self.beta.memory_id_for_node(id) else {
@@ -1184,7 +1211,7 @@ impl ReteNetwork {
                 .ok_or("dangling beta token")?;
             require_eq!(token.owner_node, id);
         }
-        self.validate_late_orders(id, memory, work)?;
+        self.validate_late_orders(id, memory, times, work)?;
         let mut rebuilt = crate::beta::BetaMemory::new(memory.id);
         require!(
             memory
@@ -1357,11 +1384,13 @@ impl ReteNetwork {
 
     /// Check the orders in which late nodes see the matches of their parent. Each
     /// belongs to one of its children or to a removed node that another one copied,
-    /// and leads to older orders in steps of the expected lengths.
+    /// and leads to older orders in steps of the expected lengths. `times` has those of
+    /// everything else so far.
     fn validate_late_orders(
         &self,
         id: NodeId,
         memory: &crate::beta::BetaMemory,
+        times: &mut rustc_hash::FxHashSet<u64>,
         work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
         let mut orders: Vec<_> = memory.late_orders.iter().collect();
@@ -1381,8 +1410,12 @@ impl ReteNetwork {
                 None => node.0 < self.beta.next_node_id && copied.contains(node),
             };
             require!(
-                belongs && order.since <= self.token_store.next_birth,
+                belongs && order.since < self.token_store.next_birth,
                 "late order of a foreign node"
+            );
+            require!(
+                times.insert(order.since),
+                "late order with the time of something else"
             );
             let original = order.copied.map(|copied| memory.late_orders.get(&copied));
             require!(
@@ -3279,14 +3312,15 @@ mod tests {
                 rete.beta.get_memory_mut(memory).unwrap().insert(token);
             }
             let (late, _) = rete.beta.create_join_node(join, alpha, vec![], vec![]);
-            let now = rete.token_store.next_birth;
+            let now = rete.token_store.tick();
             let matches = rete.beta.get_memory_mut(memory).unwrap();
             matches.copy_order((late, false), sibling, (now - 1, now));
             sibling = Some((late, false));
         }
         let matches = rete.beta.get_memory(memory).unwrap();
         assert_eq!(matches.late_orders.len(), ORDERS);
-        rete.validate_late_orders(join, matches, &mut Work(ORDERS))
+        let mut times = rustc_hash::FxHashSet::default();
+        rete.validate_late_orders(join, matches, &mut times, &mut Work(ORDERS))
             .unwrap();
     }
 

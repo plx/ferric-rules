@@ -2626,6 +2626,10 @@ mod tests {
                 output("(assert (fixture-share-turned)) (assert (fixture-share-again))"),
                 "again 4,again 1,again 2,again 3,turned 2,turned 1,turned 4,turned 3,"
             );
+            let twice = engine.find_facts("fixture-twice").unwrap()[0].0;
+            engine.retract(twice).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(engine.get_output("t"), Some("two\none\n"));
         }
     }
 
@@ -3593,6 +3597,12 @@ mod tests {
             ("a late order from the future", |state| {
                 late(state)["since"] = serde_json::json!(u64::MAX);
             }),
+            ("a late order with the time of a birth", |state| {
+                let births = &state["rete"]["token_store"]["births"];
+                let births = births.as_array().unwrap().iter();
+                let last = births.filter_map(|it| it["value"].as_u64()).max();
+                late(state)["since"] = serde_json::json!(last);
+            }),
             ("a late order of a foreign node", |state| {
                 let memories = state["rete"]["beta"]["memories"].as_array_mut().unwrap();
                 for memory in memories {
@@ -3612,6 +3622,69 @@ mod tests {
                 result.err()
             );
         }
+    }
+
+    #[test]
+    fn snapshots_reject_entries_of_tokens_that_do_not_fit_the_network() {
+        type Change = fn(&mut serde_json::Value);
+
+        /// The one entry of a token, as the node and the time.
+        fn entry(state: &mut serde_json::Value) -> &mut serde_json::Value {
+            let entries = state["rete"]["token_store"]["entries"].as_array_mut();
+            let mut entries = entries.unwrap().iter_mut().map(|it| &mut it["value"]);
+            let entry = entries.find(|it| !it.is_null()).unwrap();
+            assert_eq!(entry.as_array().unwrap().len(), 1);
+            entry
+        }
+
+        let mut engine = Engine::with_rules(
+            "(defrule one (not (and (a ?) (b ?))) =>)
+             (defrule two (not (and (a ?) (b ?) (b ?))) =>)",
+        )
+        .unwrap();
+        engine.load_str("(assert (a 3) (b 3))").unwrap();
+        assert!(alter_state(&engine, |_| ()).is_ok());
+        let changes: &[(&str, Change)] = &[
+            ("an entry of a node elsewhere", |state| {
+                entry(state)[0][0] = state["rete"]["beta"]["root_id"].clone();
+            }),
+            ("an entry before the birth of the token", |state| {
+                entry(state)[0][1] = serde_json::json!(0);
+            }),
+            ("an entry from the future", |state| {
+                entry(state)[0][1] = state["rete"]["token_store"]["next_birth"].clone();
+            }),
+            ("an entry with the time of a birth", |state| {
+                let time = entry(state)[0][1].as_u64().unwrap();
+                entry(state)[0][1] = serde_json::json!(time - 1);
+            }),
+            ("two entries of one node", |state| {
+                let mut again = entry(state)[0].clone();
+                let next = &mut state["rete"]["token_store"]["next_birth"];
+                again[1] = next.clone();
+                *next = serde_json::json!(next.as_u64().unwrap() + 1);
+                entry(state).as_array_mut().unwrap().push(again);
+            }),
+            ("no entry", |state| {
+                entry(state).as_array_mut().unwrap().clear();
+            }),
+        ];
+        for (change, alter) in changes {
+            let result = alter_state(&engine, alter);
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{change}: {:?}",
+                result.err()
+            );
+        }
+        // Without the rule, no token enters its node.
+        engine.eval_str("(undefrule one)").unwrap();
+        assert!(alter_state(&engine, |state| {
+            let entries = state["rete"]["token_store"]["entries"].as_array();
+            let none = |it: &serde_json::Value| it["value"].is_null();
+            assert!(entries.unwrap().iter().all(none));
+        })
+        .is_ok());
     }
 
     /// A snapshot does not store what a group reads of the facts before it. A restored

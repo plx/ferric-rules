@@ -13,7 +13,8 @@ regressions, and they rarely show up in a small test.
   - raw `TokenId` / `FactId` comparisons.
 
   Use timestamps, `ActivationSeq`, `block_order`, `TokenStore::birth`, beta
-  `NodeId` or `OrderedSet`.
+  `NodeId` or `OrderedSet`. A birth alone does not tell when a node below the token has
+  got it, which decides about the order of a retraction (`rete/copies.rs`).
   FxHash is stable run to run, so this does not show up as flakiness. It shows
   up after a snapshot restore, which rebuilds maps, and after slot reuse. Both
   break the `docs/snapshots.md` promise that a restore preserves later rule
@@ -99,8 +100,8 @@ regressions, and they rarely show up in a small test.
   network behind.
 - **No counter wraparound.** `ActivationSeq`, `block_order`, timestamps and node
   IDs use checked arithmetic. On exhaustion each one either rebases every live
-  holder, suspended ones included, or panics with a documented message. Token
-  births (`token.rs`) and the ranks of `NccMemory` count up from 0 in steps of
+  holder, suspended ones included, or panics with a documented message. The clock of the
+  tokens (`TokenStore::tick`) and the ranks of `NccMemory` count up from 0 in steps of
   one, and restore validation keeps them below `MAX_TOKEN_COUNTER`.
   - Beta `NodeId`s are never recycled: they are the creation chronology behind
     "newest subscriber first" and the priming of late rules. Neither are the
@@ -112,7 +113,7 @@ regressions, and they rarely show up in a small test.
   `remove_rules` (including alpha-memory remapping) and `clear_working_memory`.
   It must also be covered by `validate_consistency`. Existing holders show the
   scale: agenda indexes, the terminals of the rules, beta variable indexes,
-  `late_orders`, token births,
+  `late_orders`, token births and entries,
   negative/exists maps (with `block_order`) and the parents, groups and holding
   results of NCC memories.
 - **Snapshot state is untrusted input** (`snapshot.rs`).

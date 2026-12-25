@@ -221,7 +221,7 @@ Results rest on:
   binds for each of its rules,
   the priming of rules that are added over existing facts (`rete/install.rs`), the
   order in which late nodes see older matches (`LateOrder`) and retractions settle
-  (`rete/retract.rs`), the order that the pattern network gives to matches, the
+  (`rete/retract.rs`, `rete/copies.rs`), the order that the pattern network gives to matches, the
   queue for patterns that match a fact in several ways, the walk of a fact
   through patterns with calls (`rete/walk.rs`), negated and existential nodes that
   search for one match at a time (`rete/search.rs`), that several nodes share one

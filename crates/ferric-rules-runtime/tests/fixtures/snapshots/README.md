@@ -191,6 +191,8 @@ Schema 21 bytes remain unchanged and are explicitly rejected.
 negative and existential joins and a group of conditions under different variable
 names, and the regeneration test loads three more rules after the first one has fired,
 with a fact between them, so that two joins see older matches in an order of their own.
+One of two groups that begin alike holds a fact twice, so the time at which the other
+one got their common match is noted.
 The resume test checks the order in which new facts and retractions activate them.
 Schema 22 bytes remain unchanged and are explicitly rejected.
 

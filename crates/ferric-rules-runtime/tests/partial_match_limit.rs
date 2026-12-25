@@ -424,6 +424,36 @@ fn what_groups_list_counts_for_each_group() {
     }
 }
 
+/// If a fact matches two conditions of a rule, the match of the first one has to know when
+/// other rules got it. That takes one entry, for any number of them.
+#[test]
+fn the_time_of_a_repeated_match_counts_once_for_all_rules() {
+    const RULES: usize = 20;
+    let engine = |limit| {
+        let mut engine = limited(limit);
+        for rule in 0..RULES {
+            let source = format!("(defrule r{rule} (a ?) (b ?) (c {rule}) =>)");
+            engine.load_str(&source).unwrap();
+        }
+        engine
+            .load_str("(defrule twice (a ?) (b ?) (b ?) =>)")
+            .unwrap();
+        let result = engine.load_str("(assert (a 1) (b 1))").map(drop);
+        assert_consistent(&engine);
+        (engine, result)
+    };
+    // The matches of one, two and three conditions, an activation and the entry.
+    engine(4).1.unwrap_err();
+    let (mut engine, result) = engine(5);
+    result.unwrap();
+    assert_eq!(engine.rete().partial_matches(), 5);
+    for (rule, left) in [("twice", 3), ("r19", 3), ("*", 0)] {
+        engine.eval_str(&format!("(undefrule {rule})")).unwrap();
+        assert_consistent(&engine);
+        assert_eq!(engine.rete().partial_matches(), left, "{rule}");
+    }
+}
+
 /// Groups that read no variable, so that one result can hold every match. The
 /// test CEs keep a match back until a global changes, or for good.
 const HELD_RULES: &str = "

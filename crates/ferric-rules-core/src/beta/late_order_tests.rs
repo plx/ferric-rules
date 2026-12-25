@@ -12,6 +12,8 @@ struct Node {
     /// Its ID, and whether it gets tokens from the right.
     id: (NodeId, bool),
     seen: VecDeque<TokenId>,
+    /// The tokens that were there before it, in the order in which it copied them.
+    copied: Vec<TokenId>,
 }
 
 /// A memory and the nodes below it.
@@ -30,6 +32,7 @@ impl Copies {
             nodes: vec![Node {
                 id: (NodeId(0), from_right),
                 seen: VecDeque::new(),
+                copied: Vec::new(),
             }],
             next_node: 1,
         }
@@ -59,6 +62,7 @@ impl Copies {
             self.memory.remove(token);
             for node in &mut self.nodes {
                 node.seen.retain(|&it| it != token);
+                node.copied.retain(|&it| it != token);
             }
         }
     }
@@ -67,6 +71,7 @@ impl Copies {
     fn add_node(&mut self, sibling: usize, from_right: bool) {
         let sibling = &self.nodes[sibling];
         let mut seen = sibling.seen.clone();
+        let copied = seen.iter().copied().collect();
         if !from_right {
             seen.make_contiguous().reverse();
         }
@@ -74,10 +79,10 @@ impl Copies {
         self.next_node += 1;
         let newest = self.memory.iter().next();
         if let Some(newest) = newest {
-            let births = (self.store.birth(newest), self.store.next_birth);
-            self.memory.copy_order(id, Some(sibling.id), births);
+            let times = (self.store.birth(newest), self.store.tick());
+            self.memory.copy_order(id, Some(sibling.id), times);
         }
-        self.nodes.push(Node { id, seen });
+        self.nodes.push(Node { id, seen, copied });
     }
 
     fn retain_nodes(&mut self, mut keep: impl FnMut(usize) -> bool) {
@@ -87,9 +92,19 @@ impl Copies {
         self.memory.retain_orders(&retained, &self.store);
     }
 
-    /// Compare what each node sees of all tokens and of some.
+    /// Compare what each node sees of all tokens and of some, and when it copied them.
     fn check(&self) {
-        for Node { id, seen } in &self.nodes {
+        for Node { id, seen, copied } in &self.nodes {
+            let copy = |token| self.memory.late_copy(id.0, self.store.birth(token));
+            let copies: Vec<_> = copied.iter().map(|&it| copy(it).unwrap()).collect();
+            assert!(
+                copies
+                    .windows(2)
+                    .all(|pair| pair[0].0 == pair[1].0 && pair[0].1 > pair[1].1),
+                "{id:?}"
+            );
+            let later = seen.iter().filter(|token| !copied.contains(token));
+            assert!(later.copied().all(|token| copy(token).is_none()), "{id:?}");
             for step in 1..4 {
                 let some: Vec<_> = self.memory.iter().step_by(step).collect();
                 let mut expected = seen.clone();

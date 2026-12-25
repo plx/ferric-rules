@@ -308,8 +308,10 @@ impl<H: MatchHost> NetworkDrive<H> {
                 self.ncc_right_activate(node, result);
             }
         }
+        let copying = self.note_late_copies(parent);
         for token in self.take_over_matches(parent, node, first_new_node) {
             if self.token_store.get(token).is_some() {
+                self.note_copy(token, node, copying);
                 self.propagate_to_child(token, node, None);
             }
         }
@@ -327,7 +329,6 @@ impl<H: MatchHost> NetworkDrive<H> {
         node: NodeId,
         first_new_node: NodeId,
     ) -> SmallVec<[TokenId; 8]> {
-        let now = self.token_store.next_birth;
         let children = self.beta.get_node(parent).and_then(BetaNode::child_nodes);
         let sibling = children
             .into_iter()
@@ -349,14 +350,15 @@ impl<H: MatchHost> NetworkDrive<H> {
             return matches;
         }
         let birth = |token| self.token_store.birth(token);
-        let births = (birth(matches[0]), now);
+        let newest = birth(matches[0]);
         let id = memory.id;
         let order = match sibling {
             Some(sibling) => memory.arrange(sibling, matches, birth),
             None => matches,
         };
+        let now = self.token_store.tick();
         if let Some(memory) = self.beta.get_memory_mut(id) {
-            memory.copy_order(node, sibling, births);
+            memory.copy_order(node, sibling, (newest, now));
         }
         order
     }

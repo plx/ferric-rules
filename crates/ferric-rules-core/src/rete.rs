@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod activation_order_tests;
 mod compare;
+mod copies;
 #[cfg(test)]
 mod fact_address_tests;
 mod install;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 use crate::tracing_support::ferric_span;
 
 use compare::{Entered, FoundFacts, Replacing, Turned};
+use copies::LastMatches;
 use install::Installation;
 pub use install::RulePriming;
 pub(crate) use install::UnmatchedFacts;
@@ -311,8 +313,9 @@ pub struct ReteNetwork {
     #[cfg_attr(feature = "serde", serde(skip, default))]
     partial_match_limit_exceeded: bool,
     /// How many facts the negative and exists memories list for their partial
-    /// matches, how many partial matches and results the NCC memories hold, and
-    /// how many splits the alpha memories keep. Only counted while there is a
+    /// matches, how many partial matches and results the NCC memories hold,
+    /// how many splits the alpha memories keep, and how many
+    /// [entries](TokenStore::entries) the tokens have. Only counted while there is a
     /// limit.
     #[cfg_attr(feature = "serde", serde(skip, default))]
     listed_facts: usize,
@@ -364,7 +367,8 @@ impl ReteNetwork {
     /// without the one that stands for the empty LHS prefix, and activations.
     /// A negative or exists node lists facts that match a token, an NCC node lists
     /// the tokens and results that reach it, and a walked pattern keeps every split
-    /// of a fact that it accepts. All of these can take as much memory as a
+    /// of a fact that it accepts. A token can also have to know when it entered some
+    /// nodes. All of these can take as much memory as a
     /// join would, so each of them counts as well.
     /// `None` lifts the bound.
     ///
@@ -376,7 +380,7 @@ impl ReteNetwork {
     pub fn set_partial_match_limit(&mut self, limit: Option<NonZeroUsize>) {
         self.partial_match_limit = limit;
         self.listed_facts = match limit {
-            Some(_) => self.beta.listed_facts() + self.alpha.kept_splits(),
+            Some(_) => self.listed_matches(),
             None => 0,
         };
     }
@@ -390,9 +394,15 @@ impl ReteNetwork {
         self.partial_match_limit_exceeded
     }
 
+    /// What [`Self::listed_facts`] counts.
+    fn listed_matches(&self) -> usize {
+        self.beta.listed_facts() + self.alpha.kept_splits() + self.token_store.noted_entries()
+    }
+
     /// What counts towards the limit: tokens, activations and, while there is a
     /// limit, the facts that negative and exists nodes list for a token, the tokens
-    /// and results that NCC nodes list, and the splits that patterns keep.
+    /// and results that NCC nodes list, the splits that patterns keep, and the times that
+    /// tokens keep.
     #[must_use]
     pub fn partial_matches(&self) -> usize {
         // The token of the empty LHS prefix is always there.
@@ -595,6 +605,7 @@ impl ReteNetwork {
             .filter_map(|memory| self.beta.get_memory(memory))
             .flat_map(BetaMemory::iter)
             .collect();
+        let noted = self.token_store.noted_entries();
         // No live node descends from a removed node: retained ancestors include
         // every NCC partner path. Removed token cascades therefore cannot alter
         // a surviving rule's support or agenda entry.
@@ -621,6 +632,8 @@ impl ReteNetwork {
             let dropped = self.beta.listed_facts_outside(&retained);
             self.release_listed_facts(dropped);
         }
+        self.retain_entries(&retained);
+        self.release_listed_facts(noted - self.token_store.noted_entries());
         let alpha_memories = self
             .beta
             .retain_nodes(&retained, &removed, &self.token_store);
@@ -909,9 +922,8 @@ impl ReteNetwork {
         }
 
         crate::snapshot::require!(
-            self.partial_match_limit.is_none()
-                || self.listed_facts == self.beta.listed_facts() + self.alpha.kept_splits(),
-            "miscounted what negative, exists and NCC nodes list, or the splits"
+            self.partial_match_limit.is_none() || self.listed_facts == self.listed_matches(),
+            "miscounted what negative, exists and NCC nodes list, the splits or the entries"
         );
         crate::snapshot::require!(
             self.fact_values
@@ -1003,6 +1015,7 @@ pub struct NetworkDrive<H: MatchHost> {
     installing: Option<Installation>,
     /// What partial matches have found in place of the match that was retracted.
     replacing: Replacing,
+    last_matches: LastMatches,
 }
 
 impl<H: MatchHost> Deref for NetworkDrive<H> {
@@ -1030,6 +1043,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             priming: false,
             installing: None,
             replacing: Replacing::default(),
+            last_matches: None,
         }
     }
 
@@ -1721,7 +1735,8 @@ impl<H: MatchHost> NetworkDrive<H> {
             owner_node: node,
         };
         if let Some(token_id) = self.store_token(memory, token, lengths) {
-            self.propagate_token(token_id, &children);
+            let copying = self.note_match(node, children.len(), (token_id, fact_id));
+            self.propagate_match(token_id, &children, copying);
         }
     }
 
@@ -2388,9 +2403,16 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// ([`BetaNetwork::create_ncc_node`]). It then passes the token on and takes it
     /// back when the subnetwork completes, as CLIPS does.
     fn propagate_token(&mut self, token_id: TokenId, children: &[NodeId]) {
+        self.propagate_match(token_id, children, None);
+    }
+
+    /// Propagate a token with a match of its own. `copying` is what
+    /// [`Self::note_match`] says about it.
+    fn propagate_match(&mut self, token_id: TokenId, children: &[NodeId], copying: Option<u64>) {
         ferric_span!(trace_span, "rete_propagate", token = ?token_id);
         let mut entered = (children.len() > 1).then(Entered::default);
         for &child_id in children.iter().rev() {
+            self.note_copy(token_id, child_id, copying);
             self.propagate_to_child(token_id, child_id, entered.as_mut());
         }
     }

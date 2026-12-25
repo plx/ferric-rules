@@ -832,7 +832,11 @@ lengths.
 Retracting a fact processes its pattern matches in the reverse order, and for
 each match the positive cascade (NCC unblocks) before the match's block list,
 newest attachment first. Matches with another support attach to the oldest
-survivor. This history survives snapshots and is cleared on reset.
+survivor. In the cascade, each join that a partial match has entered counts as a copy
+of its own, and the copy made last goes first, with what extends it. If one rule has
+the group `(not (and (a ?) (b ?)))` and a newer one `(not (and (a ?) (b ?) (c ?)))`,
+`(a ?) (b ?)` has entered the join of `(c ?)` first, unless the newer rule came after
+the facts. This history survives snapshots and is cleared on reset.
 
 Reset matches the rules that need no fact before it asserts the deffacts, in two
 passes as CLIPS does: first the rules with an empty LHS or leading test CEs,
@@ -1324,6 +1328,9 @@ rules or the facts. It counts what the match network holds at a time:
   each combination of facts that matches all these conditions. The conditions also
   take what they would take elsewhere. Rules whose test CEs after the `not` or
   `exists` differ share those conditions, but not the rest;
+- one more for a partial match that ends with a fact which matches a later condition of a
+  rule as well, as with `(a ?) (b ?) (b ?)` if other rules go on from `(a ?) (b ?)` in
+  another way;
 - one for each way in which a fact matches a pattern with multifields, if one of these
   tests the ways one by one. Ferric keeps them like CLIPS, also while no other
   condition of the rule holds. An `and` counts as the tests in it, and so does an

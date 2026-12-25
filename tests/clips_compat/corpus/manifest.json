@@ -20657,6 +20657,52 @@
         "activation-order",
         "shared-beta"
       ]
+    },
+    {
+      "path": "patterns/479_group_goes_with_its_last_copy.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "ncc",
+        "shared-beta",
+        "retract",
+        "activation-order"
+      ],
+      "commands": [
+        "(retract 3)",
+        "(printout t \"b is gone\" crlf)",
+        "(run)",
+        "(retract 5)",
+        "(printout t \"c is gone\" crlf)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/480_late_group_goes_first.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "ncc",
+        "shared-beta",
+        "online-rule-installation",
+        "test-ce",
+        "retract",
+        "activation-order"
+      ],
+      "commands": [
+        "(defrule late (go) (not (and (a ?) (c ?))) => (printout t \"late\" crlf))",
+        "(defrule leading (not (and (a ?) (b ?))) => (printout t \"leading\" crlf))",
+        "(defrule crossed (x) (not (and (a ?) (b ?))) => (printout t \"crossed\" crlf))",
+        "(run)",
+        "(retract 2)",
+        "(printout t \"a is gone\" crlf)",
+        "(run)",
+        "(defrule repeated (k ?x) (not (and (e ?x) (f ?w) (test (= ?w 1)) (f ?z) (test (= ?z ?x)))) => (printout t \"repeated \" ?x crlf))",
+        "(run)",
+        "(retract 10)",
+        "(printout t \"f 1 is gone\" crlf)",
+        "(run)"
+      ]
     }
   ]
 }

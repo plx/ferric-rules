@@ -217,3 +217,8 @@
 (defrule fixture-share-some
   (fixture-share ?x ?) (exists (fixture-part ?p) (fixture-lid ?p)) (fixture-share-go ?)
   => (printout t "some " ?x crlf))
+(deffacts fixture-twice-seed (fixture-twice-go) (fixture-twice 1))
+(defrule fixture-twice-one
+  (not (and (fixture-twice-go) (fixture-twice ?))) => (printout t "one" crlf))
+(defrule fixture-twice-two
+  (not (and (fixture-twice-go) (fixture-twice ?) (fixture-twice ?))) => (printout t "two" crlf))
