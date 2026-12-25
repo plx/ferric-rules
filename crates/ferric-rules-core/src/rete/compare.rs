@@ -19,7 +19,7 @@ use std::sync::Arc;
 use rustc_hash::{FxBuildHasher, FxHashMap as HashMap};
 use smallvec::SmallVec;
 
-use super::search::{Candidates, SearchNode};
+use super::search::{Candidates, Further, SearchNode};
 use super::{
     check_join, check_split_join, first_split, indexable_tests, indexed_parent_tokens, AlphaMemory,
     AlphaMemoryId, BetaNode, Fact, FactId, HeldValues, JoinTest, MatchHost, NetworkDrive, NodeId,
@@ -709,7 +709,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             let fact_id = fact.id;
             match split {
                 Ok((_, outcome)) => {
-                    if !self.offer(node, parent, fact_id, None, outcome) {
+                    if self.offer(node, parent, fact_id, None, outcome) != Further::Tested {
                         return;
                     }
                     next += 1;

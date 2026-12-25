@@ -555,9 +555,9 @@ evaluations that cannot make a difference: those of a test that has been FALSE a
 that only computes a value from literals and variables, without a global, a fact query
 or a deffunction, if the same fact matches in another way or if the test follows a
 group of conditions. A constraint with a function call or a comparison, such as
-`?x&:(> ?x ?k)`, is evaluated for each way, and so is the test behind it then. CLIPS can
-also evaluate the test once more for a partial match that the same retraction is about to
-remove. Ferric does so only for what a group of conditions releases
+`?x&:(> ?x ?k)`, is still evaluated for each way. CLIPS can also evaluate the test once
+more for a partial match that the same retraction is about to remove. Ferric does so only
+for what a group of conditions releases
 (see the [Activation Ordering Contract](#activation-ordering-contract)).
 
 A `not`, `(not (and ...))` or `forall` that starts a rule is different in two ways

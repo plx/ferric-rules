@@ -1572,7 +1572,7 @@ fn is_last_capture(fields: &Vec<Field>, field: usize) -> (r: bool)
 }
 
 // Models the `split.lengths.clone()` a recording visitor makes (e.g.
-// crates/ferric-rules-core/src/rete.rs:2875, in fn sequence_matches).
+// crates/ferric-rules-core/src/rete.rs:2879, in fn sequence_matches).
 fn copy_lengths(lengths: &Vec<usize>) -> (r: Vec<usize>)
     ensures
         r@ == lengths@,
@@ -1629,7 +1629,7 @@ pub open spec fn visit_ok(pat: Pattern, fact: Fact, v0: Visitor, v1: Visitor, le
 impl Visitor {
     // Models the `SplitEvent::Match` arm of a caller's `visit` closure, e.g.
     // crates/ferric-rules-core/src/sequence.rs:444 (in fn admits) and
-    // crates/ferric-rules-core/src/rete.rs:2875 (in fn sequence_matches).
+    // crates/ferric-rules-core/src/rete.rs:2879 (in fn sequence_matches).
     pub fn on_match(&mut self, lengths: &Vec<usize>) -> (stop: bool)
         ensures
             final(self).matches@.len() == old(self).matches@.len() + 1,

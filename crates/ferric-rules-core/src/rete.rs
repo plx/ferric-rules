@@ -223,6 +223,9 @@ struct Arriving {
     arrivals: i64,
     /// The splits that nodes have looked for last, for others that compare alike.
     further: HashMap<FurtherKey, FurtherSplits>,
+    /// Where a walk has found a split and nothing comes of evaluating the test CEs behind
+    /// the node for the partial match once more.
+    settled: rustc_hash::FxHashSet<(NodeId, TokenId)>,
 }
 
 /// What a pattern with constant tests does with the arriving fact.
@@ -1120,6 +1123,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             splits: BinaryHeap::new(),
             arrivals: 0,
             further: HashMap::default(),
+            settled: rustc_hash::FxHashSet::default(),
         });
 
         // The matches of a pattern that matches the fact in several ways can

@@ -28,8 +28,35 @@ pub(super) struct SearchNode {
     negative: bool,
     /// Whether it is the first condition of its rules.
     leading: bool,
-    /// Whether the test CEs behind the node are evaluated for each match.
-    tests_matches: bool,
+    /// Whether the host evaluates tests on the match itself.
+    asks_host: bool,
+    behind: TestsBehind,
+}
+
+/// When the test CEs behind a node are evaluated while it searches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestsBehind {
+    /// Not for a match, or there are none.
+    Never,
+    /// For each match.
+    ForEach,
+    /// They have been for another split of the fact, and nothing would come of evaluating
+    /// them again.
+    Settled,
+}
+
+/// What a split of a fact that has been offered to a partial match means for the others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Further {
+    /// The test CEs behind the node have to be evaluated for the next one that matches.
+    Tested,
+    /// Nothing would come of that. Only the tests of the pattern itself still count, since
+    /// they can have an effect or be an error.
+    Settled,
+    /// The partial match is decided or gone, so nothing counts any more.
+    Closed,
+    /// This one does not match, or there are no such test CEs.
+    Unknown,
 }
 
 /// Goes through facts of an alpha memory, oldest first.
@@ -52,7 +79,12 @@ impl<H: MatchHost> NetworkDrive<H> {
             id,
             negative: matches!(node, BetaNode::Negative { .. }),
             leading: node.parent_node()? == self.beta.root_id(),
-            tests_matches: search.passing.is_some(),
+            asks_host: search.matching.is_some(),
+            behind: if search.passing.is_some() {
+                TestsBehind::ForEach
+            } else {
+                TestsBehind::Never
+            },
         })
     }
 
@@ -85,7 +117,7 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Look for the match that decides about a new partial match.
     pub(super) fn search_left(&mut self, node_id: NodeId, parent: TokenId, entered: &mut Entered) {
-        let Some(node) = self.search_node(node_id) else {
+        let Some(mut node) = self.search_node(node_id) else {
             return;
         };
         let tested = node.leading && node.negative;
@@ -96,10 +128,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             return;
         }
         // The test CEs of a negated condition only matter if nothing blocks it.
-        let node = SearchNode {
-            tests_matches: !node.negative,
-            ..node
-        };
+        if node.negative {
+            node.behind = TestsBehind::Never;
+        }
         // A reset primes a leading condition after it has tested the facts that
         // came before.
         let mut own;
@@ -131,12 +162,17 @@ impl<H: MatchHost> NetworkDrive<H> {
                 }
             } else {
                 let mut index = 0..;
+                let mut node = node;
                 while let Some((lengths, compared)) = facts
                     .as_ref()
                     .zip(index.next())
                     .and_then(|(facts, index)| facts.match_of(place, index))
                 {
-                    self.offer(node, parent, fact_id, lengths.as_ref(), compared);
+                    match self.offer(node, parent, fact_id, lengths.as_ref(), compared) {
+                        Further::Closed => break,
+                        Further::Settled => node.behind = TestsBehind::Settled,
+                        Further::Tested | Further::Unknown => {}
+                    }
                 }
             }
             if !node.leading && self.is_decided(node, parent) {
@@ -181,15 +217,22 @@ impl<H: MatchHost> NetworkDrive<H> {
             if let Some(first) = parents.first_split(found) {
                 self.offer_splits(node, found.token, fact_id, first, None);
             } else {
+                let mut node = node;
+                if node.behind == TestsBehind::ForEach && lengths.is_some() {
+                    let settled = self.arriving.as_ref().map(|arriving| &arriving.settled);
+                    if settled.is_some_and(|it| it.contains(&(node_id, found.token))) {
+                        node.behind = TestsBehind::Settled;
+                    }
+                }
                 self.offer(node, found.token, fact_id, lengths, found.outcome);
             }
         }
     }
 
     /// Offer a match, whose comparisons have an `outcome`, to a partial match that is not
-    /// decided yet. Returns whether another split of the same fact could still make a
-    /// difference. CLIPS evaluates the test CEs behind the condition for each of them. If
-    /// they fail, that can only be seen if they have an effect, are an error or can change.
+    /// decided yet. CLIPS evaluates the test CEs behind the condition for each split of the
+    /// fact until one decides. If they have failed, evaluating them again can only be seen if
+    /// they have an effect, are an error or can change.
     pub(super) fn offer(
         &mut self,
         node: SearchNode,
@@ -197,36 +240,54 @@ impl<H: MatchHost> NetworkDrive<H> {
         fact_id: FactId,
         lengths: Option<&SplitLengths>,
         outcome: TestOutcome,
-    ) -> bool {
+    ) -> Further {
+        let settled = node.behind == TestsBehind::Settled;
+        if settled && outcome.passed() && !node.asks_host {
+            return Further::Settled;
+        }
         // What an earlier match has led to can have removed the partial match.
         let open = |drive: &Self| {
             drive.token_store.get(parent).is_some()
                 && (node.leading || !drive.is_decided(node, parent))
         };
         if !open(self) {
-            return false;
+            return Further::Closed;
         }
         let outcome = self.test_match(node.id, parent, fact_id, lengths, outcome);
         let error_decides = node.negative && !node.leading;
+        if settled {
+            return Further::Settled;
+        }
         if !(outcome.passed() || (outcome == TestOutcome::Error && error_decides)) {
-            return false;
+            return Further::Unknown;
         }
         // A negated condition whose test CEs have failed does not look for a match that
         // would block it either.
-        let tested = node.tests_matches.then(|| self.test_after(node.id, parent));
-        let tested = tested.flatten();
+        let tests = node.behind == TestsBehind::ForEach;
+        let tested = tests.then(|| self.test_after(node.id, parent)).flatten();
         if tested.map_or(true, TestOutcome::passed) && !self.is_decided(node, parent) {
             self.decide(node, parent, fact_id);
         }
-        let has_choices = |drive: &Self| {
-            let plan = drive.beta.sequence(node.id);
-            plan.is_some_and(SequencePattern::has_choices)
-        };
-        tested.is_some_and(|outcome| {
-            has_choices(self)
-                && open(self)
-                && (outcome == TestOutcome::Error || !self.is_fixed_after(node.id))
-        })
+        let plan = self.beta.sequence(node.id);
+        if !plan.is_some_and(SequencePattern::has_choices) {
+            return Further::Unknown;
+        }
+        if !open(self) {
+            return Further::Closed;
+        }
+        match tested {
+            None => Further::Unknown,
+            Some(TestOutcome::Error) => Further::Tested,
+            Some(_) if !self.is_fixed_after(node.id) => Further::Tested,
+            Some(_) => {
+                // The next split of a walked pattern enters as a match of its own.
+                let arriving = self.arriving.as_mut().filter(|it| it.fact == fact_id);
+                if let Some(arriving) = arriving.filter(|_| lengths.is_some()) {
+                    arriving.settled.insert((node.id, parent));
+                }
+                Further::Settled
+            }
+        }
     }
 
     /// Offer one split of a fact after the other, of which `first` is the first one that
@@ -242,7 +303,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     ) {
         let id = node.id;
         let mut lengths = first;
-        while self.offer(node, parent, fact_id, None, TestOutcome::Pass) {
+        while self.offer(node, parent, fact_id, None, TestOutcome::Pass) == Further::Tested {
             let further = self.next_splits(id, parent, fact_id, &lengths, 1);
             let Some(next) = further.matches.into_iter().next() else {
                 return;
