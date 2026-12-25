@@ -178,10 +178,9 @@ struct Tagged {
 #[kani::proof]
 #[kani::unwind(6)]
 fn compact_memories_is_order_preserving_renumbering() {
-    // Callers pass one retention flag per memory (beta.rs:985-988,
-    // `retain_nodes`). A symbolic memory count (0..=4, via `truncate`) made
-    // CBMC run out of memory during propositional reduction, so the count is
-    // fixed at 4.
+    // Callers pass one retention flag per memory (`retain_nodes` in beta.rs). A
+    // symbolic memory count (0..=4, via `truncate`) made CBMC run out of memory
+    // during propositional reduction, so the count is fixed at 4.
     let mask: [bool; 4] = kani::any();
     let mut memories = vec![
         Tagged { id: 0, tag: 10 },

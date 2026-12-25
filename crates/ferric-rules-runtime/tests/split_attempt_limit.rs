@@ -1108,10 +1108,11 @@ fn a_retraction_that_looks_for_the_next_match_stops_at_the_limit() {
             engine.reset().unwrap();
             engine.assert_ordered("go", ()).unwrap();
             let first = engine.assert_ordered("seq", vec![9_i64, 9, 9]).unwrap();
-            // Only the last split of these matches.
-            for _ in 0..3 {
-                engine.assert_ordered("seq", vec![9_i64, 0, 0, 0]).unwrap();
+            // No split of the first one matches, and only the last one of the second.
+            for start in [0_i64, 9] {
+                engine.assert_ordered("seq", vec![start, 0, 0, 0]).unwrap();
             }
+            assert_eq!(engine.fact_count(), 4);
             for number in 0..5_i64 {
                 engine
                     .assert_ordered("a", number)
@@ -1124,7 +1125,7 @@ fn a_retraction_that_looks_for_the_next_match_stops_at_the_limit() {
         result.unwrap();
         assert_consistent(&engine);
         let needed = made(&engine);
-        assert_eq!(needed, 5 * 4, "{condition}");
+        assert_eq!(needed, 5 * (4 + 4), "{condition}");
         let mut stopped = 0;
         for limit in 7..needed {
             let (mut engine, result) = retract(limit);

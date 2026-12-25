@@ -60,6 +60,7 @@
     "mjs",
     "MSRV",
     "multifield",
+    "multifields",
     "multislot",
     "napi",
     "noopener",
