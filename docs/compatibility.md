@@ -843,8 +843,11 @@ of its own, and the copy made last goes first, with what extends it. If one rule
 the group `(not (and (a ?) (b ?)))` and a newer one `(not (and (a ?) (b ?) (c ?)))`,
 `(a ?) (b ?)` has entered the join of `(c ?)` first, unless the newer rule came after
 the facts. A result of a group can also go before that, once a condition in it that an
-earlier turn concerns does not hold any more. This history survives snapshots and is
-cleared on reset.
+earlier turn concerns does not hold any more. A partial match that goes for such a
+reason, and not because it has the retracted fact itself, still takes what a group
+releases and passes it on until its own turn comes, so a rule that has fired can be
+activated again (`patterns/479_match_passes_on_until_its_turn`). This history survives
+snapshots and is cleared on reset.
 
 Reset matches the rules that need no fact before it asserts the deffacts, in two
 passes as CLIPS does: first the rules with an empty LHS or leading test CEs,

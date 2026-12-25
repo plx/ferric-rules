@@ -310,3 +310,41 @@ fn a_group_that_starts_a_group_is_tied_to_the_same() {
         ),
     ]);
 }
+
+/// A partial match that goes because a condition has lost its support or is blocked still
+/// takes what a group releases, until its own turn comes. A rule is activated anew then, and
+/// test CEs are evaluated once more.
+#[test]
+fn a_partial_match_passes_on_until_its_turn() {
+    check(&[
+        (
+            r#"(defrule zero (not (a ?)) => (printout t "zero "));
+               (defrule one
+                   (not (and (exists (a ?)) (exists (exists (a ?) (a ?)) (c ?))))
+                   (not (and (exists (not (c ?)) (a ?)) (a 2))) =>
+                 (printout t "one "));
+               (reset); (assert (a 2)); (retract 1); (run)"#,
+            "one zero ",
+        ),
+        // The rule has fired before.
+        (
+            r#"(defrule zero (not (a ?)) => (printout t "zero "));
+               (defrule one
+                   (not (and (exists (a ?)) (exists (not (and (b ?) (c ?))) (d ?)))) =>
+                 (printout t "one "));
+               (reset); (assert (b 1)); (assert (c 1)); (assert (d 1)); (run);
+               (assert (a 2)); (run); (retract 4); (run)"#,
+            "zero one one one zero ",
+        ),
+        (
+            r#"(deffunction seen (?x) (printout t ?x " ") TRUE);
+               (defrule one (a ?x)
+                   (not (and (exists (d ?) (e ?))
+                             (exists (exists (not (c ?x)) (c ?x)) (test (<= ?x ?x)))))
+                   (test (seen ?x)) =>
+                 (printout t "one" ?x " "));
+               (assert (a 2)); (assert (c 2)); (assert (a 3)); (run)"#,
+            "2 2 2 2 2 2 2 2 2 3 3 3 3 3 3 3 3 3 one3 one2 ",
+        ),
+    ]);
+}

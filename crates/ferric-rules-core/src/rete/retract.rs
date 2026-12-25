@@ -6,8 +6,12 @@
 //! of them blocks or supports is settled when its turn comes (`retract.c`). Here all
 //! of them are removed at once and what they held is settled afterwards, in the
 //! order of these turns. That is the same because CLIPS ignores a partial match
-//! that waits for its removal. What is settled can also take a partial match that these
-//! extend, and then their turns come at once ([`PendingReleases`]).
+//! with the fact that waits for its removal. What is settled can also take a partial match
+//! that these extend, and then their turns come at once ([`PendingReleases`]).
+//!
+//! CLIPS does not ignore a partial match that goes for another reason, because a condition
+//! has lost its support or is blocked. Until its turn comes, a group can still pass it on,
+//! and a rule is activated once more ([`NetworkDrive::retract_token_cascade`]).
 
 use std::cmp::Reverse;
 
@@ -26,6 +30,14 @@ pub(super) enum Transition {
     Negative(NodeId, TokenId),
     Ncc(NccResult),
     Exists(NodeId, TokenId),
+}
+
+/// A copy of a partial match that has to do with a group.
+enum Copied {
+    /// It is a result.
+    Result(NccResult),
+    /// It has entered the node of a group from the left.
+    Entry(NodeId, TokenId),
 }
 
 /// The turn of a transition: first the last match of the fact, then for each match
@@ -175,41 +187,106 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// Cascade-retract a token that passes a partial match on, with all its
     /// descendants, and settle what those held as subnetwork results.
+    ///
+    /// Unlike a partial match with the retracted fact, one of these can still take what a
+    /// result releases or what follows from that, until its own turn comes. If some of them
+    /// have entered the node of a group, all tokens therefore stay for so long.
     pub(super) fn retract_token_cascade(&mut self, token_id: TokenId) {
         let mut removed = Vec::new();
         self.token_store.collect_subtree(token_id, &mut removed);
         let results = self.results_among(&removed);
         let pending = self.pending_releases.remove(&token_id).unwrap_or_default();
         // Nothing depends on the order if no result holds anything.
-        let ordered = results.len() + pending.len() > 1
-            && (!pending.is_empty()
-                || results
-                    .iter()
-                    .any(|&(result, _)| self.holds_matches(result)));
+        let releases = !pending.is_empty()
+            || results
+                .iter()
+                .any(|&(result, _)| self.holds_matches(result));
+        let entries = if releases {
+            self.group_entries(&removed)
+        } else {
+            Vec::new()
+        };
+        let at_once = entries.is_empty();
+        let ordered = releases && results.len() + pending.len() + entries.len() > 1;
         let mut places = ChildPlaces::default();
         let token = self.token_store.get(token_id);
         let above = token.and_then(|token| token.parent);
-        let with_turns = results.into_iter().map(|(result, partner)| {
-            let turns = if ordered {
-                self.turns_below(above, result.token, partner, &mut places)
+        let mut turns = |token, node| {
+            if ordered {
+                self.turns_below(above, token, node, &mut places)
             } else {
                 SmallVec::new()
-            };
-            (turns, result)
-        });
-        let mut results: Vec<_> = with_turns.collect();
-        for &(_, result) in &results {
-            self.unlist_result(result);
+            }
+        };
+        let mut copies = Vec::with_capacity(results.len() + pending.len() + entries.len());
+        for &(result, partner) in &results {
+            copies.push((turns(result.token, partner), Copied::Result(result)));
         }
-        results.extend(pending);
-        results.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        self.remove_tokens(removed, &mut Vec::new());
-        // Unlike results with a retracted fact, one of these can hold what another one
-        // releases, until its own turn comes.
-        for (_, result) in results {
-            self.withdraw_result(result);
-            self.settle_release(result);
+        for (node, token) in entries {
+            let mut turns = turns(token, node);
+            // It goes after all that extends it.
+            turns.push((Reverse(0), (true, u64::MAX)));
+            copies.push((turns, Copied::Entry(node, token)));
         }
+        if at_once {
+            for (result, _) in results {
+                self.unlist_result(result);
+            }
+            self.remove_tokens(std::mem::take(&mut removed), &mut Vec::new());
+        }
+        let pending = pending.into_iter();
+        copies.extend(pending.map(|(turns, result)| (turns, Copied::Result(result))));
+        copies.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        for (_, copy) in copies {
+            match copy {
+                Copied::Result(result) => {
+                    if !at_once {
+                        self.unlist_result(result);
+                    }
+                    self.withdraw_result(result);
+                    self.settle_release(result);
+                }
+                Copied::Entry(node, token) => self.withdraw_entry(node, token),
+            }
+        }
+        if !at_once && self.token_store.get(token_id).is_some() {
+            removed.clear();
+            self.token_store.collect_subtree(token_id, &mut removed);
+            self.remove_tokens(removed, &mut Vec::new());
+        }
+    }
+
+    /// Take a partial match out of the node of a group, with what the node has passed on.
+    fn withdraw_entry(&mut self, node: NodeId, token: TokenId) {
+        let Some(BetaNode::Ncc { ncc_memory, .. }) = self.beta.get_node(node) else {
+            return;
+        };
+        let memory_id = *ncc_memory;
+        let memory = self.beta.get_ncc_memory_mut(memory_id);
+        if let Some(passed) = memory.and_then(|memory| memory.take_passed(token)) {
+            self.retract_token_cascade(passed);
+        }
+        if let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) {
+            let listed = memory.has_entered(token);
+            memory.remove_parent(token);
+            self.release_listed_facts(usize::from(listed));
+        }
+    }
+
+    /// The nodes of groups that some tokens have entered as partial matches.
+    fn group_entries(&self, tokens: &[TokenId]) -> Vec<(NodeId, TokenId)> {
+        let mut entries = Vec::new();
+        for &token in tokens {
+            let owner = self.token_store.get(token).map(|token| token.owner_node);
+            let owner = owner.and_then(|owner| self.beta.get_node(owner));
+            let children = owner.and_then(BetaNode::child_nodes);
+            for &node in children.into_iter().flat_map(|children| children.iter()) {
+                if matches!(self.beta.get_node(node), Some(BetaNode::Ncc { .. })) {
+                    entries.push((node, token));
+                }
+            }
+        }
+        entries
     }
 
     /// Remember what a result of a retracted fact releases for the case that a partial

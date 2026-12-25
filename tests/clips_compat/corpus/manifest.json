@@ -20834,6 +20834,36 @@
         "(printout t \"l\" crlf)",
         "(run)"
       ]
+    },
+    {
+      "path": "patterns/479_match_passes_on_until_its_turn.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "ncc",
+        "test",
+        "retract",
+        "activation-order"
+      ],
+      "commands": [
+        "(assert (a 2))",
+        "(retract 1)",
+        "(printout t \"a 2 is gone\" crlf)",
+        "(run)",
+        "(assert (b 1))",
+        "(assert (d 1))",
+        "(assert (e 1))",
+        "(assert (a 3))",
+        "(run)",
+        "(retract 5)",
+        "(printout t \"a 3 is gone\" crlf)",
+        "(run)",
+        "(assert (f 2))",
+        "(assert (c 2))",
+        "(assert (f 3))",
+        "(run)"
+      ]
     }
   ]
 }

@@ -487,7 +487,9 @@ Rules now share the joins that they share in CLIPS 6.30: `not`, `exists` and
 negated groups as well as patterns, whatever the variables are called, and only if
 the test CEs that follow are the same. A rule added over existing facts goes
 through the facts as in CLIPS. Equal-salience ties can therefore change, and an
-auto-focus rule added at run time can push its module where it did not before. The
+auto-focus rule added at run time can push its module where it did not before. A rule with
+groups of conditions can be activated once more when a condition in a group loses its
+support, and test CEs behind the group are then evaluated again. The
 [activation ordering contract](compatibility.md#activation-ordering-contract)
 describes the order. An error in a condition that several rules share now names
 all of them.
