@@ -64,7 +64,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         // It takes up memory here even if it never goes on, and that for each
         // group which rules have behind the same conditions.
-        if !self.admits_listed_facts(1, |_| None) {
+        if !self.admits_listed_fact() {
             return;
         }
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {
@@ -157,7 +157,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         };
         // Groups that differ only in what follows them have one subnetwork, but
         // each lists its results.
-        if !self.admits_listed_facts(1, |_| None) {
+        if !self.admits_listed_fact() {
             return;
         }
         let Some(memory) = self.beta.get_ncc_memory_mut(memory_id) else {

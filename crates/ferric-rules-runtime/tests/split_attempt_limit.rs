@@ -413,7 +413,8 @@ fn a_late_rule_counts_the_matches_of_a_known_pattern() {
     assert_eq!(count(&format!("(defrule s {tested} =>)")), 3 + 3);
     // This one needs the same splits, but has no partial match for them yet.
     assert_eq!(count(&format!("(defrule t (go) {tested} =>)")), 0);
-    assert_eq!(count("(assert (go))"), 3);
+    // Its first split decides.
+    assert_eq!(count("(assert (go))"), 1);
 
     // These are one pattern to CLIPS. A single multifield has one length to try, but
     // each condition with a test CE keeps the match as it numbers the fields.
@@ -427,7 +428,7 @@ fn a_late_rule_counts_the_matches_of_a_known_pattern() {
 }
 
 /// A pattern with a call keeps the splits of a fact. Each partial match goes
-/// through them again, and may call another function for each.
+/// through them again until one decides, and may call another function for each.
 #[test]
 fn splits_that_a_pattern_keeps_count_for_each_partial_match() {
     let mut engine = limited(AMPLE);
@@ -438,11 +439,12 @@ fn splits_that_a_pattern_keeps_count_for_each_partial_match() {
              (deffunction tested (?x ?y) (bind ?*tested* (+ ?*tested* 1)) FALSE)",
         )
         .unwrap();
-    for (condition, tests) in [
-        ("(seq $?a ?x&:(any ?x) $?b)", 0),
-        ("(not (seq $?a ?x&:(any ?x) $?b))", 0),
-        ("(not (seq $?a ?x&:(any ?x)&:(tested ?x ?n) $?b))", 5),
-        ("(exists (seq $?a ?x&:(any ?x)&:(tested ?x ?n) $?b))", 5),
+    for (condition, tries, tests) in [
+        ("(seq $?a ?x&:(any ?x) $?b)", 5, 0),
+        ("(not (seq $?a ?x&:(any ?x) $?b))", 1, 0),
+        ("(exists (seq $?a ?x&:(any ?x) $?b))", 1, 0),
+        ("(not (seq $?a ?x&:(any ?x)&:(tested ?x ?n) $?b))", 5, 5),
+        ("(exists (seq $?a ?x&:(any ?x)&:(tested ?x ?n) $?b))", 5, 5),
     ] {
         engine.eval_str("(undefrule *)").unwrap();
         engine.reset().unwrap();
@@ -453,7 +455,7 @@ fn splits_that_a_pattern_keeps_count_for_each_partial_match() {
         engine
             .load_str("(assert (a 1) (a 2) (a 3))")
             .unwrap_or_else(|errors| panic!("{condition}: {errors:?}"));
-        assert_eq!(made(&engine), 3 * 5, "{condition}");
+        assert_eq!(made(&engine), 3 * tries, "{condition}");
         let tested = engine.get_global("tested").cloned();
         assert!(
             tested.is_some_and(|it| it.structural_eq(&(3 * tests).into())),
@@ -463,13 +465,14 @@ fn splits_that_a_pattern_keeps_count_for_each_partial_match() {
     }
 }
 
-/// Rules that differ only in a test CE go through these splits together.
+/// Rules that differ only in a test CE go through these splits together. The partial match
+/// `(a 1)` meets all five before the one that a `not` or `exists` looks for, `(a 2)` four.
 #[test]
 fn splits_that_a_pattern_keeps_count_once_for_rules_alike() {
-    for condition in [
-        "(seq $?a ?x&:(any ?x) $?b)",
-        "(not (seq $?a ?x&:(any ?x) $?b))",
-        "(exists (seq $?a ?x&:(any ?x) $?b))",
+    for (condition, tried, later) in [
+        ("(seq $?a ?x&:(any ?x) $?b)", 3 * 5, 3 * 3),
+        ("(not (seq $?a ?n&:(any ?n) $?b))", 5 + 4 + 3, 0),
+        ("(exists (seq $?a ?n&:(any ?n) $?b))", 5 + 4 + 3, 0),
     ] {
         for rules in 1..=3 {
             let mut engine = limited(AMPLE);
@@ -486,18 +489,18 @@ fn splits_that_a_pattern_keeps_count_once_for_rules_alike() {
                 .unwrap();
             // The walk of the fact tries each length, and the partial matches come later.
             let walked = 5;
-            assert_eq!(made(&engine), walked + 3 * 5, "{condition}: {rules}");
+            assert_eq!(made(&engine), walked + tried, "{condition}: {rules}");
             engine.load_str("(assert (seq 5 4 3))").unwrap();
-            assert_eq!(made(&engine), 3 + 3 * 3, "{condition}: {rules}");
+            assert_eq!(made(&engine), 3 + later, "{condition}: {rules}");
             assert_consistent(&engine);
         }
     }
 }
 
-/// A search among the facts that are there counts all kept splits of a fact,
-/// although the first one decides and the function is called for no other.
+/// A search among the facts that are there counts the kept splits of a fact up to the
+/// one that decides, and the function is called for no other.
 #[test]
-fn a_condition_that_searches_counts_all_kept_splits_of_a_fact() {
+fn a_condition_that_searches_counts_the_kept_splits_that_it_tries() {
     for condition in ["not", "exists"] {
         let start = |limit| {
             let mut engine = limited(limit);
@@ -505,7 +508,7 @@ fn a_condition_that_searches_counts_all_kept_splits_of_a_fact() {
                 .load_str(&format!(
                     "(defglobal ?*tested* = 0)
                      (deffunction any (?x) TRUE)
-                     (deffunction tested (?x ?y) (bind ?*tested* (+ ?*tested* 1)) TRUE)
+                     (deffunction tested (?x ?y) (bind ?*tested* (+ ?*tested* 1)) (= ?x 3))
                      (defrule r
                          (a ?n)
                          ({condition} (seq $?a ?x&:(any ?x)&:(tested ?x ?n) $?b))
@@ -515,16 +518,16 @@ fn a_condition_that_searches_counts_all_kept_splits_of_a_fact() {
             engine.load_str("(assert (seq 1 2 3 4 5))").unwrap();
             engine
         };
-        let mut engine = start(10);
+        let mut engine = start(6);
         engine.load_str("(assert (a 1) (a 2))").unwrap();
-        assert_eq!(made(&engine), 2 * 5, "{condition}");
+        assert_eq!(made(&engine), 2 * 3, "{condition}");
         let tested = engine.get_global("tested").unwrap();
-        assert!(tested.structural_eq(&2.into()), "{condition}: {tested:?}");
+        assert!(tested.structural_eq(&6.into()), "{condition}: {tested:?}");
         assert_consistent(&engine);
 
-        let mut engine = start(9);
+        let mut engine = start(5);
         engine.load_str("(assert (a 1) (a 2))").unwrap_err();
-        assert_stopped(&mut engine, 9);
+        assert_stopped(&mut engine, 5);
     }
 }
 
@@ -1051,8 +1054,9 @@ fn a_retraction_stops_at_the_limit() {
         "(not (stop)) (seq $?a $?b)",
         "(not (and (stop) (stop))) (seq $?a $?b)",
         "(go ?) (not (stop)) (seq $?a $?b)",
-        "(go ?x) (not (stop)) (not (seq $?a ?x $?b))",
-        "(go ?x) (not (stop)) (exists (seq $?a ?x $?b))",
+        // An index finds the facts with the value, but another one always follows it.
+        "(go ?x) (not (stop)) (not (seq $?a ?x ~2&~3 $?b))",
+        "(go ?x) (not (stop)) (exists (seq $?a ?x ~2&~3 $?b))",
         "(go ?x) (not (stop)) (seq $?a ?y&:(eq ?x ?y) $?b)",
     ] {
         let retract = |limit: usize| {
@@ -1061,11 +1065,11 @@ fn a_retraction_stops_at_the_limit() {
                 .load_str(&format!("(defrule r {conditions} =>)"))
                 .unwrap();
             engine.reset().unwrap();
-            engine.assert_ordered("go", 9_i64).unwrap();
+            engine.assert_ordered("go", 1_i64).unwrap();
             let stop = engine.assert_ordered("stop", ()).unwrap();
             for number in 0..3_i64 {
                 engine
-                    .assert_ordered("seq", vec![number, 1, 2, 3])
+                    .assert_ordered("seq", vec![number + 4, 1, 2, 1, 3])
                     .unwrap_or_else(|error| panic!("{conditions}: {error}"));
             }
             assert_eq!(engine.fact_count(), 5);
@@ -1104,10 +1108,9 @@ fn a_retraction_that_looks_for_the_next_match_stops_at_the_limit() {
             engine.reset().unwrap();
             engine.assert_ordered("go", ()).unwrap();
             let first = engine.assert_ordered("seq", vec![9_i64, 9, 9]).unwrap();
-            for number in 0..3_i64 {
-                engine
-                    .assert_ordered("seq", vec![number, number, number, 9])
-                    .unwrap();
+            // Only the last split of these matches.
+            for _ in 0..3 {
+                engine.assert_ordered("seq", vec![9_i64, 0, 0, 0]).unwrap();
             }
             for number in 0..5_i64 {
                 engine
@@ -1121,8 +1124,9 @@ fn a_retraction_that_looks_for_the_next_match_stops_at_the_limit() {
         result.unwrap();
         assert_consistent(&engine);
         let needed = made(&engine);
+        assert_eq!(needed, 5 * 4, "{condition}");
         let mut stopped = 0;
-        for limit in 16..needed {
+        for limit in 7..needed {
             let (mut engine, result) = retract(limit);
             assert!(is_limit(&result.unwrap_err(), limit), "{condition}");
             assert_stopped(&mut engine, limit);

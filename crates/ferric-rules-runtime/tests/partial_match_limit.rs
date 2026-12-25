@@ -281,10 +281,10 @@ fn a_load_that_exceeds_the_limit_names_it_first() {
     }
 }
 
-/// A `not` or `exists` lists every fact that matches a partial match, which
-/// takes as much memory as a join of the two.
+/// A partial match that facts block at a `not` or support at an `exists` counts once
+/// there, however many they are.
 #[test]
-fn facts_that_block_or_support_a_match_count() {
+fn partial_matches_that_facts_block_or_support_count() {
     let engine = |conditions: &str, order: [&str; 2], limit| {
         let mut engine = limited(limit);
         let source = format!("(defrule r {conditions} => (printout t fired crlf))");
@@ -303,13 +303,13 @@ fn facts_that_block_or_support_a_match_count() {
         (engine, result)
     };
     for (conditions, needed) in [
-        // Ten tokens with ten facts each.
-        ("(a ?) (not (b ?))", 110),
+        // Ten tokens, which the first of ten facts blocks.
+        ("(a ?) (not (b ?))", 20),
         // Each token also has a pass-through token and an activation.
-        ("(a ?) (exists (b ?))", 130),
+        ("(a ?) (exists (b ?))", 40),
         // All ten facts match the empty prefix, which is no token to count.
-        ("(not (b ?)) (a ?)", 10),
-        ("(exists (b ?)) (a ?)", 31),
+        ("(not (b ?)) (a ?)", 1),
+        ("(exists (b ?)) (a ?)", 22),
     ] {
         for order in [["a", "b"], ["b", "a"]] {
             // A fact is listed before the pass-through that it retracts goes.
@@ -318,9 +318,10 @@ fn facts_that_block_or_support_a_match_count() {
             result.unwrap_or_else(|error| panic!("{conditions}: {error}"));
             assert_eq!(limited.rete().partial_matches(), needed, "{conditions}");
 
-            let (mut stopped, result) = engine(conditions, order, needed - 1);
-            assert!(is_limit(&result.unwrap_err(), needed - 1), "{conditions}");
-            assert_stopped(&mut stopped, needed - 1);
+            let short = (needed - 1).max(1);
+            let (mut stopped, result) = engine(conditions, order, short);
+            assert!(is_limit(&result.unwrap_err(), short), "{conditions}");
+            assert_stopped(&mut stopped, short);
 
             // Room comes back with a reset, with retractions and with the rule.
             limited.reset().unwrap();
@@ -548,8 +549,8 @@ fn facts_listed_before_a_reset_matches_every_rule_count_once() {
     for _ in 0..2 {
         engine.reset().unwrap();
         assert_eq!(engine.fact_count(), 3);
-        // Three blockers, three supports, and the match of `supported`.
-        assert_eq!(engine.rete().partial_matches(), 8);
+        // One blocker, one support, and the match of `supported`.
+        assert_eq!(engine.rete().partial_matches(), 4);
         assert_consistent(&engine);
     }
     let facts = engine.find_facts("a").unwrap();

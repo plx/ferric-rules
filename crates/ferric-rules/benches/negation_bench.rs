@@ -19,20 +19,21 @@ fn validate_workload(source: &str, n_blockers: usize) {
 /// Negative node pressure benchmark.
 ///
 /// Scales the number of facts matching a negated pattern to detect
-/// per-retraction overhead in the blocker map management.  Each benchmark
-/// creates 1 signal fact and N blocker facts all matching the signal's
-/// name.  A remove rule (salience 10) retracts one blocker per firing.
-/// A signal-clear rule (salience -10) fires after all blockers are gone
-/// via `(not (blocker (name ?n)))`.
+/// per-retraction overhead at the negative node.  Each benchmark creates
+/// 1 signal fact and N blocker facts all matching the signal's name.  A
+/// remove rule (salience 10) retracts one blocker per firing, the newest
+/// first.  A signal-clear rule (salience -10) fires after all blockers are
+/// gone via `(not (blocker (name ?n)))`.
 ///
-/// Total: N+1 rule firings.  Each blocker retraction updates the negative
-/// node's blocker map.  If removal cost is O(`remaining_blockers`), total
-/// is O(N^2/2).  If O(1) per removal, total is O(N).
+/// Total: N+1 rule firings.  The first blocker decides about the signal,
+/// so only its retraction, the last one, has the node look for another.
+/// The others do not touch the node.  If each of them went through the
+/// remaining blockers, the total would be O(N^2/2) instead of O(N).
 ///
 /// It exercises:
 ///
 /// - `not` with a join test (blocker name matches signal name)
-/// - Negative node blocker map at scale
+/// - Many facts that match a negated pattern but decide nothing
 /// - Retraction through negative nodes
 /// - Agenda management with N initial activations
 fn generate_negation_source(n_blockers: usize) -> String {

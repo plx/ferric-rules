@@ -12,7 +12,7 @@ regressions, and they rarely show up in a small test.
   - `FxHashMap` / `FxHashSet` / `SlotMap` iteration order;
   - raw `TokenId` / `FactId` comparisons.
 
-  Use timestamps, `ActivationSeq`, `block_order`, `TokenStore::birth`, beta
+  Use timestamps, `ActivationSeq`, `Decision::order`, `TokenStore::birth`, beta
   `NodeId` or `OrderedSet`. A birth alone does not tell when a node below the token has
   got it, which decides about the order of a retraction (`rete/copies.rs`).
   FxHash is stable run to run, so this does not show up as flakiness. It shows
@@ -24,9 +24,10 @@ regressions, and they rarely show up in a small test.
 
 - **Indexed and scan paths agree.** `collect_candidate_facts` and
   `indexed_parent_tokens` (`rete.rs`) switch to a hash index at
-  `INDEX_SCAN_THRESHOLD` (16). Both paths must return the same candidates in the
+  `INDEX_SCAN_THRESHOLD` (16). A search of a negative or exists node uses one from two
+  facts on (`facts_to_search`). All paths must find the same matches in the
   same order: alpha oldest-first, beta newest-first or in the node's
-  `LateOrder`. A change to
+  `LateOrder`. With several equalities, the shortest bucket is taken. A change to
   `values_join_eq`, `AtomKey` or `AtomKey::from_value` must keep "join `Equal` ⇔
   equal `AtomKey`" true; the Kani index lemma in `rete/kani_proofs.rs` states
   it. Otherwise results change only once a memory holds 16 or more entries.
@@ -47,7 +48,9 @@ regressions, and they rarely show up in a small test.
   nodes that a match enters in one turn, that a partial match enters, or that look for a
   replacement of a retracted match. If a fact can be split in several ways, that goes for
   each split that matches (`ComparedMatches`, `FoundSplits`, `FurtherSplits`), because
-  finding them takes a search. A path that compares for each node on its own takes
+  finding them takes a search. What a match has decided about at all of these nodes is
+  left out, and a search goes on only as far as one of them needs. A path that compares
+  for each node on its own takes
   facts x rules. The results are only good as long as neither the facts nor the memory
   before the nodes change, which depends on the order in which nodes are entered.
   The tests of these nodes mostly read the same values too, so `Viewed`
@@ -108,7 +111,7 @@ regressions, and they rarely show up in a small test.
   variable map, node budget) runs before the network is mutated. A new `?` or
   early error return after node construction has started can leave a half-built
   network behind.
-- **No counter wraparound.** `ActivationSeq`, `block_order`, timestamps and node
+- **No counter wraparound.** `ActivationSeq`, `allocate_block_order`, timestamps and node
   IDs use checked arithmetic. On exhaustion each one either rebases every live
   holder, suspended ones included, or panics with a documented message. The clock of the
   tokens (`TokenStore::tick`) and the ranks of `NccMemory` count up from 0 in steps of
@@ -124,8 +127,8 @@ regressions, and they rarely show up in a small test.
   It must also be covered by `validate_consistency`. Existing holders show the
   scale: agenda indexes, the terminals of the rules, beta variable indexes,
   `late_orders`, token births and entries,
-  negative/exists maps (with `block_order` and `support_order`) and the parents,
-  groups and holding results of NCC memories.
+  the decisions, lists and pass-throughs of match memories (`match_memory.rs`), and
+  the parents, groups and holding results of NCC memories.
 - **Snapshot state is untrusted input** (`snapshot.rs`).
   - A new field that is not derived, marked `serde(skip)` or given a silent
     `serde(default)`, loses data on restore.
@@ -145,6 +148,11 @@ regressions, and they rarely show up in a small test.
     (membership, order, no empty buckets). Otherwise `Engine::serialize`, which
     restores an engine from its bytes before it returns them, fails,
     and a live engine cannot be saved at all.
+  - Matching spreads its work over the life of an engine, so repeating it can take far more
+    than the allowance, and then the engine cannot be saved. Where each partial match
+    waits for a greater value than its own, the search up to the match that decides takes
+    N²/2 comparisons. So a decision has to be a match, but whether it is the first one is
+    only checked as far as `MAX_FIRST_MATCH_WORK` reaches.
 - **`AgendaKey` / `StrategyOrd` field order is semantics** (`agenda.rs`, derived
   `Ord`). Reordering fields, inserting one before `seq`, or ending the key on
   anything but the unique `seq` changes firing order. These types are also
@@ -166,10 +174,11 @@ regressions, and they rarely show up in a small test.
 - **The limit on partial matches.** Tokens and activations are only created after
   `admits_partial_match`, in `store_token` and at terminals. Any number of rules can
   share the parent of a node, so whatever the node keeps for the parent's tokens has
-  to count as well: the facts that a negative or exists memory lists, and the
+  to count as well: the decisions of a `MatchMemory`, one for a token, and the
   partial matches and results in an `NccMemory`. A partial match counts once there,
   whether it is open, held or barred, so a result that takes over what another one
-  held changes nothing. These are only added after `admits_listed_facts`, and
+  held changes nothing, and neither does a fact that takes over a decision. These are
+  only added after `admits_listed_fact`, and
   `release_listed_facts` follows every way in which they go; `validate_consistency`
   compares the count. A `LateOrder` does not count. It has a fixed size, and only the
   installation of a rule adds one. When either check refuses, the network drops all
@@ -183,11 +192,12 @@ regressions, and they rarely show up in a small test.
   have found nothing, which is false: a `not` would let its token through. What
   follows from a search must therefore pass `admits_partial_match` or `must_stop`
   before it stores anything or has the host evaluate a condition (`run_checks`,
-  `test_in_host` and `run_host_tests` ask for all conditions), and every operation of
-  `NetworkDrive` that can search ends with `must_stop`. A join that compares nothing
-  takes all partial matches without a loop that asks, so while there is a limit a kept
-  split is compared nevertheless (`uncompared_after`). The count must not depend on time,
-  addresses or hash order. Without a limit each attempt costs one branch.
+  `test_in_host` and `run_host_tests` ask for all conditions). `settle_decision` asks
+  between the search for the next match and the release of the partial match. Every
+  operation of `NetworkDrive` that can search ends with `must_stop`. A join that compares
+  nothing takes all partial matches without a loop that asks, so while there is a limit a
+  kept split is compared nevertheless (`uncompared_after`). The count must not depend on
+  time, addresses or hash order. Without a limit each attempt costs one branch.
 - **Equal keys mean equal tests.** Rules share a node by its `NodeKey` (`compiler.rs`),
   whose `matching` holds the tests of a join as CLIPS builds them
   (`CompilablePattern::join_key`). That does not say how a test runs, so its form,
@@ -250,12 +260,20 @@ regressions, and they rarely show up in a small test.
 - **Proof obligations.** If the PR changes a function that a Verus model cites
   or a Kani harness exercises, the root file's formal-verification rules apply.
   Run `grep -n '<file>.rs' verification/verus/*.rs` to find the models.
+- **One match decides.** A negative or exists node finds the first match and nothing
+  more, on whichever side something arrives (`rete/search.rs`). A new path that
+  compares facts behind it, or that compares a decided partial match with a new fact
+  although no node that compares alike needs it, evaluates tests that CLIPS does not and
+  makes the work quadratic. When the fact goes,
+  the search goes on behind it: `Candidates` are read before the fact leaves the alpha
+  memory and its indexes. `rete/search_tests.rs` checks that no pair is compared twice.
 - **Memory caller protocol.** The Verus memory models assume preconditions that
   `rete.rs` enforces, not the memories themselves. They are listed under "Caller
-  protocol" in `verification/verus/negative_memory.rs`, `exists_memory.rs` and
+  protocol" in `verification/verus/match_memory.rs` and
   `ncc_memory.rs`, and in the abstractions of `beta_memory.rs`. For example:
-  `remove_unblocked` before `add_blocker`, a fresh `allocate_block_order` value
-  for each new block order, `set_satisfied` only after `add_support`, a token's
+  a decision is recorded before the partial match is passed on, and before
+  `take_passed` and the cascade that follows it; a fresh `allocate_block_order` value
+  for each `Decision`, also for one that replaces another; a token's
   own group key when it enters an `NccMemory`, `release_next` for every
   result that held matches, until it returns none, and what the token store holds for
   a token passed to `insert_indexed` / `remove_indexed`, so a token leaves the store

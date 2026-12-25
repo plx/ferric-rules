@@ -1016,3 +1016,21 @@ fn leading_negations_are_blocked_in_order_before_priming() {
         assert_eq!(network.rules(), [rule]);
     }
 }
+
+/// A fact that comes before the priming blocks a leading negation at once, but in the order
+/// in which it is released, the negation comes where the reset has primed it.
+#[test]
+fn a_leading_negation_that_is_blocked_before_priming_takes_its_turn_there() {
+    let mut network = Network::new(ConflictResolutionStrategy::Breadth);
+    let [a, b] = ["a", "b"].map(|relation| network.pattern(relation, false));
+    network.install_conditions(1, &[negated(&a)]);
+    network.install_conditions(2, &[negated(&b), negated(&a)]);
+    network.host.facts = crate::FactBase::new();
+    network.host.drive().clear_matches();
+    let fact = network.assert("a", &[]);
+    // The newest negation comes first, so the second rule is blocked before the first one.
+    network.host.drive().prime_cleared();
+    assert!(network.rules().is_empty());
+    network.retract(fact);
+    assert_eq!(network.rules(), [1, 2]);
+}

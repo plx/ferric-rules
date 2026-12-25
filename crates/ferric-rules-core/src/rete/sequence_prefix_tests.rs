@@ -112,7 +112,7 @@ fn assert_equivalent(
         assert!(split_matches(&split, parent, tests, plan));
     }
     assert_eq!(
-        any_split_matches(fact, parent, tests, plan, &UNLIMITED),
+        first_split(fact, parent, tests, plan, &UNLIMITED).is_some(),
         !expected.is_empty()
     );
     expected.into_iter().map(|(lengths, _)| lengths).collect()

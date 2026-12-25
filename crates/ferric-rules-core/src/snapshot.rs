@@ -320,12 +320,15 @@ impl FactBase {
 }
 
 use crate::alpha::{AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNode, ConstantTestType};
-use crate::beta::{BetaNode, JoinTest, JoinTestType, RuleId, RuleVariables};
+use crate::beta::{BetaNode, JoinTest, JoinTestType, MatchTests, RuleId, RuleVariables};
 use crate::binding::{BoundField, BoundSlots, VarId, VarMap};
 use crate::fact_values::ValuePlace;
+use crate::match_memory::{Decision, MatchMemory};
 use crate::rete::ReteNetwork;
+use crate::rete::SplitLengths;
 use crate::sequence::{SequencePattern, SplitEvent, SplitView};
 use crate::token::{HeldValues, NodeId, TestValues, TokenId};
+use smallvec::SmallVec;
 use std::ops::ControlFlow;
 
 // Source compilation allows 64 total condition nodes and 64 alpha value tests,
@@ -340,6 +343,11 @@ const MAX_BETA_PATH_NODES: usize = 66;
 // dependency bound, separate from source syntax and the beta parent path.
 const MAX_COMPILED_NCC_DEPTH: usize = 8;
 const MAX_VALIDATION_WORK: usize = 10_000_000;
+/// The part of the validation that asks whether a deciding match is the first one ends here
+/// without an error. An engine spreads this search over its life, so it can take much longer
+/// than all the rest. Only altered bytes name a later match. Its condition then overlooks the
+/// facts before it, as it can where a test CE had a say, and nothing else goes wrong.
+const MAX_FIRST_MATCH_WORK: usize = 1_000_000;
 /// Snapshots leave out what partial matches hold of their facts. That can be much more than
 /// their own size, since any number of partial matches can hold a part of the same fact.
 const MAX_RESTORED_BYTES: usize = 64 * 1024 * 1024;
@@ -556,6 +564,17 @@ fn any_sequence_match(
     sequence: &SequencePattern,
     work: &mut Work,
 ) -> Result<bool, SnapshotValidationError> {
+    Ok(first_sequence_match(fact, parent, tests, sequence, work)?.is_some())
+}
+
+/// The capture lengths of the first split that matches.
+fn first_sequence_match(
+    fact: &Fact,
+    parent: &impl HeldValues,
+    tests: &[JoinTest],
+    sequence: &SequencePattern,
+    work: &mut Work,
+) -> Result<Option<SplitLengths>, SnapshotValidationError> {
     let value_cost = fact_value_cost(fact, work)?;
     let split_cost = split_cost(sequence, tests);
     let copy_cost = value_cost.saturating_mul(2);
@@ -582,7 +601,7 @@ fn any_sequence_match(
                 SplitEvent::Step => (step_cost, ControlFlow::Continue(())),
                 SplitEvent::Match(split) => (
                     if split.copied_capture() { copy_cost } else { 0 },
-                    ControlFlow::Break(Ok(true)),
+                    ControlFlow::Break(Ok(Some(split.lengths.clone()))),
                 ),
             };
             match work.spend(compared.take().saturating_add(cost)) {
@@ -593,7 +612,7 @@ fn any_sequence_match(
     );
     match search {
         ControlFlow::Break(result) => result,
-        ControlFlow::Continue(()) => work.spend(compared.take()).map(|()| false),
+        ControlFlow::Continue(()) => work.spend(compared.take()).map(|()| None),
     }
 }
 
@@ -774,6 +793,258 @@ struct Comparisons<'n> {
     sequence: Option<&'n SequencePattern>,
 }
 
+/// What the check of a negative or exists node needs to know about it.
+struct DecidingNode<'n> {
+    id: NodeId,
+    memory: &'n MatchMemory,
+    negative: bool,
+    /// Whether a decision says which of several matches of its fact it is.
+    choices: bool,
+    /// What the host evaluates here.
+    tests: Option<&'n MatchTests>,
+    /// Whether a reset has yet to come here.
+    unprimed: bool,
+    /// How many partial matches have a decision, and how many pass.
+    decided: usize,
+    passed: usize,
+}
+
+impl DecidingNode<'_> {
+    fn has_test_after(&self) -> bool {
+        self.tests.is_some_and(|tests| tests.passing.is_some())
+    }
+}
+
+/// A match of a fact with one partial match: how the fact is split, and the outcome of the
+/// comparisons.
+type FoundMatch = (FactId, Option<SplitLengths>, TestOutcome);
+
+/// One way to split a fact, unless there is only one, and whether it matches.
+type CheckedSplit = (FactId, Option<Box<[usize]>>, bool);
+
+/// The matches that a search from the start finds for one partial match, as far as they
+/// have been needed.
+struct FirstMatches<'n> {
+    comparisons: &'n Comparisons<'n>,
+    alpha: &'n AlphaMemory,
+    held: TestValues<'n>,
+    facts: &'n FactBase,
+    /// Those for which the comparisons have not failed.
+    found: SmallVec<[FoundMatch; 1]>,
+    /// The facts that come next, once the search has begun.
+    candidates: Option<crate::ordered_set::Iter<'n, FactId>>,
+    has_begun: bool,
+    /// The fact that the search is at and the place of its next split, if a walk has kept
+    /// its splits. Otherwise the search has yet to compare the fact.
+    current: Option<(FactId, usize)>,
+    /// What has decided by a fact that the pattern splits, and whether that is a match.
+    decided: SmallVec<[CheckedSplit; 1]>,
+}
+
+impl<'n> FirstMatches<'n> {
+    fn new(
+        comparisons: &'n Comparisons<'n>,
+        alpha: &'n AlphaMemory,
+        held: TestValues<'n>,
+        facts: &'n FactBase,
+    ) -> Self {
+        Self {
+            comparisons,
+            alpha,
+            held,
+            facts,
+            found: SmallVec::new(),
+            candidates: None,
+            has_begun: false,
+            current: None,
+            decided: SmallVec::new(),
+        }
+    }
+
+    fn fact(&self, id: FactId) -> Result<&'n Fact, SnapshotValidationError> {
+        let entry = self.facts.get(id).ok_or("missing conditional fact")?;
+        Ok(&entry.fact)
+    }
+
+    /// The splits of a fact that a walk has kept.
+    fn kept(&self, id: FactId) -> Option<&'n [SplitLengths]> {
+        let walk = self.alpha.walk.as_ref()?;
+        walk.splits.get(&id).map(SmallVec::as_slice)
+    }
+
+    fn compare_split(
+        &self,
+        fact: &Fact,
+        lengths: &SplitLengths,
+        work: &mut Work,
+    ) -> Result<TestOutcome, SnapshotValidationError> {
+        let Comparisons {
+            tests, sequence, ..
+        } = self.comparisons;
+        let width = sequence.map_or(0, SequencePattern::logical_width);
+        work.spend(1 + tests.len() + width)?;
+        let view = sequence.and_then(|plan| plan.project(fact, lengths));
+        let view = view.ok_or("invalid sequence capture lengths")?;
+        Ok(crate::rete::check_split_join(&view, &self.held, tests))
+    }
+
+    /// The match at a place among those that the search finds.
+    fn get(
+        &mut self,
+        place: usize,
+        work: &mut Work,
+    ) -> Result<Option<&FoundMatch>, SnapshotValidationError> {
+        while self.found.len() <= place {
+            if !std::mem::replace(&mut self.has_begun, true) {
+                let tests = self.comparisons.tests;
+                let tests = crate::rete::indexable_tests(tests, self.comparisons.sequence);
+                let (facts, _) = crate::rete::facts_to_search(self.alpha, tests, &self.held);
+                self.candidates = facts.map(OrderedSet::iter);
+            }
+            let current = self.current;
+            let next = || Some((self.candidates.as_mut()?.next().copied()?, 0));
+            let Some((id, split)) = current.or_else(next) else {
+                return Ok(None);
+            };
+            // If the work ends here, the search can go on with other work.
+            self.current = Some((id, split));
+            let fact = self.fact(id)?;
+            let mut after = None;
+            let (lengths, outcome) = if let Some(kept) = self.kept(id) {
+                let Some(lengths) = kept.get(split) else {
+                    self.current = None;
+                    continue;
+                };
+                after = Some((id, split + 1));
+                (
+                    Some(lengths.clone()),
+                    self.compare_split(fact, lengths, work)?,
+                )
+            } else if let Some(plan) = self.comparisons.sequence {
+                let tests = self.comparisons.tests;
+                let first = first_sequence_match(fact, &self.held, tests, plan, work)?;
+                let outcome = first.is_some().into();
+                (first, outcome)
+            } else {
+                let tests = self.comparisons.tests;
+                work.spend(1 + tests.len())?;
+                (None, crate::rete::check_join(fact, &self.held, tests))
+            };
+            self.current = after;
+            if outcome != TestOutcome::Fail {
+                self.found.push((id, lengths, outcome));
+            }
+        }
+        Ok(self.found.get(place))
+    }
+
+    /// Check that a decision is the first match, or that there is none without a decision.
+    /// An error may have been passed over unless it blocks.
+    fn validate_first(
+        &mut self,
+        decision: Option<&Decision>,
+        choices: bool,
+        errors_block: bool,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        let mut place = 0;
+        while let Some((fact, lengths, outcome)) = self.get(place, work)? {
+            let split = lengths.as_deref().filter(|_| choices);
+            if decision.is_some_and(|it| it.fact == *fact && it.split.as_deref() == split) {
+                return Ok(());
+            }
+            require!(
+                *outcome == TestOutcome::Error && !errors_block,
+                "partial match lacks the match that decides about it"
+            );
+            place += 1;
+        }
+        require!(
+            decision.is_none(),
+            "partial match is decided by a fact that does not match it"
+        );
+        Ok(())
+    }
+
+    /// Check that a decision is some match. If a test CE behind the condition has failed for
+    /// the first split of a fact, a later one can have decided.
+    fn validate_match(
+        &mut self,
+        decision: &Decision,
+        choices: bool,
+        work: &mut Work,
+    ) -> Result<(), SnapshotValidationError> {
+        let id = decision.fact;
+        require!(
+            self.alpha.contains(id),
+            "partial match is decided by a foreign fact"
+        );
+        let fact = self.fact(id)?;
+        let split = decision.split.as_deref();
+        require!(
+            split.is_some() == choices,
+            "decision lacks the split of its fact, or names one that is not needed"
+        );
+        let matches = if let Some(kept) = self.kept(id) {
+            let is_split = |lengths: &SplitLengths| split.map_or(true, |it| *it == lengths[..]);
+            let place = kept.iter().position(is_split);
+            // It is mostly the first of many.
+            work.spend(place.map_or(kept.len(), |place| place + 1))?;
+            match place.and_then(|place| kept.get(place)) {
+                Some(lengths) => self.compare_split(fact, lengths, work)? != TestOutcome::Fail,
+                None => false,
+            }
+        } else if let Some(plan) = self.comparisons.sequence {
+            // Nodes alike have mostly decided by the same match.
+            let is_known =
+                |(other, lengths, _): &CheckedSplit| *other == id && lengths.as_deref() == split;
+            let known = self.decided.iter().position(is_known);
+            work.spend(1 + known.unwrap_or(self.decided.len()))?;
+            if let Some(known) = known {
+                self.decided[known].2
+            } else {
+                let matches = match split {
+                    Some(lengths) => self.is_match(fact, lengths, plan, work)?,
+                    None => {
+                        any_sequence_match(fact, &self.held, self.comparisons.tests, plan, work)?
+                    }
+                };
+                self.decided.push((id, decision.split.clone(), matches));
+                matches
+            }
+        } else {
+            let tests = self.comparisons.tests;
+            work.spend(1 + tests.len())?;
+            crate::rete::check_join(fact, &self.held, tests) != TestOutcome::Fail
+        };
+        require!(
+            matches,
+            "partial match is decided by a fact that does not match it"
+        );
+        Ok(())
+    }
+
+    /// Whether one way to split a fact passes the tests of the pattern and the comparisons.
+    fn is_match(
+        &self,
+        fact: &Fact,
+        lengths: &[usize],
+        plan: &SequencePattern,
+        work: &mut Work,
+    ) -> Result<bool, SnapshotValidationError> {
+        let tests = self.comparisons.tests;
+        work.spend(split_cost(plan, tests))?;
+        let view = plan.project(fact, lengths);
+        let view = view.ok_or("invalid sequence capture lengths")?;
+        let matches = crate::rete::split_matches(&view, &self.held, tests, plan);
+        if view.copied_capture() {
+            let copied = fact_value_cost(fact, work)?.saturating_mul(2);
+            work.spend(copied)?;
+        }
+        Ok(matches)
+    }
+}
+
 /// The nodes of a network by their place in a walk that goes through everything
 /// below a node before it leaves the node.
 struct NodePlaces(rustc_hash::FxHashMap<NodeId, (usize, usize)>);
@@ -918,8 +1189,7 @@ impl ReteNetwork {
             "missing beta root"
         );
         let mut owned_memories = rustc_hash::FxHashSet::default();
-        let mut owned_negative = rustc_hash::FxHashSet::default();
-        let mut owned_exists = rustc_hash::FxHashSet::default();
+        let mut owned_matches = rustc_hash::FxHashSet::default();
         let mut owned_ncc = rustc_hash::FxHashSet::default();
         for (&id, node) in &self.beta.nodes {
             work.step()?;
@@ -988,17 +1258,17 @@ impl ReteNetwork {
                     sequence: Some(sequence),
                     alpha_memory,
                     tests,
-                    search,
+                    match_tests,
                     ..
                 }
                 | BetaNode::Exists {
                     sequence: Some(sequence),
                     alpha_memory,
                     tests,
-                    search,
+                    match_tests,
                     ..
                 } => {
-                    let bindings = search.as_deref().map(|search| &search.bindings);
+                    let bindings = match_tests.as_deref().map(|it| &it.bindings);
                     validate_sequence_plan(sequence, tests, bindings, symbols, &mut work)?;
                     let entry = alpha_entries
                         .get(alpha_memory)
@@ -1018,11 +1288,21 @@ impl ReteNetwork {
                 );
             }
             match node {
-                BetaNode::Negative { neg_memory, .. } => {
-                    require!(owned_negative.insert(*neg_memory), "shared negative memory");
+                BetaNode::Negative {
+                    matches,
+                    match_tests,
+                    ..
                 }
-                BetaNode::Exists { exists_memory, .. } => {
-                    require!(owned_exists.insert(*exists_memory), "shared exists memory");
+                | BetaNode::Exists {
+                    matches,
+                    match_tests,
+                    ..
+                } => {
+                    require!(owned_matches.insert(*matches), "shared match memory");
+                    require!(
+                        match_tests.is_none() || node.host_tests().next().is_some(),
+                        "node prepared for tests that it does not have"
+                    );
                 }
                 BetaNode::Ncc { ncc_memory, .. } => {
                     require!(owned_ncc.insert(*ncc_memory), "shared NCC memory");
@@ -1049,13 +1329,12 @@ impl ReteNetwork {
             }
         }
         require_eq!(owned_memories.len(), self.beta.memories.len());
-        require_eq!(owned_negative.len(), self.beta.neg_memories.len());
-        require_eq!(owned_exists.len(), self.beta.exists_memories.len());
+        require_eq!(owned_matches.len(), self.beta.match_memories.len());
         require_eq!(owned_ncc.len(), self.beta.ncc_memories.len());
         for (index, memory) in self.beta.memories.iter().enumerate() {
             require_eq!(memory.id.0 as usize, index);
         }
-        for (index, memory) in self.beta.neg_memories.iter().enumerate() {
+        for (index, memory) in self.beta.match_memories.iter().enumerate() {
             require_eq!(memory.id.0 as usize, index);
             memory.validate_consistency()?;
         }
@@ -1063,22 +1342,14 @@ impl ReteNetwork {
             require_eq!(memory.id.0 as usize, index);
             memory.validate_consistency()?;
         }
-        for (index, memory) in self.beta.exists_memories.iter().enumerate() {
-            require_eq!(memory.id.0 as usize, index);
-            memory.validate_consistency()?;
-        }
         require_eq!(self.beta.next_memory_id as usize, self.beta.memories.len());
         require_eq!(
-            self.beta.next_neg_memory_id as usize,
-            self.beta.neg_memories.len()
+            self.beta.next_match_memory_id as usize,
+            self.beta.match_memories.len()
         );
         require_eq!(
             self.beta.next_ncc_memory_id as usize,
             self.beta.ncc_memories.len()
-        );
-        require_eq!(
-            self.beta.next_exists_memory_id as usize,
-            self.beta.exists_memories.len()
         );
         self.validate_test_owners(&mut work)?;
         self.validate_pattern_nodes(facts, &alpha_entries, symbols, &mut work)?;
@@ -1347,7 +1618,7 @@ impl ReteNetwork {
         };
         let own = match node {
             BetaNode::Join { bindings, .. } => Some(&**bindings),
-            _ => node.search().map(|search| &search.bindings),
+            _ => node.match_tests().map(|tests| &tests.bindings),
         };
         let bound_here = |field: BoundField| {
             field.node == id && own.is_some_and(|bindings| bindings.has(field.index))
@@ -1393,7 +1664,7 @@ impl ReteNetwork {
         }
         for tests in node.host_tests() {
             require!(!tests.owners.is_empty(), "host tests without a rule");
-            let passing = node.search().and_then(|search| search.passing.as_ref());
+            let passing = node.match_tests().and_then(|it| it.passing.as_ref());
             let passing = passing.is_some_and(|passing| std::ptr::eq(passing, tests));
             let bound: &dyn Fn(BoundField) -> bool = if passing { &bound } else { &bound_here };
             for owner in &tests.owners {
@@ -1586,31 +1857,28 @@ impl ReteNetwork {
                 .validate()?;
             }
             for subscriber in &node.subscribers {
-                let (read, plan, searches) = match self.beta.nodes.get(subscriber) {
-                    Some(BetaNode::Join {
-                        alpha_memory,
-                        sequence,
+                let Some(
+                    BetaNode::Join {
+                        alpha_memory: read,
+                        sequence: plan,
                         ..
-                    }) => (alpha_memory, sequence, true),
-                    Some(
-                        BetaNode::Negative {
-                            alpha_memory,
-                            sequence,
-                            search,
-                            ..
-                        }
-                        | BetaNode::Exists {
-                            alpha_memory,
-                            sequence,
-                            search,
-                            ..
-                        },
-                    ) => (alpha_memory, sequence, search.is_some()),
-                    _ => return Err("pattern node enters a foreign node".into()),
+                    }
+                    | BetaNode::Negative {
+                        alpha_memory: read,
+                        sequence: plan,
+                        ..
+                    }
+                    | BetaNode::Exists {
+                        alpha_memory: read,
+                        sequence: plan,
+                        ..
+                    },
+                ) = self.beta.nodes.get(subscriber)
+                else {
+                    return Err("pattern node enters a foreign node".into());
                 };
                 require!(
-                    *read != memory.id
-                        || (plan.as_deref() == sequence && (searches || plan.is_none())),
+                    *read != memory.id || plan.as_deref() == sequence,
                     "node reads the splits of another walked pattern"
                 );
             }
@@ -1986,36 +2254,15 @@ impl ReteNetwork {
         let mut alike = rustc_hash::FxHashMap::<Comparisons<'_>, Vec<NodeId>>::default();
         let mut groups = rustc_hash::FxHashMap::default();
         for (&node_id, node) in &self.beta.nodes {
-            if let Some(search) = node.search() {
-                self.validate_search(node_id, node, search, facts, work)?;
-                continue;
-            }
             match node {
                 BetaNode::Negative {
                     parent,
                     alpha_memory,
                     tests,
                     sequence,
-                    neg_memory,
                     ..
-                } => {
-                    if self.unprimed.contains(&node_id) {
-                        let memory = self
-                            .beta
-                            .get_neg_memory(*neg_memory)
-                            .ok_or("missing negative memory")?;
-                        require!(memory.is_empty(), "unprimed negative node holds a match");
-                        continue;
-                    }
-                    let comparisons = Comparisons {
-                        parent: *parent,
-                        alpha_memory: *alpha_memory,
-                        tests,
-                        sequence: sequence.as_deref(),
-                    };
-                    alike.entry(comparisons).or_default().push(node_id);
                 }
-                BetaNode::Exists {
+                | BetaNode::Exists {
                     parent,
                     alpha_memory,
                     tests,
@@ -2037,163 +2284,9 @@ impl ReteNetwork {
                 _ => {}
             }
         }
+        let mut first = Work(MAX_FIRST_MATCH_WORK);
         for (comparisons, nodes) in alike {
-            self.validate_listed_matches(&comparisons, &nodes, facts, work)?;
-        }
-        Ok(())
-    }
-
-    /// Check what negative and exists nodes that compare alike list for the partial
-    /// matches before them.
-    fn validate_listed_matches(
-        &self,
-        comparisons: &Comparisons<'_>,
-        nodes: &[NodeId],
-        facts: &FactBase,
-        work: &mut Work,
-    ) -> Result<(), SnapshotValidationError> {
-        let &Comparisons {
-            parent,
-            alpha_memory,
-            tests,
-            sequence,
-        } = comparisons;
-        let upstream = self
-            .beta
-            .memory_id_for_node(parent)
-            .and_then(|id| self.beta.get_memory(id))
-            .ok_or("missing conditional parent memory")?;
-        let alpha = self
-            .alpha
-            .get_memory(alpha_memory)
-            .ok_or("missing conditional alpha memory")?;
-        let mut supported = 0;
-        for parent in upstream.iter() {
-            let held = self
-                .token_store
-                .values_for_tests(parent)
-                .ok_or("missing conditional parent token")?;
-            let mut matches = rustc_hash::FxHashSet::default();
-            for fact in crate::rete::collect_candidate_facts(
-                alpha,
-                crate::rete::indexable_tests(tests, sequence),
-                &held,
-            ) {
-                let fact_value = &facts.get(fact).ok_or("missing conditional fact")?.fact;
-                // A fact counts once, through any matching split.
-                let supports = if let Some(sequence) = sequence {
-                    any_sequence_match(fact_value, &held, tests, sequence, work)?
-                } else {
-                    work.spend(tests.len() + 1)?;
-                    crate::rete::evaluate_join(fact_value, &held, tests)
-                };
-                if supports {
-                    matches.insert(fact);
-                }
-            }
-            supported += usize::from(!matches.is_empty());
-            for &node in nodes {
-                self.validate_listed_match(node, parent, &matches, facts, work)?;
-            }
-        }
-        for &node in nodes {
-            work.step()?;
-            let output = self
-                .beta
-                .memory_id_for_node(node)
-                .and_then(|id| self.beta.get_memory(id))
-                .ok_or("missing conditional output memory")?;
-            match self.beta.nodes.get(&node) {
-                Some(BetaNode::Negative { neg_memory, .. }) => {
-                    let memory = self
-                        .beta
-                        .get_neg_memory(*neg_memory)
-                        .ok_or("missing negative memory")?;
-                    require_eq!(
-                        upstream.len(),
-                        memory.blocked.len() + memory.unblocked.len()
-                    );
-                    require!(memory.barred.is_none(), "match is barred without a test CE");
-                    require_eq!(output.len(), memory.unblocked.len());
-                }
-                Some(BetaNode::Exists { exists_memory, .. }) => {
-                    let memory = self
-                        .beta
-                        .get_exists_memory(*exists_memory)
-                        .ok_or("missing exists memory")?;
-                    require_eq!(supported, memory.support.len());
-                    require_eq!(output.len(), memory.satisfied.len());
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    /// Check what one negative or exists node lists for a partial match, which these
-    /// facts match.
-    fn validate_listed_match(
-        &self,
-        node: NodeId,
-        parent: crate::token::TokenId,
-        matches: &rustc_hash::FxHashSet<FactId>,
-        facts: &FactBase,
-        work: &mut Work,
-    ) -> Result<(), SnapshotValidationError> {
-        work.step()?;
-        match self.beta.nodes.get(&node) {
-            Some(BetaNode::Negative { neg_memory, .. }) => {
-                let memory = self
-                    .beta
-                    .get_neg_memory(*neg_memory)
-                    .ok_or("missing negative memory")?;
-                if matches.is_empty() {
-                    let passthrough = memory
-                        .unblocked
-                        .get(&parent)
-                        .ok_or("negative parent missing pass-through")?;
-                    require!(
-                        !memory.blocked.contains_key(&parent),
-                        "negative parent both blocked and unblocked"
-                    );
-                    self.validate_passthrough(parent, *passthrough, node)?;
-                } else {
-                    let blockers = memory
-                        .blocked
-                        .get(&parent)
-                        .ok_or("incomplete negative blocker membership")?;
-                    validate_listed_facts(blockers, matches, facts, work)?;
-                    require!(
-                        !memory.unblocked.contains_key(&parent),
-                        "blocked negative parent has pass-through"
-                    );
-                }
-            }
-            Some(BetaNode::Exists { exists_memory, .. }) => {
-                let memory = self
-                    .beta
-                    .get_exists_memory(*exists_memory)
-                    .ok_or("missing exists memory")?;
-                if matches.is_empty() {
-                    require!(
-                        !memory.support.contains_key(&parent)
-                            && !memory.satisfied.contains_key(&parent),
-                        "unsupported exists parent retained"
-                    );
-                } else {
-                    let supports = memory
-                        .support
-                        .get(&parent)
-                        .ok_or("incomplete exists support membership")?;
-                    validate_listed_facts(supports, matches, facts, work)?;
-                    let passthrough = memory
-                        .satisfied
-                        .get(&parent)
-                        .ok_or("exists parent missing pass-through")?;
-                    self.validate_passthrough(parent, *passthrough, node)?;
-                }
-            }
-            _ => {}
+            self.validate_decisions(&comparisons, &nodes, facts, work, &mut first)?;
         }
         Ok(())
     }
@@ -2566,197 +2659,119 @@ impl ReteNetwork {
         Ok(reads)
     }
 
-    /// A node that searches keeps one match for each partial match it blocks or
-    /// supports. A condition of the host cannot be evaluated again, and where
-    /// there is one, a search may have failed for any fact. The same goes for test
-    /// CEs after the condition, which can also keep back a partial match that no
-    /// fact decides about.
-    #[allow(clippy::too_many_lines)]
-    fn validate_search(
+    /// Check what negative and exists nodes that compare alike have decided. A partial match
+    /// has the match that a search from the start finds for it, which is checked as far as
+    /// `first_match_work` reaches. A condition of the host cannot be evaluated again, and
+    /// where there is one, a search may have failed for any fact. The same goes for test CEs
+    /// after the condition, which can also keep back a partial match that no fact decides
+    /// about.
+    fn validate_decisions(
         &self,
-        node_id: NodeId,
-        node: &BetaNode,
-        search: &crate::beta::MatchSearch,
+        comparisons: &Comparisons<'_>,
+        nodes: &[NodeId],
         facts: &FactBase,
         work: &mut Work,
+        first_match_work: &mut Work,
     ) -> Result<(), SnapshotValidationError> {
-        let (BetaNode::Negative {
-            parent,
-            alpha_memory,
-            tests,
-            sequence,
-            ..
-        }
-        | BetaNode::Exists {
-            parent,
-            alpha_memory,
-            tests,
-            sequence,
-            ..
-        }) = node
-        else {
-            return Ok(());
-        };
-        let sequence = sequence.as_deref();
         let upstream = self
             .beta
-            .memory_id_for_node(*parent)
+            .memory_id_for_node(comparisons.parent)
             .and_then(|id| self.beta.get_memory(id))
             .ok_or("missing conditional parent memory")?;
-        let barred = match node {
-            BetaNode::Negative { neg_memory, .. } => {
-                let memory = self.beta.get_neg_memory(*neg_memory);
-                memory.and_then(|memory| memory.barred)
-            }
-            _ => None,
-        };
-        // Only a reset does that, to conditions that start a rule.
-        require!(
-            barred.map_or(true, |barred| {
-                *parent == self.beta.root_id
-                    && search.passing.is_some()
-                    && !self.unprimed.contains(&node_id)
-                    && upstream.contains(barred)
-            }),
-            "match is barred without a leading test CE that failed"
-        );
         let alpha = self
             .alpha
-            .get_memory(*alpha_memory)
+            .get_memory(comparisons.alpha_memory)
             .ok_or("missing conditional alpha memory")?;
-        let cost = 1 + tests.len() + sequence.map_or(0, SequencePattern::logical_width);
-        // Whether a fact can decide about a partial match, and whether it must.
-        let mut outcome = |held: &TestValues<'_>, id| {
-            let fact = &facts.get(id).ok_or("missing conditional fact")?.fact;
-            let mut errs = false;
-            let splits = alpha.walk.as_ref().and_then(|walk| walk.splits.get(&id));
-            for lengths in splits.into_iter().flatten() {
-                work.spend(cost)?;
-                let view = sequence
-                    .and_then(|plan| plan.project(fact, lengths))
-                    .ok_or("invalid sequence capture lengths")?;
-                match crate::rete::check_split_join(&view, held, tests) {
-                    TestOutcome::Pass => return Ok(TestOutcome::Pass),
-                    outcome => errs |= outcome == TestOutcome::Error,
-                }
-            }
-            if splits.is_none() {
-                if let Some(plan) = sequence {
-                    return Ok(any_sequence_match(fact, held, tests, plan, work)?.into());
-                }
-                work.spend(cost)?;
-                return Ok(crate::rete::check_join(fact, held, tests));
-            }
-            Ok::<_, SnapshotValidationError>(if errs {
-                TestOutcome::Error
-            } else {
-                TestOutcome::Fail
-            })
-        };
-        let (mut decided, mut passed) = (0, 0);
+        let nodes = nodes.iter().map(|&id| self.deciding_node(id));
+        let mut nodes = nodes.collect::<Result<Vec<_>, _>>()?;
+        let is_root = comparisons.parent == self.beta.root_id();
+        for node in &nodes {
+            // Only a reset does that, to conditions that start a rule.
+            require!(
+                node.memory.barred.map_or(true, |barred| {
+                    is_root
+                        && node.negative
+                        && node.has_test_after()
+                        && !node.unprimed
+                        && upstream.contains(barred)
+                }),
+                "match is barred without a leading test CE that failed"
+            );
+        }
+        let cost = 1 + comparisons.tests.len();
         for parent in upstream.iter() {
             let held = self
                 .token_store
                 .values_for_tests(parent)
                 .ok_or("missing conditional parent token")?;
-            let (fact, passthrough) = self.search_state(node, parent)?;
-            if let Some(fact) = fact {
-                decided += 1;
+            work.spend(cost)?;
+            let mut matches = FirstMatches::new(comparisons, alpha, held, facts);
+            for node in &mut nodes {
+                work.step()?;
+                let decision = node.memory.decision(parent);
+                // An error decides about a new partial match only here.
+                let errors_block = node.negative && !is_root;
+                if let Some(decision) = decision {
+                    matches.validate_match(decision, node.choices, work)?;
+                    if node.tests.is_none() {
+                        let work = &mut *first_match_work;
+                        match matches.validate_first(
+                            Some(decision),
+                            node.choices,
+                            errors_block,
+                            work,
+                        ) {
+                            Err(SnapshotValidationError::LimitExceeded(_)) => {}
+                            first => first?,
+                        }
+                    }
+                } else if node.tests.is_none() {
+                    matches.validate_first(None, node.choices, errors_block, work)?;
+                }
+                node.decided += usize::from(decision.is_some());
+                let passthrough = node.memory.passed(parent);
+                let goes_on = decision.is_none() == node.negative && !node.unprimed;
                 require!(
-                    alpha.contains(fact) && outcome(&held, fact)? != TestOutcome::Fail,
-                    "partial match is decided by a fact that does not match it"
+                    passthrough.is_some() == goes_on
+                        || (goes_on && decision.is_none() && node.has_test_after()),
+                    "partial match passes against the match that decides about it"
                 );
-            }
-            let goes_on = fact.is_none() == matches!(node, BetaNode::Negative { .. });
-            let goes_on = goes_on && !self.unprimed.contains(&node_id);
-            require!(
-                passthrough.is_some() == goes_on
-                    || (goes_on && fact.is_none() && search.passing.is_some()),
-                "partial match passes against the match that decides about it"
-            );
-            if let Some(passthrough) = passthrough {
-                passed += 1;
-                self.validate_passthrough(parent, passthrough, node_id)?;
-            }
-            if fact.is_none() && search.matching.is_none() && search.passing.is_none() {
-                for fact in crate::rete::collect_candidate_facts(
-                    alpha,
-                    crate::rete::indexable_tests(tests, sequence),
-                    &held,
-                ) {
-                    let missed = outcome(&held, fact)?;
-                    require!(
-                        missed == TestOutcome::Fail
-                            || (missed == TestOutcome::Error
-                                && matches!(node, BetaNode::Exists { .. })),
-                        "partial match lacks the match that decides about it"
-                    );
+                if let Some(passthrough) = passthrough {
+                    node.passed += 1;
+                    self.validate_passthrough(parent, passthrough, node.id)?;
                 }
             }
         }
-        let output = self
-            .beta
-            .memory_id_for_node(node_id)
-            .and_then(|id| self.beta.get_memory(id))
-            .ok_or("missing conditional output memory")?;
-        require_eq!(output.len(), passed);
-        let (all_decided, all_passed) = match node {
-            BetaNode::Negative { neg_memory, .. } => self
+        for node in nodes {
+            let output = self
                 .beta
-                .get_neg_memory(*neg_memory)
-                .map(|memory| (memory.blocked.len(), memory.unblocked.len())),
-            BetaNode::Exists { exists_memory, .. } => self
-                .beta
-                .get_exists_memory(*exists_memory)
-                .map(|memory| (memory.support.len(), memory.satisfied.len())),
-            _ => None,
+                .memory_id_for_node(node.id)
+                .and_then(|id| self.beta.get_memory(id))
+                .ok_or("missing conditional output memory")?;
+            require_eq!(output.len(), node.passed);
+            require!(
+                node.memory.decided.len() == node.decided
+                    && node.memory.passed.len() == node.passed,
+                "conditional memory holds a foreign partial match"
+            );
         }
-        .ok_or("missing conditional memory")?;
-        require!(
-            all_decided == decided && all_passed == passed,
-            "conditional memory holds a foreign partial match"
-        );
         Ok(())
     }
 
-    /// The fact that decides about a partial match, and the token that passes it
-    /// on.
-    fn search_state(
-        &self,
-        node: &BetaNode,
-        parent: crate::token::TokenId,
-    ) -> Result<(Option<crate::fact::FactId>, Option<crate::token::TokenId>), SnapshotValidationError>
-    {
-        let single = |count: usize| -> Result<(), SnapshotValidationError> {
-            require!(count <= 1, "partial match is decided by several facts");
-            Ok(())
-        };
-        match node {
-            BetaNode::Negative { neg_memory, .. } => {
-                let memory = self
-                    .beta
-                    .get_neg_memory(*neg_memory)
-                    .ok_or("missing negative memory")?;
-                let blockers = memory.blocked.get(&parent);
-                single(blockers.map_or(0, crate::ordered_set::OrderedSet::len))?;
-                Ok((
-                    memory.primary_blocker(parent),
-                    memory.get_passthrough(parent),
-                ))
-            }
-            BetaNode::Exists { exists_memory, .. } => {
-                let memory = self
-                    .beta
-                    .get_exists_memory(*exists_memory)
-                    .ok_or("missing exists memory")?;
-                single(memory.support_count(parent))?;
-                Ok((
-                    memory.primary_support(parent),
-                    memory.get_passthrough(parent),
-                ))
-            }
-            _ => Ok((None, None)),
-        }
+    fn deciding_node(&self, id: NodeId) -> Result<DecidingNode<'_>, SnapshotValidationError> {
+        let node = self.beta.nodes.get(&id).ok_or("dangling beta node")?;
+        let memory = self.beta.match_memory(id).ok_or("missing match memory")?;
+        let (pattern, _) = self.beta.pattern_entry(id).ok_or("missing pattern")?;
+        Ok(DecidingNode {
+            id,
+            memory,
+            negative: matches!(node, BetaNode::Negative { .. }),
+            choices: self.beta.patterns.node(pattern).has_choices(),
+            tests: node.match_tests().map(|tests| &**tests),
+            unprimed: self.unprimed.contains(&id),
+            decided: 0,
+            passed: 0,
+        })
     }
 
     fn validate_passthrough(
@@ -3109,40 +3124,6 @@ impl ReteNetwork {
     }
 }
 
-/// Check the facts that a negative or exists memory lists for a partial match against
-/// those that match it. Left scans and later right assertions both retain
-/// oldest-first supports. Reordering identical members would change the primary
-/// one after restoration.
-fn validate_listed_facts(
-    listed: &OrderedSet<FactId>,
-    matches: &rustc_hash::FxHashSet<FactId>,
-    facts: &FactBase,
-    work: &mut Work,
-) -> Result<(), SnapshotValidationError> {
-    require!(
-        listed.len() == matches.len(),
-        "incomplete blocker or support membership"
-    );
-    let mut previous = None;
-    for fact in listed {
-        work.step()?;
-        require!(
-            matches.contains(fact),
-            "incomplete blocker or support membership"
-        );
-        let timestamp = facts
-            .get(*fact)
-            .ok_or("missing blocker or support")?
-            .timestamp;
-        require!(
-            previous.map_or(true, |earlier| earlier < timestamp),
-            "blockers or supports are not in assertion order"
-        );
-        previous = Some(timestamp);
-    }
-    Ok(())
-}
-
 /// What the runtime knows about a compiled rule.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
@@ -3465,11 +3446,11 @@ impl crate::compiler::ReteCompiler {
             let key = keys.remove(id).ok_or("beta node is not cached")?;
             let (matching, passing) = match node {
                 BetaNode::Ncc { passing, .. } => (None, passing.as_deref()),
-                BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. } => {
-                    let search = search.as_deref();
+                BetaNode::Negative { match_tests, .. } | BetaNode::Exists { match_tests, .. } => {
+                    let tests = match_tests.as_deref();
                     (
-                        search.and_then(|it| it.matching.as_ref()),
-                        search.and_then(|it| it.passing.as_ref()),
+                        tests.and_then(|it| it.matching.as_ref()),
+                        tests.and_then(|it| it.passing.as_ref()),
                     )
                 }
                 node => (node.host_tests().next(), None),
@@ -3779,7 +3760,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_rejects_reordered_supports_after_fact_slot_reuse() {
+    fn snapshot_rejects_a_later_decision_after_fact_slot_reuse() {
         for (activate_before_facts, exists) in
             [(false, false), (true, false), (false, true), (true, true)]
         {
@@ -3794,7 +3775,6 @@ mod tests {
                 .create_entry_node(AlphaEntryType::OrderedRelation(relation));
             let alpha = rete.alpha.create_memory(entry);
             let root = rete.beta.root_id();
-            // Each is the first memory of its kind.
             let node = if exists {
                 rete.beta.create_exists_node(root, alpha, vec![]).0
             } else {
@@ -3824,28 +3804,17 @@ mod tests {
             rete.assert_fact(replacement, &facts.get(replacement).unwrap().fact, &facts);
             rete.validate_snapshot(&facts, &symbols).unwrap();
 
-            let listed = if exists {
-                &mut rete.beta.exists_memories[0].support
-            } else {
-                &mut rete.beta.neg_memories[0].blocked
-            };
-            let supports = listed.values_mut().next().unwrap();
-            assert_eq!(
-                supports.iter().copied().collect::<Vec<_>>(),
-                vec![asserted[0], asserted[2], replacement]
-            );
-            let mut reordered = crate::ordered_set::OrderedSet::default();
-            for id in [asserted[2], asserted[0], replacement] {
-                reordered.insert(id);
-            }
-            *supports = reordered;
-            // Forward/reverse membership and block positions still agree, so
-            // only snapshot validation can detect the forged primary support.
+            let memory = rete.beta.match_memory_mut(node).unwrap();
+            let parent = *memory.decided.keys().next().unwrap();
+            let mut decision = memory.decision(parent).unwrap().clone();
+            assert_eq!(decision.fact, asserted[0]);
+            decision.fact = asserted[2];
+            memory.decide(parent, decision);
             rete.validate_consistency().unwrap();
             assert!(rete
                 .validate_snapshot(&facts, &symbols)
                 .unwrap_err()
-                .contains("blockers or supports are not in assertion order"));
+                .contains("partial match lacks the match that decides about it"));
         }
     }
 

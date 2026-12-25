@@ -27,7 +27,13 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 24. The configuration retains the limit on split attempts
+The current schema is 25. Each partial match at a `not` or `exists` has one deciding
+match, if there is any: the fact, the way in which it matches a pattern with several
+multifields, and its turn when the fact goes. Restoration checks that it is a match, and
+[within limits](#envelope-and-limits) that it is the first one. Schema 24 stored every
+fact that matches and is rejected with `UnsupportedVersion(24)`.
+
+The configuration retains the limit on split attempts
 (`EngineConfig::max_split_attempts`), which applies to the restored engine as
 well. Schema 23 lacks it and is rejected with `UnsupportedVersion(23)`.
 
@@ -52,9 +58,8 @@ The configuration also retains the limit on partial matches
 
 The matches that CLIPS's pattern network finds are
 retained with the constraints that decided them: which facts, and which splits
-of their multislots, passed a constraint that calls a function. A negated or
-existential condition that looks for one match at a time retains the match that
-decided. Restoration does not evaluate a constraint again. Schema 19 evaluated
+of their multislots, passed a constraint that calls a function. Restoration does not
+evaluate a constraint again. Schema 19 evaluated
 such constraints for each partial match and is rejected with
 `UnsupportedVersion(19)`.
 
@@ -189,7 +194,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`24`) |
+| 8–9 | Little-endian schema version (`25`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -238,8 +243,15 @@ checked before allocation and do not limit a declared maximum cardinality or
 facts supplied explicitly. Static values already stored in a snapshot remain
 subject to the ordinary snapshot byte and decode-step limits.
 A multifield join token is checked by rebuilding its recorded split; other splits
-are not re-enumerated. The facts recorded as supporting a negated or existential
-multifield pattern must be exactly those that match through some split. As in
+are not re-enumerated. The match that decides about a partial match at a negated or
+existential pattern is checked in the same way. If the network keeps the splits of a fact
+because a constraint of the pattern had to be evaluated for each, finding the recorded one
+takes one operation for each split up to it. Unless a call or a test CE had a say in
+it, no earlier fact may match, but an allowance of 1,000,000 operations ends this second
+check without an error. An engine spreads these searches over its life, and to repeat all
+of them could take far longer than everything else: in
+`(reading ?t) (not (reading ?u&:(> ?u ?t)))`, each of N ascending readings waits for the
+next one, and N²/2 comparisons come before that. As in
 matching, a bound field that rejects a value prunes every split sharing it:
 `(key ?a) (key ?b) (not (lst $? ?a $? ?b $?))` costs at most about two passes
 over the list for each pair of keys, provided the list does not repeat them.
@@ -247,14 +259,13 @@ Each capture length the split search tries is charged, plus the size of the fact
 whenever a test copies a capture. A join that compares a capture with
 a bound multifield of the same length is charged for each value it reads, up to
 the first difference, plus one operation per 64 bytes of equally long strings.
-That search still
-makes some engines too large to save: a negated member test such as `(key ?k) (not (lst $? ?k $?))`
-searches about N²/2 splits for a list of N keys, which exceeds the allowance
-at about 1,500 keys (the positive form stays within it). In general the
-validation of a negated or existential multifield pattern searches every fact
-in its alpha memory for every parent token, up to about tokens × facts × splits
-per fact: `(tag ?t) (exists (item (tags $? ?t $?)))` with four-value lists fails
-to save at about 530 tags and 530 items, matching or not.
+
+A partial match that no fact decides about is compared with all facts, which makes some
+engines too large to save. With a list of N fields and N keys that are not in it,
+`(key ?k) (not (lst $? ?k $?))` tries N² splits, which exceeds the allowance at about 1,200
+keys. In general the cost is about tokens × facts:
+`(tag ?t) (not (item (tags ?n&:(> ?n (+ ?t 100)) $?)))` fails to save at about 1,500 tags
+and 1,500 items if none blocks a tag.
 Graph validation has a 10,000,000-operation work allowance. Compiler-cache validation
 has a separate equal one, and so has the work before validation that finds what a
 snapshot leaves out: the values of the partial matches and what the groups of
@@ -289,7 +300,8 @@ cardinalities, defaults and indexes; module and construct ownership; runtime
 rule metadata; graph ancestry and memory ownership; exact positive joins;
 the variables and tests of shared joins, that each rule finds all
 variables that its tests and actions read, and that it owns the tests that it uses and
-no others; complete negative/exists support and NCC
+no others; that the fact that decides about a partial match at a `not` or `exists`
+matches it, and that none does where no fact decides; complete NCC
 ownership; the numbers, branches and subscribers of pattern nodes, and which of
 them came after some facts; token reverse indexes; activation identity,
 chronology, recency and strategy keys; and compiler-cache references, with the

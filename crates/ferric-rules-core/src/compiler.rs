@@ -20,8 +20,7 @@ use crate::alpha::{
     ConstantTestType, SlotIndex,
 };
 use crate::beta::{
-    variable_order, BetaNode, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience,
-    TestOwner,
+    variable_order, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience, TestOwner,
 };
 use crate::binding::{BoundField, VarId, VarMap};
 use crate::fact::FactBase;
@@ -1839,23 +1838,15 @@ impl ReteCompiler {
         scope: &Scope,
     ) {
         let conditions: Vec<_> = pattern.conditions.iter().collect();
-        let new = match build.rete.beta.get_node(node) {
-            Some(
-                BetaNode::Negative { tests, search, .. } | BetaNode::Exists { tests, search, .. },
-            ) => {
-                // The splits of a sequence pattern are searched one by one exactly if a
-                // walk has kept them.
-                let one_by_one = if pattern.sequence.is_some() {
-                    pattern.walk.is_some()
-                } else {
-                    !conditions.is_empty() || tests.iter().any(|test| test.test_type.can_err())
-                };
-                search.is_none() && (one_by_one || !after.is_empty())
-            }
-            _ => false,
-        };
+        // Without tests of the host, a node only compares.
+        let new = (!conditions.is_empty() || !after.is_empty())
+            && build
+                .rete
+                .beta
+                .get_node(node)
+                .is_some_and(|node| node.match_tests().is_none());
         if new {
-            build.rete.beta.set_search(node);
+            build.rete.beta.set_match_tests(node);
         }
 
         // The tests read the fields of the pattern beside earlier variables. Another
@@ -1867,7 +1858,7 @@ impl ReteCompiler {
             let read: HashSet<Symbol> = read.copied().collect();
             let mut inner = scope.clone();
             for &(slot, name) in fields.iter().filter(|(_, name)| read.contains(name)) {
-                let field = build.rete.beta.bind_search(node, slot);
+                let field = build.rete.beta.bind_match(node, slot);
                 inner.variables.insert(name, field);
             }
             build.host_tests(&conditions, &inner)

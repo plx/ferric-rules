@@ -204,17 +204,6 @@ impl AlphaNode {
     }
 }
 
-/// What an alpha memory holds about a fact that is about to leave it.
-pub(crate) struct Withdrawal {
-    pub(crate) memory: AlphaMemoryId,
-    /// The fact after it.
-    pub(crate) next: Option<FactId>,
-    /// The fact after it that has the same value in an indexed slot.
-    pub(crate) next_in_index: SmallVec<[(SlotIndex, FactId); 1]>,
-    /// Its splits, if a walked sequence pattern fills the memory.
-    pub(crate) splits: Option<AcceptedSplits>,
-}
-
 /// Alpha memory: stores facts that match a particular alpha network path.
 ///
 /// Maintains a set of facts and optional slot indices for efficient lookup
@@ -292,21 +281,6 @@ impl AlphaMemory {
                     remove_from_slot_index(&mut self.slot_indices, slot, &key, fact_id);
                 }
             }
-        }
-    }
-
-    /// Describe a fact of this memory before it is removed.
-    pub(crate) fn withdraw(&self, fact_id: FactId, fact: &Fact) -> Withdrawal {
-        let walk = self.walk.as_ref();
-        let next_in_index = self.indexed_slots.iter().filter_map(|&slot| {
-            let key = AtomKey::from_value(get_slot_value(fact, slot)?)?;
-            Some((slot, self.facts_under(Some(&(slot, key)))?.after(&fact_id)?))
-        });
-        Withdrawal {
-            memory: self.id,
-            next: self.facts.after(&fact_id),
-            next_in_index: next_in_index.collect(),
-            splits: walk.and_then(|walk| walk.splits.get(&fact_id)).cloned(),
         }
     }
 

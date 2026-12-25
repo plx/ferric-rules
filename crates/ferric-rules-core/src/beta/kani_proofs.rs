@@ -34,7 +34,7 @@
 //! (`insert_indexed`/`remove_indexed`, `request_var_index`) and populated
 //! networks need several hash-table insertions, including into tables nested
 //! in map values, which did not finish within 20 minutes in comparable
-//! harnesses (see negative/kani_proofs.rs). The variable index's agreement with
+//! harnesses (see match_memory/kani_proofs.rs). The variable index's agreement with
 //! a naive scan is proved without bounds on a model in
 //! verification/verus/beta_memory.rs. `LateOrder` is covered by unit and property
 //! tests only (late_order_tests.rs).
@@ -217,15 +217,13 @@ fn empty_network(next_node_id: u32) -> BetaNetwork {
     BetaNetwork {
         nodes: HashMap::default(),
         memories: Vec::new(),
-        neg_memories: Vec::new(),
+        match_memories: Vec::new(),
         ncc_memories: Vec::new(),
-        exists_memories: Vec::new(),
         root_id: NodeId(0),
         next_node_id,
         next_memory_id: 0,
-        next_neg_memory_id: 0,
+        next_match_memory_id: 0,
         next_ncc_memory_id: 0,
-        next_exists_memory_id: 0,
         patterns: PatternNetwork::default(),
         late_bindings: Vec::new(),
         terminals: HashMap::default(),
