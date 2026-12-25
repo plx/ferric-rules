@@ -66,9 +66,10 @@ updating it, is a finding.
   error of its own, as `retract` does, sets it too, and still returns that error.
   The flag alone is no error of an expression: a new evaluation loop, sequence or
   way to call a function or method stops for it (`is_halted`) with the value FALSE,
-  even if a `break` or `return` ends it. An action of a rule fails with it. As in
-  CLIPS, an `expand$` without a multifield lowers it (`Sequence::new`), so an action
-  asks for it anew after each part instead of remembering it.
+  even if a `break` or `return` ends it. Listings, input and output stop too. An action
+  of a rule fails with it. As in CLIPS, an `expand$` without a multifield lowers it
+  (`Sequence::new`), so an action asks for it anew after each part instead of
+  remembering it.
 - **In-use holds and scope unwinding.**
   - Holds and scopes are opened through the closure helpers
     (`with_active_facts`, `with_active_expressions`, `with_active_callable`,

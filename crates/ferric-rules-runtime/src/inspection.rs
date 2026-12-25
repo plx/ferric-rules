@@ -76,7 +76,8 @@ fn append_tally(text: &mut String, count: usize, singular: &str, plural: &str) {
 
 impl Engine {
     /// Format rows as CLIPS lists the items of modules. `rows` are in listing
-    /// order within each module.
+    /// order within each module. Once an error has halted the engine, the listing ends
+    /// before the first of them.
     fn module_listing(
         &self,
         scope: ListingScope,
@@ -87,6 +88,7 @@ impl Engine {
         let mut text = String::new();
         let mut count = 0;
         match scope {
+            ListingScope::Module(_) if self.halted_by_condition => {}
             ListingScope::Module(module) => {
                 for (_, row) in rows.iter().filter(|(owner, _)| *owner == module) {
                     let _ = writeln!(text, "{row}");
@@ -101,6 +103,9 @@ impl Engine {
                     let name = self.module_registry.module_name(module).unwrap_or("???");
                     let _ = writeln!(text, "{name}:");
                     while let Some((_, row)) = rows.next_if(|(owner, _)| *owner == module) {
+                        if self.halted_by_condition {
+                            return text;
+                        }
                         let _ = writeln!(text, "   {row}");
                     }
                 }
@@ -143,7 +148,8 @@ impl Engine {
     }
 
     /// The text of the CLIPS `facts` command: the facts whose template is
-    /// visible in `scope`, with indices from `start` to `end`, up to `maximum`.
+    /// visible in `scope`, with indices from `start` to `end`, up to `maximum`. There is
+    /// none once an error has halted the engine.
     pub(crate) fn fact_listing_text(
         &self,
         scope: ListingScope,
@@ -151,6 +157,9 @@ impl Engine {
         end: Option<u64>,
         maximum: Option<u64>,
     ) -> Result<String, EngineError> {
+        if self.halted_by_condition {
+            return Ok(String::new());
+        }
         let mut in_scope = crate::fact_io::FactFilter::new(self, |owner, local| match scope {
             ListingScope::Module(module) => {
                 crate::fact_io::in_scope(self, module, owner, local, true)

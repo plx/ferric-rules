@@ -1240,7 +1240,7 @@ fn eval_expanded_call(
 }
 
 /// Whether an error has halted the engine. As in CLIPS, evaluation goes on, but
-/// sequences, loops, queries, output and the bodies of callables end, most of
+/// sequences, loops, queries, input, output and the bodies of callables end, most of
 /// them with the value FALSE.
 pub(crate) fn is_halted(ctx: &EvalContext<'_>) -> bool {
     ctx.engine.halted_by_condition
@@ -7684,6 +7684,9 @@ fn builtin_read(
     if !args.is_empty() {
         let _ = eval_inner(ctx, &args[0])?;
     }
+    if is_halted(ctx) {
+        return scanned_string(ctx, "*** READ ERROR ***", "read", span);
+    }
 
     loop {
         let Some(line) = ctx.engine.next_input_line() else {
@@ -7721,6 +7724,9 @@ fn builtin_readline(
     }
     if !args.is_empty() {
         let _ = eval_inner(ctx, &args[0])?;
+    }
+    if is_halted(ctx) {
+        return scanned_string(ctx, "*** READ ERROR ***", "readline", span);
     }
 
     match ctx.engine.next_input_line() {

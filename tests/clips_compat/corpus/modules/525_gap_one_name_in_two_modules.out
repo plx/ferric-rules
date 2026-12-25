@@ -1,0 +1,11 @@
+A sees a
+B sees b
+f-1     (p a)
+For a total of 1 fact.
+f-2     (p b)
+For a total of 1 fact.
+f-0     (initial-fact)
+f-1     (p a)
+f-2     (p b)
+f-3     (p b)
+For a total of 4 facts.

@@ -36,6 +36,14 @@ moment and its auto-focus stays. Ferric drops them at once; that is an
 ([#529](https://github.com/plx/ferric-rules/issues/529)) with
 [one case](lifecycle/529_gap_reset_pushes_a_transient_focus.clp).
 
+In CLIPS an ordered relation belongs to a module, in Ferric
+[all modules share it](../../../docs/compatibility.md#facts-are-global)
+([#525](https://github.com/plx/ferric-rules/issues/525)). Three cases record this:
+[a fact of another module](modules/525_gap_fact_of_another_module.clp),
+[one name in two modules](modules/525_gap_one_name_in_two_modules.clp) and
+[an `initial-fact` that is not imported](modules/525_gap_initial_fact_is_not_imported.clp).
+Relations that modules [import](modules/525_relations_shared_by_import.clp) conform.
+
 Historical issue descriptions below are not a substitute for the exact observations
 in the manifest.
 

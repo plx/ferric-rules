@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1885
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1891
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -52,10 +52,11 @@ permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 fifteen record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
 [expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
-[evaluation error](#rhs-evaluation-errors) leaves behind, one records an order of
-activations (see [Activation Ordering Contract](#activation-ordering-contract)), and
-one a focus change during a reset (see
-[Clearing working memory](#clearing-working-memory)):
+[evaluation error](#rhs-evaluation-errors) leaves behind, two record an order of
+activations (see [Activation Ordering Contract](#activation-ordering-contract)), one a
+focus change during a reset (see
+[Clearing working memory](#clearing-working-memory)), and three record that modules
+share ordered facts (see [Facts Are Global](#facts-are-global)):
 
 | Area | Difference from CLIPS 6.30 | Cases |
 |------|----------------------------|-------|
@@ -64,6 +65,7 @@ one a focus change during a reset (see
 | Actions with an evaluation error | CLIPS completes the `assert`, `modify`, `duplicate` or `bind` of one value around the error with `FALSE` or no fields; Ferric leaves the facts and globals as they were. | `procedural/546_gap_action_with_an_error` |
 | Nested `expand$` and `$?*name*` | If an operand of a call or fact query is expanded, CLIPS expands those nested in its other operands, condition and actions once, before it runs; Ferric expands them each time their own call runs. | `stdlib/546_gap_nested_sequence` |
 | Fact queries with an empty expansion | CLIPS takes a template for a condition that expands to nothing, and drops a member whose templates do; Ferric finds no fact. | `queries/546_gap_empty_sequence_in_a_query` |
+| Ordered facts in several modules | In CLIPS each module that names an ordered relation without importing it has one of its own; Ferric has one relation for all modules. | `modules/525_gap_fact_of_another_module`, `modules/525_gap_one_name_in_two_modules`, `modules/525_gap_initial_fact_is_not_imported` |
 
 One CLIPS-valid form is rejected at load instead of running differently: more
 than four nested quantifiers (see
@@ -507,14 +509,19 @@ or a division by zero, has the effects that it has in CLIPS (`patterns/445_*`,
   error runs only if its body is a single action (`generics/530_*`). No other
   function or method starts there. A loop or query that starts there gets as far as
   its first condition, and `progn$` as far as its first action. `printout` writes
-  nothing more. An `expand$` whose operand is no multifield ends this state if the
-  call around it does not evaluate the argument, as in `(and FALSE (expand$ (f a)))`.
-  Then everything goes on as if there had been no error. A `run` or `clear` there does
-  nothing, and neither does a `reset` in a rule or callable. An `assert` of several
-  facts stops after the first with an error. An asserted fact stays, a retracted one is
-  gone, and the next `run()` goes on with the agenda. A reset stops after the fact that
-  it asserted; `reset()` succeeds, and the facts that would have followed are missing.
-  Building a rule with `build` is the exception: the actions go on.
+  nothing more, and neither do `facts`, `rules` and `agenda`, except that a listing of
+  all modules has the headings up to the first module with an item (`io/530_*`). CLIPS
+  also leaves that module, or the one that the listing names, as the current one for the
+  rest of the action; Ferric does not. `read` and `readline` give the STRING
+  `"*** READ ERROR ***"`, and `load` defines nothing. An `expand$` whose operand is no
+  multifield ends this state if the call around it does not evaluate the argument, as in
+  `(and FALSE (expand$ (f a)))`. Then everything goes on as if there had been no error.
+  A `run` or `clear` there does nothing, and neither does a `reset` in a rule or
+  callable. An `assert` of several facts stops after the first with an error. An
+  asserted fact stays, a retracted one is gone, and the next `run()` goes on with the
+  agenda. A reset stops after the fact that it asserted; `reset()` succeeds, and the
+  facts that would have followed are missing. Building a rule with `build` is the
+  exception: the actions go on.
 - In the rest of the assertion, retraction or reset, comparisons are still
   evaluated, but a call to a deffunction or generic function in a condition gives
   FALSE without running it, and so does a query, a loop, a `progn` or a `switch`.
@@ -1214,8 +1221,10 @@ introspection functions remain unsupported.
   explicit template is rejected while existing facts, seed definitions, or
   constructs depend on an ordered relation with the same local name. Earlier
   ordered uses in the same load are protected as well. Ordered relations have
-  global identities in Ferric, so this guard also applies across modules and
-  to module-qualified spellings; separate already-explicit template identities
+  global identities in Ferric, unlike in CLIPS (see
+  [Facts Are Global](#facts-are-global)), so this guard also applies across modules
+  and to module-qualified spellings, where CLIPS accepts the template if its module
+  does not see the relation; separate already-explicit template identities
   remain module-scoped. The internal `initial-fact` identity cannot be shadowed.
 - Template names are module-scoped and follow import/export visibility rules.
 - Asserting a template fact with missing slots uses declared defaults.
@@ -1593,10 +1602,10 @@ task has positive priority, including when there are no tasks.
     (go) => (focus A) (printout t "MAIN" crlf))
 
 (defrule A::do-a
-    (initial-fact) => (focus B) (printout t "A" crlf))
+    => (focus B) (printout t "A" crlf))
 
 (defrule B::do-b
-    (initial-fact) => (printout t "B" crlf))
+    => (printout t "B" crlf))
 ```
 
 ### Pattern Restriction Diagnostics
@@ -2183,10 +2192,54 @@ same-module unused-template replacement retain their behavior.
 
 ### Facts Are Global
 
-Facts exist in a single global working memory. Module scoping affects only
-which rules are eligible to fire, not which facts are visible. Modules that each
-declare an ordered relation of one name share its facts, unlike in CLIPS, and
-`facts` and `save-facts` include all of them for each of these modules.
+All facts are in one working memory. A template fact belongs to its deftemplate, so
+that only modules that see the deftemplate can match it. An ordered fact belongs to
+the name of its relation alone, whichever modules use it, and there Ferric differs
+from CLIPS.
+
+In CLIPS 6.30 an ordered relation is an implied deftemplate of the module that first
+names it in a pattern or fact. Another module sees it only through an import, and
+otherwise gets a relation of its own with that name, which has other facts:
+
+```clp
+(defmodule A)
+(deffacts A::d (p a))
+(defrule A::ra (p ?x) => (printout t "A sees " ?x crlf))
+(defmodule B)
+(deffacts B::d (p b))
+(defrule B::rb (p ?x) => (printout t "B sees " ?x crlf))
+```
+
+After `(reset) (focus A B) (run)`, CLIPS prints `A sees a` and `B sees b`. In Ferric
+the modules share the facts, so that each rule fires for both. Likewise, a fact that
+one module has asserted is a duplicate for the other, and queries, `(facts A)` and
+`save-facts` include the facts of both. `initial-fact` belongs to `MAIN`: a pattern
+`(initial-fact)` in a module that does not import it matches the initial fact in
+Ferric, but not in CLIPS. A rule without patterns fires in both.
+
+A `deffacts` without a module in its name and a top-level `assert` use the relations of
+the [current module](#current-module): after `(defmodule A)` those of A, even if the
+facts are meant for rules of `MAIN`, which CLIPS then does not fire.
+
+The difference does not matter if no two modules have an ordered relation of one name:
+
+- To share a relation, name it first in one module that exports it, and import it in
+  the others. That module can be `MAIN`:
+
+  ```clp
+  (defmodule MAIN (export deftemplate ?ALL))
+  (deffacts MAIN::start (task 1))
+  (defmodule WORK (import MAIN deftemplate ?ALL))
+  (defrule WORK::run (task ?x) => (printout t "task " ?x crlf))
+  ```
+
+- To keep relations apart, give them different names, such as `a-p` and `b-p`.
+
+Ferric notes the modules that use a relation as CLIPS does, and rejects the same
+conflicts with an import (see [Export/Import](#exportimport)).
+`(get-deftemplate-list *)` after a run therefore shows whether a program is affected: it
+then lists an ordered relation for two modules, as `A::p` and `B::p` for the first one
+above.
 
 ---
 

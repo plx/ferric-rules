@@ -1,0 +1,23 @@
+WORK note 2
+WORK note 1
+CHECK note 1
+CHECK done 1
+CHECK note 2
+CHECK done 2
+MAIN done 1
+MAIN done 2
+f-1     (task 1)
+f-2     (task 2)
+f-3     (done 2)
+f-4     (work-note 2)
+f-5     (done 1)
+f-6     (work-note 1)
+For a total of 6 facts.
+f-0     (initial-fact)
+f-1     (task 1)
+f-2     (task 2)
+f-3     (done 2)
+f-5     (done 1)
+f-7     (check-note 1)
+f-8     (check-note 2)
+For a total of 7 facts.

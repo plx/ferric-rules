@@ -572,8 +572,8 @@ _Runnable example: [`examples/users-guide/08-modules-and-focus/`](../examples/us
 
 Non-trivial rule sets benefit from being split into modules with explicit
 focus control. Modules declare what they export; other modules import what
-they need; facts remain global but only rules in the currently focused
-module are eligible to fire.
+they need; facts remain [global](compatibility.md#facts-are-global) but only
+rules in the currently focused module are eligible to fire.
 
 A simple example: two modules look at the same `(reading ...)` template,
 but each one has its own rule. The host pre-asserts the reading, then the
@@ -612,16 +612,13 @@ engine.run(RunLimit::Unlimited)?;
 `SENSORS` is on top (pushed last), so its agenda drains first; then the
 stack pops to `ALERTS` and that module's rules become eligible.
 
-> **Heads up:** pre-asserted facts work well with focus stacks. Chained
-> cross-module phases are more limited: facts asserted or modified while one
-> focused module is running do not reliably create activations for a later
-> focused module. For those pipelines, return to Rust between phases or keep
-> the chain in one module and order phases with salience. See §15.
+A later phase also sees the facts that an earlier one asserts or modifies: the
+rules of `ALERTS` are activated while `SENSORS` runs, and fire once `ALERTS` is on
+top. If those are template facts, the module has to import the template.
 
 Focus-based decomposition is the recommended way to enforce phases in a
-reasoning process when each phase consumes facts the host has already
-assembled — sensor fusion first, then business rules, then alert
-generation, for example.
+reasoning process — sensor fusion first, then business rules, then alert
+generation, for example. Within one module, salience can order phases, as in §15.
 
 ---
 

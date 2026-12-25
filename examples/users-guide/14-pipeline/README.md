@@ -20,7 +20,5 @@ What it shows:
 - Diagnoses come out as ordered facts so the host can read them via
   `find_facts("diagnosis")`.
 
-> **Note:** an earlier version split `NORMALIZE` and `DIAGNOSE` into separate
-> modules. That shape currently misses the second phase because `NORMALIZE`
-> modifies the facts that `DIAGNOSE` should consume. Salience-ordered phases
-> inside one module produce the same result and work reliably today.
+> **Note:** the phases could also be two modules, `NORMALIZE` and `DIAGNOSE`, with
+> the focus on one after the other. Salience is enough for a chain this short.
