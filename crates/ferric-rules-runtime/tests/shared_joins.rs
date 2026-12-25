@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ferric_rules_core::binding::{SharedValue, ValueRef};
 use ferric_rules_core::{AlphaMemory, AlphaMemoryId};
-use ferric_rules_runtime::{Engine, EngineConfig};
+use ferric_rules_runtime::{Engine, EngineConfig, RunLimit};
 
 const TEMPLATES: &str = "
     (deftemplate t (slot a) (slot b) (multislot c))
@@ -354,6 +354,32 @@ fn large_values(engine: &Engine) -> (usize, usize) {
     let held = shared_values(engine);
     let copies: HashSet<_> = held.iter().map(|&value| Arc::as_ptr(value)).collect();
     (held.len(), copies.len())
+}
+
+/// A fact stays when the last rule that matches it goes, but nothing of it is remembered.
+#[test]
+fn a_fact_with_a_large_field_outlives_its_rules() {
+    let text = "x".repeat(100);
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str(
+            "(defrule r (a ?x) => (printout t r))
+             (defrule s (a ?x) (not (b ?x)) => (printout t s))",
+        )
+        .unwrap();
+    engine
+        .load_str(&format!("(assert (a \"{text}\"))"))
+        .unwrap();
+    for rule in ["r", "s"] {
+        engine.eval_str(&format!("(undefrule {rule})")).unwrap();
+        engine.debug_assert_consistency();
+    }
+    engine
+        .load_str("(defrule t (a ?x) => (printout t ?x))")
+        .unwrap();
+    engine.debug_assert_consistency();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some(text.as_str()));
 }
 
 /// Rules that differ only in a test CE have joins of their own, but these do not copy a

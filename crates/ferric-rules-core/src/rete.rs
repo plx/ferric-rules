@@ -642,14 +642,14 @@ impl ReteNetwork {
         let alpha_memories = self
             .beta
             .retain_nodes(&retained, &removed, &self.token_store);
-        if self.partial_match_limit.is_some() {
-            let kept = self.alpha.kept_splits();
-            let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
-            self.release_listed_facts(kept - self.alpha.kept_splits());
-            self.beta.remap_alpha_memories(&mapping);
-            return mapping;
-        }
+        let limited = self.partial_match_limit.is_some();
+        let kept = limited.then(|| self.alpha.kept_splits());
         let mapping = self.alpha.retain_memories(&alpha_memories, &removed);
+        if let Some(kept) = kept {
+            self.release_listed_facts(kept - self.alpha.kept_splits());
+        }
+        self.fact_values
+            .retain_facts(|fact| self.alpha.contains_fact(fact));
         self.beta.remap_alpha_memories(&mapping);
         mapping
     }
@@ -933,7 +933,7 @@ impl ReteNetwork {
         crate::snapshot::require!(
             self.fact_values
                 .facts()
-                .all(|fact| !self.alpha.memories_containing_fact(fact).is_empty()),
+                .all(|fact| self.alpha.contains_fact(fact)),
             "values of a fact that is in no alpha memory"
         );
         if self.partial_match_limit_exceeded {

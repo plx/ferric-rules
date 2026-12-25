@@ -176,6 +176,11 @@ impl FactValues {
         self.facts.remove(&id);
     }
 
+    /// Forget the facts that no pattern matches any more, now that rules have gone.
+    pub(crate) fn retain_facts(&mut self, matches: impl Fn(FactId) -> bool) {
+        self.facts.retain(|&fact, _| matches(fact));
+    }
+
     pub(crate) fn clear(&mut self) {
         self.facts.clear();
     }

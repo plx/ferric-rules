@@ -933,6 +933,11 @@ impl AlphaNetwork {
             .unwrap_or_default()
     }
 
+    /// Whether any alpha memory holds a fact.
+    pub(crate) fn contains_fact(&self, fact_id: FactId) -> bool {
+        self.fact_to_memories.contains_key(fact_id)
+    }
+
     /// Clear all facts from all alpha memories, preserving network structure.
     pub fn clear_all_memories(&mut self) {
         for memory in &mut self.memories {
