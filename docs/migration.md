@@ -559,6 +559,8 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   to bind without variables.
 - `NetworkDrive::retract_fact` takes the `FactEntry` that the fact base returned
   for the removed fact.
+- Collect the `RulePriming`s of a rule with several variants, as with an `or`, in one of
+  them with `RulePriming::append`, and prime all variants together.
 - `ReteNetwork::rule_match` returns what the match of an activation binds, with the
   numbers of its rule.
 - `ReteNetwork::rules_with_condition` also names all rules that share a condition
@@ -567,6 +569,9 @@ Hosts that build `ferric_rules_core` rules themselves need these changes:
   address that `fact_binding` was for. `BetaNode::Predicate` has `host_tests`
   instead of `rule`, `condition_index` and `own_join`, `BetaNode::Terminal` has
   `variables`, and `BetaNode::Ncc` has `exists`, `correlated` and `passing`.
+- `BetaNode::Join::bindings` and `MatchSearch::bindings` are `BoundSlots`: the slots that
+  the node binds in their order, with `None` for the address of the fact, and without
+  variables, since each rule has its own numbers (`RuleVariables`).
 - `MatchSearch` has `matching` and `passing` instead of `conditions`: the tests on a
   match of the pattern, and those that the partial match has to pass after that. Both
   are `HostTests`, which list each rule that has the tests as a `TestOwner`.
