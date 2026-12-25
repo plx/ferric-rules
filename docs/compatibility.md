@@ -548,16 +548,17 @@ not offered again when the test changes, but a later fact or result is. If that
 one blocks the partial match and then goes away, the partial match is free,
 although the older one is still there (`patterns/479_test_after_*`).
 
-While the test fails, it is evaluated once for each pair of a partial match and
-a fact or result, so its cost grows with their product. After a group of
-conditions, Ferric leaves out evaluations that cannot make a difference: those
-of a test that has been FALSE and that only computes a value from literals and
-variables, without a global, a fact query or a deffunction. CLIPS can also
-evaluate the test once more for a partial match that the same retraction is
-about to remove; Ferric does not.
+While the test fails, it is evaluated for each partial match with each result, or
+once for each way in which a fact matches it, so its cost grows with their product. A
+fact can match `(not (l $? ?x $?))` in as many ways as it has fields. Ferric leaves out
+evaluations that cannot make a difference: those of a test that has been FALSE and
+that only computes a value from literals and variables, without a global, a fact query
+or a deffunction, if the same fact matches in another way or if the test follows a
+group of conditions. CLIPS can also evaluate the test once more for a partial match
+that the same retraction is about to remove; Ferric does not.
 
 A `not`, `(not (and ...))` or `forall` that starts a rule is different in two ways
-(`lifecycle/479_*`). The test is evaluated for every fact or result that could block
+(`lifecycle/479_*`). The test is evaluated for every match or result that could block
 the condition, also if one does already. And if the test is FALSE when a `(reset)`
 comes to the rule, that settles the matter: until the next reset nothing blocks the
 rule or releases it, although the test can have become TRUE. For a rule that is added

@@ -14905,7 +14905,7 @@
           "phase": "load",
           "output": "",
           "diagnostics": [
-            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 3:68-77 (Rete compilation) \u2014 suggestion: reduce nesting depth to 4 or fewer levels"
+            "pattern validation failed: [E0001] nesting depth 5 exceeds maximum of 4 at 3:68-77 (Rete compilation) — suggestion: reduce nesting depth to 4 or fewer levels"
           ]
         }
       }
@@ -20754,6 +20754,46 @@
         "(retract 11)",
         "(printout t \"j is gone\" crlf)",
         "(run)"
+      ]
+    },
+    {
+      "path": "patterns/479_test_behind_condition_runs_for_each_split.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "test",
+        "multifield",
+        "template",
+        "activation-order"
+      ],
+      "commands": [
+        "(report)",
+        "(assert (a))",
+        "(assert (list 1 2 3 4 5))",
+        "(run)",
+        "(report)",
+        "(assert (b 1))",
+        "(assert (row 2 1 2))",
+        "(assert (b 2))",
+        "(run)",
+        "(report)",
+        "(retract 4)",
+        "(bind ?*n* 1)",
+        "(assert (row 3 4))",
+        "(run)",
+        "(report)",
+        "(bind ?*n* 1)",
+        "(assert (all 1 2 3 4))",
+        "(run)",
+        "(report)",
+        "(bind ?*n* 1)",
+        "(assert (item (name x) (tags 1 2 1 1)))",
+        "(assert (c 1))",
+        "(assert (c 2))",
+        "(assert (item (name y) (tags 2 1 2)))",
+        "(run)",
+        "(report)"
       ]
     }
   ]

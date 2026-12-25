@@ -12,21 +12,24 @@
 //! CLIPS looks for a match. If they fail as a reset comes to the rule, it leaves the
 //! condition alone until the next reset, whatever facts come and go.
 
-use super::compare::{FoundFact, FoundSplits};
+use super::compare::{ComparedMatches, FoundFact, FoundSplits};
 use super::{
     check_join, check_split_join, first_split, indexable_tests, AlphaMemoryId, AtomKey, BetaNode,
-    BoundValues, ComparedMatch, Entered, FactId, FoundFacts, HeldValues, MatchHost, NetworkDrive,
-    NodeId, PatternNodeId, SlotIndex, SplitLengths, TestOutcome, TokenId, Withdrawal, SPLIT_BATCH,
+    BoundValues, Entered, FactId, FoundFacts, HeldValues, MatchHost, NetworkDrive, NodeId,
+    PatternNodeId, SequencePattern, SlotIndex, SplitLengths, SplitMatch, TestOutcome, TokenId,
+    Withdrawal, SPLIT_BATCH,
 };
 use crate::ordered_set::OrderedSet;
 
 /// What a search needs to know about its node.
 #[derive(Clone, Copy)]
-struct SearchNode {
-    id: NodeId,
+pub(super) struct SearchNode {
+    pub(super) id: NodeId,
     negative: bool,
     /// Whether it is the first condition of its rules.
     leading: bool,
+    /// Whether the test CEs behind the node are evaluated for each match.
+    tests_matches: bool,
 }
 
 /// Goes through facts of an alpha memory, oldest first.
@@ -42,20 +45,15 @@ pub(super) struct Candidates {
 }
 
 impl<H: MatchHost> NetworkDrive<H> {
-    fn search_node(&self, id: NodeId) -> Option<SearchNode> {
+    pub(super) fn search_node(&self, id: NodeId) -> Option<SearchNode> {
         let node = self.beta.get_node(id)?;
-        node.search()?;
+        let search = node.search()?;
         Some(SearchNode {
             id,
             negative: matches!(node, BetaNode::Negative { .. }),
             leading: node.parent_node()? == self.beta.root_id(),
+            tests_matches: search.passing.is_some(),
         })
-    }
-
-    /// Whether a match also passes the test CEs after an existential condition.
-    /// CLIPS evaluates them for each match until it finds one that decides.
-    fn supports(&mut self, node: SearchNode, parent: TokenId) -> bool {
-        node.negative || self.may_pass(node.id, parent)
     }
 
     /// Whether a match has decided about a partial match already.
@@ -102,7 +100,11 @@ impl<H: MatchHost> NetworkDrive<H> {
             }
             return;
         }
-        let error_decides = node.negative && !node.leading;
+        // The test CEs of a negated condition only matter if nothing blocks it.
+        let node = SearchNode {
+            tests_matches: !node.negative,
+            ..node
+        };
         // A reset primes a leading condition after it has tested the facts that
         // came before.
         let mut own;
@@ -122,31 +124,36 @@ impl<H: MatchHost> NetworkDrive<H> {
             let Some((fact_id, first)) = found.map(|it| (it.id, it.first_split())) else {
                 break;
             };
-            if self.defer_first_split(node_id, parent, fact_id, first) {
+            if self.defer_first_split(node_id, parent, fact_id, first.clone()) {
                 continue;
             }
-            let mut index = 0..;
-            while let Some((lengths, compared)) = facts
-                .as_ref()
-                .zip(index.next())
-                .and_then(|(facts, index)| facts.match_of(place, index))
-            {
-                let outcome = self.test_match(node_id, parent, fact_id, lengths.as_ref(), compared);
-                let found = outcome.passed() || (outcome == TestOutcome::Error && error_decides);
-                let found = found && self.supports(node, parent);
-                if found && !self.is_decided(node, parent) {
-                    self.record_decision(node, parent, fact_id);
+            if let Some(first) = first {
+                let arriving = self.arriving.as_ref();
+                if arriving.is_some_and(|arriving| arriving.fact == fact_id) {
+                    self.offer_splits(node, parent, fact_id, first, None);
+                } else if let Some(facts) = &mut facts {
+                    self.offer_found_splits(node, parent, facts, place);
                 }
-                if found && !node.leading {
-                    facts = None;
-                    break;
+            } else {
+                let mut index = 0..;
+                while let Some((lengths, compared)) = facts
+                    .as_ref()
+                    .zip(index.next())
+                    .and_then(|(facts, index)| facts.match_of(place, index))
+                {
+                    self.offer(node, parent, fact_id, lengths.as_ref(), compared);
                 }
             }
+            if !node.leading && self.is_decided(node, parent) {
+                return;
+            }
         }
-        // A negated condition passes the partial match on if nothing blocks it,
-        // an existential one if something supports it.
-        let decided = self.is_decided(node, parent);
-        if decided != node.negative && (decided || tested || self.may_pass(node_id, parent)) {
+        // A negated condition passes the partial match on if nothing blocks it. An
+        // existential one has done so as soon as a match supported it.
+        if node.negative
+            && !self.is_decided(node, parent)
+            && (tested || self.may_pass(node_id, parent))
+        {
             self.pass_on(node_id, parent);
         }
     }
@@ -168,30 +175,107 @@ impl<H: MatchHost> NetworkDrive<H> {
     pub(super) fn search_right(
         &mut self,
         node_id: NodeId,
-        parents: &[ComparedMatch],
+        parents: &ComparedMatches,
         fact_id: FactId,
         lengths: Option<&SplitLengths>,
     ) {
         let Some(node) = self.search_node(node_id) else {
             return;
         };
-        for found in parents {
-            let (parent, compared) = (found.token, found.outcome);
-            // Deciding about an earlier one can remove a partial match.
-            if self.token_store.get(parent).is_none()
-                || !node.leading && self.is_decided(node, parent)
-            {
-                continue;
-            }
-            let outcome = self.test_match(node_id, parent, fact_id, lengths, compared);
-            let error_decides = node.negative && !node.leading;
-            let found = outcome.passed() || (outcome == TestOutcome::Error && error_decides);
-            // A negated condition whose test CEs have failed does not look for a
-            // match that would block it either.
-            if found && self.may_pass(node_id, parent) && !self.is_decided(node, parent) {
-                self.decide(node, parent, fact_id);
+        for &found in &parents.matches {
+            if let Some(first) = parents.first_split(found) {
+                self.offer_splits(node, found.token, fact_id, first, None);
+            } else {
+                self.offer(node, found.token, fact_id, lengths, found.outcome);
             }
         }
+    }
+
+    /// Offer a match, whose comparisons have an `outcome`, to a partial match that is not
+    /// decided yet. Returns whether another split of the same fact could still make a
+    /// difference. CLIPS evaluates the test CEs behind the condition for each of them. If
+    /// they fail, that can only be seen if they have an effect, are an error or can change.
+    pub(super) fn offer(
+        &mut self,
+        node: SearchNode,
+        parent: TokenId,
+        fact_id: FactId,
+        lengths: Option<&SplitLengths>,
+        outcome: TestOutcome,
+    ) -> bool {
+        // What an earlier match has led to can have removed the partial match.
+        let open = |drive: &Self| {
+            drive.token_store.get(parent).is_some()
+                && (node.leading || !drive.is_decided(node, parent))
+        };
+        if !open(self) {
+            return false;
+        }
+        let outcome = self.test_match(node.id, parent, fact_id, lengths, outcome);
+        let error_decides = node.negative && !node.leading;
+        if !(outcome.passed() || (outcome == TestOutcome::Error && error_decides)) {
+            return false;
+        }
+        // A negated condition whose test CEs have failed does not look for a match that
+        // would block it either.
+        let tested = node.tests_matches.then(|| self.test_after(node.id, parent));
+        let tested = tested.flatten();
+        if tested.map_or(true, TestOutcome::passed) && !self.is_decided(node, parent) {
+            self.decide(node, parent, fact_id);
+        }
+        let has_choices = |drive: &Self| {
+            let plan = drive.beta.sequence(node.id);
+            plan.is_some_and(SequencePattern::has_choices)
+        };
+        tested.is_some_and(|outcome| {
+            has_choices(self)
+                && open(self)
+                && (outcome == TestOutcome::Error || !self.is_fixed_after(node.id))
+        })
+    }
+
+    /// Offer one split of a fact after the other, of which `first` is the first one that
+    /// passes the comparisons. A split of the arriving fact that is still to come is queued
+    /// with its `arrival`.
+    pub(super) fn offer_splits(
+        &mut self,
+        node: SearchNode,
+        parent: TokenId,
+        fact_id: FactId,
+        first: SplitLengths,
+        arrival: Option<i64>,
+    ) {
+        let id = node.id;
+        let mut lengths = first;
+        while self.offer(node, parent, fact_id, None, TestOutcome::Pass) {
+            let further = self.next_splits(id, parent, fact_id, &lengths, 1);
+            let Some(next) = further.matches.into_iter().next() else {
+                return;
+            };
+            let coming = self.enters_in_turn(id, fact_id);
+            let coming = coming.then(|| self.coming_place(id, &next)).flatten();
+            if let Some(place) = coming {
+                let arrival = arrival.unwrap_or_else(|| self.next_arrival());
+                self.queue_split(SplitMatch {
+                    place,
+                    node: id,
+                    arrival,
+                    parent,
+                    lengths: next,
+                    next_batch: 0,
+                });
+                return;
+            }
+            lengths = next;
+        }
+    }
+
+    /// Whether the test CEs after a condition have the same outcome whenever they are
+    /// evaluated.
+    fn is_fixed_after(&self, node: NodeId) -> bool {
+        let search = self.beta.get_node(node).and_then(BetaNode::search);
+        let tests = search.and_then(|search| search.passing.as_ref());
+        tests.map_or(true, |tests| self.are_fixed(tests))
     }
 
     /// Look for a later match to replace that of a retracted fact. Returns

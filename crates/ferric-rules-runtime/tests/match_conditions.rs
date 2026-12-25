@@ -121,3 +121,91 @@ fn stepping_through_tested_matches_equals_one_run() {
     assert_eq!(output(&mut stepped), expected);
     assert_eq!(expected.lines().count(), 1 + 3 + 2 + 4);
 }
+
+/// A fact can match a `not` or `exists` in several ways. CLIPS evaluates the test CE behind
+/// the condition for each of them until one decides, in turn with other conditions of the
+/// same pattern. The outputs are those of CLIPS 6.30, and so is the number of errors.
+#[test]
+fn a_test_ce_behind_a_condition_is_evaluated_for_each_way_to_match() {
+    let seen = "(deffunction seen (?what) (printout t ?what \" \") FALSE)";
+    let late = "(defglobal ?*n* = 0)
+        (deffunction late (?from) (bind ?*n* (+ ?*n* 1)) (= ?*n* ?from))";
+    // Definitions, rules, the commands after them, the output and the number of errors.
+    let programs = [
+        (
+            seen,
+            "(defrule a (k ?k) (not (l $? ?x $?)) (test (seen a)) =>)
+             (defrule b (k ?k) (exists (l $? ?x $?)) (test (seen b)) =>)
+             (defrule c (k ?k) (not (l $? 1 $?)) (test (seen c)) =>)",
+            "(assert (k 1)); (assert (k 2)); (assert (l 1 2 1)); (assert (k 3))",
+            "c a c a c c b b a a b b a a c c b b a a b b b ",
+            0,
+        ),
+        // The fact is still arriving when it leads to a partial match for the `exists`.
+        (
+            seen,
+            "(defrule a (l $? ?x $?) (exists (l $? ?y $?)) (test (seen ?x)) =>)",
+            "(assert (l 1 2 3)); (assert (l 4))",
+            "3 3 2 2 2 3 1 1 1 1 2 3 4 4 4 4 ",
+            0,
+        ),
+        (
+            seen,
+            "(defrule a (exists (l $? ?x $?)) (test (seen a)) =>)
+             (defrule b (not (l $? ?x $?)) (test (seen b)) =>)",
+            "(assert (l 1 2 3))",
+            "b b a b a b a ",
+            0,
+        ),
+        // One of the ways decides although the first did not.
+        (
+            late,
+            "(defrule a (k ?k) (not (l $? ?x $?)) (test (late 4)) =>)
+             (defrule b (k ?k) (exists (l $? ?x $?)) (test (late 9)) => (printout t \"b\" ?k))",
+            "(assert (k 1)); (assert (l 1 2 3)); (assert (k 2)); (printout t ?*n*); (run)",
+            "9b2",
+            0,
+        ),
+        (
+            "",
+            "(defrule a (k ?k) (exists (l $? ?x $?)) (test (> ?k 0)) =>)",
+            "(assert (k a)); (assert (l 1 2 3)); (assert (l 4)); (assert (k b))",
+            "",
+            8,
+        ),
+        // A test that can only fail again is not repeated.
+        (
+            "",
+            "(defrule a (k ?k) (exists (l $? ?x $?)) (test (> ?k 1)) => (printout t \"a\" ?k))",
+            "(assert (k 1)); (assert (l 1 2 3)); (assert (k 2)); (run)",
+            "a2",
+            0,
+        ),
+    ];
+    for (definitions, rules, commands, expected, errors) in programs {
+        for restored in [false, true] {
+            let mut engine = Engine::with_rules(definitions).unwrap();
+            engine.load_str(rules).unwrap();
+            let (mut printed, mut diagnostics) = (output(&mut engine), 0);
+            for command in commands.split(';').map(str::trim) {
+                #[cfg(feature = "serde")]
+                if restored {
+                    let format = ferric_rules_runtime::SerializationFormat::Cbor;
+                    let saved = engine.serialize(format).unwrap();
+                    engine = Engine::deserialize(&saved, format).unwrap();
+                }
+                if command == "(run)" {
+                    engine.run(RunLimit::Unlimited).unwrap();
+                } else {
+                    engine.eval_str(command).unwrap();
+                }
+                printed += &output(&mut engine);
+                diagnostics += engine.action_diagnostics().len();
+                engine.clear_action_diagnostics();
+                engine.debug_assert_consistency();
+            }
+            let _ = restored;
+            assert_eq!((&*printed, diagnostics), (expected, errors), "{rules}");
+        }
+    }
+}

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 
-use super::search::Candidates;
+use super::search::{Candidates, SearchNode};
 use super::{
     check_join, check_split_join, first_split, indexable_tests, indexed_parent_tokens,
     AlphaMemoryId, BetaNode, Fact, FactId, HeldValues, JoinTest, MatchHost, NetworkDrive, NodeId,
@@ -39,16 +39,6 @@ pub(super) struct ComparedMatch {
     pub(super) outcome: TestOutcome,
     /// The place of its split in [`ComparedMatches::splits`].
     split: u32,
-}
-
-impl ComparedMatch {
-    pub(super) fn new(token: TokenId, outcome: TestOutcome) -> Self {
-        Self {
-            token,
-            outcome,
-            split: 0,
-        }
-    }
 }
 
 /// The partial matches for which the comparisons have not failed.
@@ -484,6 +474,38 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
     }
 
+    /// Like [`Self::offer_splits`], for the splits of a fact that has been found at a place.
+    pub(super) fn offer_found_splits(
+        &mut self,
+        node: SearchNode,
+        parent: TokenId,
+        facts: &mut FoundFacts,
+        place: usize,
+    ) {
+        let mut next = 0;
+        while let (Some(fact), Some(split)) = (facts.found.get(place), facts.split(place, next)) {
+            let fact_id = fact.id;
+            match split {
+                Ok((_, outcome)) => {
+                    if !self.offer(node, parent, fact_id, None, outcome) {
+                        return;
+                    }
+                    next += 1;
+                }
+                Err((last, size)) => {
+                    let further = self.next_splits(node.id, parent, fact_id, &last, size);
+                    if facts.room < further.matches.len() {
+                        if let Some(first) = further.matches.into_iter().next() {
+                            self.offer_splits(node, parent, fact_id, first, None);
+                        }
+                        return;
+                    }
+                    facts.add_splits(place, further);
+                }
+            }
+        }
+    }
+
     /// What [`Self::next_splits`] has found for another node with the same comparisons as
     /// the last splits of the arriving fact, and how to remember that for further nodes.
     pub(super) fn further_splits(
@@ -493,14 +515,30 @@ impl<H: MatchHost> NetworkDrive<H> {
         fact_id: FactId,
         after: &[usize],
     ) -> Option<(FurtherKey, Option<SplitMatches>)> {
-        let BetaNode::Join {
+        let (BetaNode::Join {
             parent: before,
             alpha_memory,
             pattern,
             tests,
             sequence,
             ..
-        } = self.beta.get_node(node)?
+        }
+        | BetaNode::Negative {
+            parent: before,
+            alpha_memory,
+            pattern,
+            tests,
+            sequence,
+            ..
+        }
+        | BetaNode::Exists {
+            parent: before,
+            alpha_memory,
+            pattern,
+            tests,
+            sequence,
+            ..
+        }) = self.beta.get_node(node)?
         else {
             return None;
         };
@@ -687,14 +725,48 @@ mod tests {
         }
     }
 
+    /// A test CE behind a condition that fails is evaluated for the next split of the
+    /// fact, but not if that cannot make a difference.
+    #[test]
+    fn a_test_ce_that_cannot_change_is_evaluated_once_for_a_fact() {
+        let fields: Vec<i64> = (0..20).collect();
+        for kind in [Kind::Negative, Kind::Exists] {
+            for (fixed, expected) in [(false, 20), (true, 1)] {
+                let mut network = Network::new(ConflictResolutionStrategy::Depth);
+                let limit = network.pattern("limit", false);
+                let mut list = network.any_item(None);
+                list.variable_slots.clear();
+                list.negated = kind == Kind::Negative;
+                list.exists = kind == Kind::Exists;
+                let test = CompilableCondition::Predicate {
+                    condition: condition(1),
+                    own_join: false,
+                };
+                let patterns = [limit, list].map(CompilableCondition::Pattern);
+                let conditions: Vec<_> = patterns.into_iter().chain([test]).collect();
+                network.install_conditions(1, &conditions);
+                network.host.failing.push((RuleId(1), 1));
+                if fixed {
+                    network.host.fixed.push((RuleId(1), 1));
+                }
+                network.assert("limit", &[0]);
+                network.host.take_tested();
+                network.assert("item", &fields);
+                assert_eq!(network.host.take_tested().len(), expected, "{kind:?}");
+            }
+        }
+    }
+
     /// The search for the splits of a fact that match a partial match is shared as well,
-    /// also if there is only one fact or partial match, since the fact can be long.
+    /// also if there is only one fact or partial match, since the fact can be long. That
+    /// includes further splits for the case that the test CEs fail.
     #[test]
     fn rules_that_differ_in_a_test_ce_split_a_fact_once() {
         const LIMITS: i64 = 40;
 
-        // The comparisons of all changes, and what they lead to.
-        let run = |kind: Kind, rules: u32, limits: &[i64], lists: usize| {
+        // The comparisons of all changes, and what they lead to for each rule: matches and
+        // evaluations of its test CE.
+        let run = |kind: Kind, fail: bool, rules: u32, limits: &[i64], lists: usize| {
             let mut network = Network::new(ConflictResolutionStrategy::Depth);
             let limit = CompilableCondition::Pattern(network.pattern("limit", true));
             let mut list = network.any_item(None);
@@ -707,6 +779,9 @@ mod tests {
                     own_join: false,
                 };
                 network.install_conditions(rule, &[limit.clone(), list.clone(), test]);
+                if fail {
+                    network.host.failing.push((RuleId(rule), rule));
+                }
             }
             // Each limit is in the list twice.
             let fields: Vec<i64> = (0..LIMITS).chain(0..LIMITS).collect();
@@ -714,9 +789,14 @@ mod tests {
             let mut change = |change: &mut dyn FnMut(&mut Network) -> FactId| {
                 let mut fact = None;
                 let count = comparisons(|| fact = Some(change(&mut network)));
-                let matches = network.host.rete.agenda.len();
-                assert_eq!(matches % usize::try_from(rules).unwrap(), 0);
-                counts.push((count, matches / usize::try_from(rules).unwrap()));
+                let of_rule = |all: usize| {
+                    let rules = usize::try_from(rules).unwrap();
+                    assert_eq!(all % rules, 0);
+                    all / rules
+                };
+                let matches = of_rule(network.host.rete.agenda.len());
+                let tested = of_rule(network.host.take_tested().len());
+                counts.push((count, matches, tested));
                 fact.unwrap()
             };
             for &limit in limits {
@@ -739,10 +819,16 @@ mod tests {
         };
         let all: Vec<_> = (0..LIMITS - 2).collect();
         for kind in [Kind::Join, Kind::Negative, Kind::Exists] {
-            for (limits, lists) in [(&all[..], 1), (&all[..2], 20)] {
-                let one = run(kind, 1, limits, lists);
-                assert!(one.iter().any(|&(count, _)| count > 0), "{kind:?}");
-                assert_eq!(run(kind, RULES, limits, lists), one, "{kind:?}");
+            for fail in [false, true] {
+                for (limits, lists) in [(&all[..], 1), (&all[..2], 20)] {
+                    let one = run(kind, fail, 1, limits, lists);
+                    assert!(one.iter().any(|it| it.0 > 0), "{kind:?}");
+                    // Each limit matches each list in two ways.
+                    let tested = one[limits.len()].2;
+                    let ways = if fail || kind == Kind::Join { 2 } else { 1 };
+                    assert_eq!(tested, ways * limits.len(), "{kind:?}");
+                    assert_eq!(run(kind, fail, RULES, limits, lists), one, "{kind:?}");
+                }
             }
         }
     }
