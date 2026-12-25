@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1891
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1900
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -52,7 +52,7 @@ permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 fifteen record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
 [expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
-[evaluation error](#rhs-evaluation-errors) leaves behind, two record an order of
+[evaluation error](#rhs-evaluation-errors) leaves behind, one records an order of
 activations (see [Activation Ordering Contract](#activation-ordering-contract)), one a
 focus change during a reset (see
 [Clearing working memory](#clearing-working-memory)), and three record that modules

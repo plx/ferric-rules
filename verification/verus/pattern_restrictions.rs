@@ -48,7 +48,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Models `ferric_rules_parser::Pattern` (parser stage2.rs:25).
+/// Models `ferric_rules_parser::Pattern` (parser stage2.rs:28).
 pub enum PatM {
     Ordered,
     Template,

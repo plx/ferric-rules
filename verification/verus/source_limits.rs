@@ -97,7 +97,7 @@ pub const MAX_EXPANDED_RULE_BYTES: usize = 8_388_608;
 // The parser AST, reduced to what `check_expansion` reads
 // ---------------------------------------------------------------------------
 
-/// `ferric_rules_parser::Constraint` (stage2.rs:83). Every variant other than
+/// `ferric_rules_parser::Constraint` (stage2.rs:86). Every variant other than
 /// `Not`/`And`/`Or` is a leaf for `check_expansion` (source_limits.rs:148).
 pub enum Constraint {
     Leaf,
@@ -106,12 +106,12 @@ pub enum Constraint {
     Or(Vec<Constraint>),
 }
 
-/// `ferric_rules_parser::SlotConstraint` (stage2.rs:70), constraints only.
+/// `ferric_rules_parser::SlotConstraint` (stage2.rs:73), constraints only.
 pub struct SlotConstraint {
     pub constraints: Vec<Constraint>,
 }
 
-/// `ferric_rules_parser::Pattern` (stage2.rs:25), children only.
+/// `ferric_rules_parser::Pattern` (stage2.rs:28), children only.
 pub enum Pattern {
     Ordered(Vec<Constraint>),
     Template(Vec<SlotConstraint>),
@@ -125,7 +125,7 @@ pub enum Pattern {
     Assigned(Box<Pattern>),
 }
 
-/// `ferric_rules_parser::RuleConstruct` (stage2.rs:527): the LHS and the
+/// `ferric_rules_parser::RuleConstruct` (stage2.rs:534): the LHS and the
 /// byte offsets of the rule's span.
 pub struct Rule {
     pub patterns: Vec<Pattern>,
@@ -424,7 +424,7 @@ pub open spec fn unit_c() -> spec_fn(Constraint) -> nat {
 //
 // Written from the documented meaning of `(or ...)` CEs (one rule variant
 // per branch, several `or` CEs give the Cartesian product; loader.rs:2647-2649
-// and 4851-4857), applied to every pattern-level `or` wherever it occurs: a
+// and 4452-4458), applied to every pattern-level `or` wherever it occurs: a
 // product keeps one branch of every non-empty `or` (whose own node and
 // unchosen branches disappear) and every other element. An empty `(or)` has
 // nothing to choose and is kept (one product). Field disjunctions are not

@@ -5,20 +5,28 @@
 //! What is proved (unbounded: any number of facts, slots, keys, tests and
 //! variables):
 //!
-//! * `lemma_join_eq_implies_same_key` / `lemma_same_key_implies_join_eq`:
-//!   for a bound value with an `AtomKey`, the join `Equal` test passes iff
-//!   the fact value has the same key (index soundness and completeness).
+//! * `lemma_join_eq_implies_same_keys`: values for which the join `Equal` test passes have
+//!   the same search keys (index soundness). Keys are hashes, so other values can have them
+//!   too, and every theorem allows for that.
+//! * The rule that keeps the indexes safe: a fact whose indexed slot equals a value, or that
+//!   has the value anywhere in an indexed part, as one field or as several in a row, is
+//!   filed under every search key of the value
+//!   (`lemma_equal_slot_is_filed_under_all_keys`,
+//!   `lemma_value_within_is_filed_under_all_keys`).
 //! * Alpha memory (`AlphaMem` = `facts` + `slot_indices` + `indexed_slots`):
 //!   `insert`, `remove`, `request_index` (backfill), `request_index_empty`
-//!   and `clear` preserve `inv`, which says every lookup on an indexed slot
+//!   and `clear` preserve `inv`, which says every lookup on an indexed field
 //!   equals the naive filter of the memory's facts by key, in memory order,
-//!   that only indexed slots have entries, and that empty buckets and empty
-//!   slot maps are pruned (`lemma_*_inv`, `theorem_lookup_is_naive_filter`).
+//!   that only indexed fields have entries, and that empty buckets and empty
+//!   slot maps are pruned (`lemma_*_inv`, `theorem_lookup_is_naive_filter`). A fact is
+//!   filed under any number of keys for one field, and a key can come twice.
 //!   `theorem_reachable_memories_are_consistent`: `inv` holds after every
 //!   operation sequence that meets the production preconditions.
 //! * `theorem_candidates_then_residual_equals_scan`: for any memory satisfying
-//!   `inv`, any join tests and any bindings, `collect_candidate_facts`
-//!   (index path or scan, threshold 16) followed by `evaluate_join` keeps
+//!   `inv`, any join tests and any bindings, `facts_to_search` (the shortest bucket
+//!   under any key of any equality with a slot and then, if 16 facts are left, with a
+//!   multifield) and `collect_candidate_facts` (that, or a scan
+//!   below 16 facts) followed by `evaluate_join` keep
 //!   exactly the facts, in the same order, that `evaluate_join` keeps from a
 //!   full scan.
 //! * `AlphaNetwork` (`theorem_assert_fact_keeps_reverse_index_exact`,
@@ -45,10 +53,14 @@
 //!   the physical selector reads (for template plans, under `validate`'s
 //!   rule that a scalar slot segment projects one single field). A selector
 //!   of a template slot is a physical one already, beside any plan.
+//!   `theorem_the_only_capture_is_between`: a capture without another one beside it is, in
+//!   every split, all that a fixed number of fields before and after it leave.
+//!   `theorem_a_field_is_in_its_indexed_part`: any other logical field lies, in every split,
+//!   in the part of the fact that `indexed_field` names for it.
 //!   `theorem_plan_candidates_then_residual_equals_scan`: with a sequence
-//!   plan, if every physical selector reads the same value as its logical
-//!   field in every split, collecting candidates through the selector-mapped
-//!   index and keeping the facts some split of which passes every join test
+//!   plan, if every split reads a logical field in the slot or part that
+//!   `indexed_field` names, collecting candidates through these
+//!   indexes and keeping the facts some split of which passes every join test
 //!   gives exactly the facts, in memory order, that a full scan gives.
 //! * `BindingSet` (executable model with `Vec`): `get` is total over every
 //!   `VarId`; `set` refines map insertion and widens exactly to `var + 1`
@@ -74,23 +86,30 @@
 //!   sequence without duplicates (`oset_insert` appends, `oset_remove`
 //!   filters the key out). Its linked-hash-table implementation is not
 //!   modelled. Hash maps are modelled as `Map`s.
+//! * The model has all requested indexes from the start. In production, those of
+//!   multifields (`part_indices`) are missing until the first search that uses them, for
+//!   which `index_parts` files all facts as `request_index` does, and again after `remove`
+//!   has left fewer than 8 facts. The model has the indexes as such a search finds them.
 //! * Fact contents are an uninterpreted function `field(fact, slot)`: facts
 //!   are immutable, and every theorem holds for every interpretation. This
 //!   assumes `insert`/`remove` are called with the fact data the id was
 //!   asserted with (production passes the fact-base entry).
 //! * Values: atoms (integers, float bit patterns, symbols, byte strings),
-//!   `Void` and flat multifields of atoms. Instance names, fact addresses and
+//!   `Void` and flat multifields of atoms. A multifield that a host asserts as one field
+//!   can stand in an indexed part, and a capture that holds one has its atoms in place of
+//!   it. Deeper nesting is covered by rete/search_tests.rs only. Instance names, fact addresses and
 //!   external addresses behave like symbols for keys and join equality and
-//!   are not modelled separately.
+//!   are not modelled separately. The hash of a value is an uninterpreted function of it;
+//!   that production hashes equal values alike is checked by Kani
+//!   (crates/ferric-rules-core/src/fact/kani_proofs.rs) and by a test in fact.rs.
 //! * Join tests other than `Equal` are an uninterpreted predicate: the
 //!   candidate theorem holds whatever they compute. Their value semantics
 //!   are checked by Kani in crates/ferric-rules-core/src/rete/kani_proofs.rs.
-//! * Candidate collection is modelled for the scalar (non-sequence) index
-//!   path; for sequence plans only the selector/placement correspondence is
+//! * For sequence plans only the selector/placement correspondence is
 //!   modelled (`place_segment`/`place_all` describe where each logical field
 //!   of a split reads from; which splits the search enumerates and how it
 //!   prunes them is not modelled here, and the Kani harnesses comparing
-//!   `evaluate_pattern`/`split_matches` with a naive split enumeration ran
+//!   `first_split`/`split_matches` with a naive split enumeration ran
 //!   out of memory, see crates/ferric-rules-core/src/rete/kani_proofs.rs).
 //!   `theorem_plan_candidates_then_residual_equals_scan` abstracts splits to
 //!   an uninterpreted `split_value(fact, split, logical field)` and takes
@@ -105,7 +124,8 @@
 //! Known gaps: `request_index` is proved under the precondition that every
 //! memory fact is in the fact base (a fact missing from it would be left out
 //! of the index; production upholds this because alpha memories only hold
-//! live facts). `assert_fact` is proved for a fact not yet in the network
+//! live facts, and `index_parts` also gets the one that is just being retracted, see
+//! rete/search.rs:524 `candidates`). `assert_fact` is proved for a fact not yet in the network
 //! (each fact id is asserted once). The network theorems assume `net_wf`
 //! (every child id exceeds its parent's), which node creation and
 //! `retain_memories` maintain but which is not proved here.
@@ -118,7 +138,7 @@ use vstd::prelude::*;
 verus! {
 
 // ===========================================================================
-// Values, atom keys and join equality
+// Values, their hashes and join equality
 // ===========================================================================
 
 /// Models crates/ferric-rules-core/src/value.rs:280 enum `Value`, restricted to the variants whose behaviour the
@@ -138,22 +158,15 @@ pub enum Val {
     Multi(Seq<Atom>),
 }
 
-/// Models crates/ferric-rules-core/src/value.rs:497 enum `AtomKey`: atoms keep their identity, the key of a float is
-/// its bit pattern.
-pub type Key = Atom;
+/// A key of an index: the hash of a value.
+pub type Key = u64;
 
-/// Models crates/ferric-rules-core/src/value.rs:530 `<AtomKey as TryFrom<&Value>>::try_from` (via
-/// `AtomKey::from_value`, crates/ferric-rules-core/src/value.rs:516): every atom has a key; `Multifield`
-/// and `Void` have none.
-pub open spec fn atom_key(v: Val) -> Option<Key> {
-    match v {
-        Val::A(a) => Some(a),
-        Val::Void => None,
-        Val::Multi(_) => None,
-    }
-}
+/// Models crates/ferric-rules-core/src/fact.rs:325 `value_hash`. All that matters is that it is a function of
+/// the value, so that equal values have the same hash. Others can have it too: every theorem
+/// below holds for every such function.
+pub uninterp spec fn value_hash(v: Val) -> Key;
 
-/// Models crates/ferric-rules-core/src/rete.rs:3022 `values_join_eq`. Same-type atoms compare by content
+/// Models crates/ferric-rules-core/src/rete.rs:2557 `values_join_eq`. Same-type atoms compare by content
 /// (floats by bits), multifields element-wise (`Value::structural_eq`),
 /// `Void` is incomparable, and every other pair is unequal.
 pub open spec fn join_eq(a: Val, b: Val) -> Option<bool> {
@@ -169,24 +182,45 @@ pub open spec fn join_eq(a: Val, b: Val) -> Option<bool> {
     }
 }
 
-/// Index soundness lemma: when the bound value has a key, a passing `Equal`
-/// join test forces the fact value to have the very same key.
-pub proof fn lemma_join_eq_implies_same_key(a: Val, b: Val)
-    requires
-        join_eq(a, b) == Some(true),
-        atom_key(b) is Some,
-    ensures
-        atom_key(a) == atom_key(b),
-{
+/// Models crates/ferric-rules-core/src/alpha.rs:588 `fields_of`, without multifields among them.
+pub open spec fn atoms_of(v: Val) -> Seq<Val> {
+    match v {
+        Val::Multi(atoms) => atoms.map_values(|a: Atom| Val::A(a)),
+        v => seq![v],
+    }
 }
 
-/// And the converse (index completeness): equal keys make `Equal` pass.
-pub proof fn lemma_same_key_implies_join_eq(a: Val, b: Val)
+pub open spec fn hashes(values: Seq<Val>) -> Seq<Key> {
+    values.map_values(|v: Val| value_hash(v))
+}
+
+/// Models crates/ferric-rules-core/src/alpha.rs:540 `search_keys`: the whole value for an index of a slot, and
+/// the first `SEARCH_KEYS` atoms of it for an index of a part that can hold it anywhere.
+pub open spec fn search_keys(slot: int, v: Val) -> Seq<Key> {
+    if is_part(slot) {
+        let atoms = atoms_of(v);
+        hashes(
+            atoms.take(
+                if atoms.len() < 8 {
+                    atoms.len() as int
+                } else {
+                    8
+                },
+            ),
+        )
+    } else {
+        seq![value_hash(v)]
+    }
+}
+
+/// Index soundness lemma: values for which an `Equal` join test passes have the same
+/// atoms, and so the same keys to search for.
+pub proof fn lemma_join_eq_implies_same_keys(slot: int, a: Val, b: Val)
     requires
-        atom_key(a) is Some,
-        atom_key(a) == atom_key(b),
-    ensures
         join_eq(a, b) == Some(true),
+    ensures
+        atoms_of(a) == atoms_of(b),
+        search_keys(slot, a) == search_keys(slot, b),
 {
 }
 
@@ -194,18 +228,154 @@ pub proof fn lemma_same_key_implies_join_eq(a: Val, b: Val)
 // Fact contents
 // ===========================================================================
 
-/// The value a fact holds at a slot, as `get_slot_value` (crates/ferric-rules-core/src/alpha.rs:422) reads
-/// it from the fact base. Facts are immutable once asserted, so this is a
-/// fixed (uninterpreted) function: every theorem below holds for every
-/// possible content of every fact.
+/// The value a fact holds at a slot, as `get_slot_value` (crates/ferric-rules-core/src/alpha.rs:510) reads
+/// it from the fact base, or the multifield that `IndexedField::Between` stands for.
+/// Facts are immutable once asserted, so this is a fixed (uninterpreted) function: every
+/// theorem below holds for every possible content of every fact.
 pub uninterp spec fn field(f: int, slot: int) -> Option<Val>;
 
-/// The index key of fact `f` at `slot`: `get_slot_value` then
-/// `AtomKey::from_value` (crates/ferric-rules-core/src/alpha.rs:263-264).
-pub open spec fn key_at(f: int, slot: int) -> Option<Key> {
-    match field(f, slot) {
-        Some(v) => atom_key(v),
-        None => None,
+/// Whether an indexed field is a part of the fact that can hold a value anywhere
+/// (`Within` or `From` of crates/ferric-rules-core/src/alpha.rs:41 `IndexedField`) and not one slot. Indexed
+/// fields of both kinds are numbered together.
+pub uninterp spec fn is_part(slot: int) -> bool;
+
+/// Whether an indexed field is a multifield or a part of one, `IndexedField::is_part`: any
+/// but a slot. A search uses these indexes only if it would look at many facts otherwise.
+pub uninterp spec fn is_searched_late(slot: int) -> bool;
+
+/// The fields in such a part of fact `f`: those of a multislot, or of an ordered fact from
+/// one on. A host can assert a multifield as one of them.
+pub uninterp spec fn part(f: int, slot: int) -> Seq<Val>;
+
+/// The atoms of all values, one after the other.
+pub open spec fn all_atoms(values: Seq<Val>) -> Seq<Val>
+    decreases values.len(),
+{
+    if values.len() == 0 {
+        Seq::empty()
+    } else {
+        all_atoms(values.drop_last()) + atoms_of(values.last())
+    }
+}
+
+/// Models crates/ferric-rules-core/src/alpha.rs:525 `index_keys`: what fact `f` is filed under at `slot`. A
+/// key can come twice.
+pub open spec fn index_keys(f: int, slot: int) -> Seq<Key> {
+    if is_part(slot) {
+        hashes(all_atoms(part(f, slot)))
+    } else {
+        match field(f, slot) {
+            Some(v) => seq![value_hash(v)],
+            None => Seq::empty(),
+        }
+    }
+}
+
+/// Whether a fact is filed under a key at `slot`.
+pub open spec fn filed(slot: int, key: Key) -> spec_fn(int) -> bool {
+    |f: int| index_keys(f, slot).contains(key)
+}
+
+/// The rule that keeps the indexes safe, for one slot: a fact whose value there equals `v`
+/// is filed under all keys of `v`.
+pub proof fn lemma_equal_slot_is_filed_under_all_keys(f: int, slot: int, v: Val, key: Key)
+    requires
+        !is_part(slot),
+        field(f, slot) is Some,
+        join_eq(field(f, slot)->0, v) == Some(true),
+        search_keys(slot, v).contains(key),
+    ensures
+        filed(slot, key)(f),
+{
+    lemma_join_eq_implies_same_keys(slot, field(f, slot)->0, v);
+}
+
+pub proof fn lemma_all_atoms_contains(values: Seq<Val>, i: int, atom: Val)
+    requires
+        0 <= i < values.len(),
+        atoms_of(values[i]).contains(atom),
+    ensures
+        all_atoms(values).contains(atom),
+    decreases values.len(),
+{
+    let (rest, last) = (all_atoms(values.drop_last()), atoms_of(values.last()));
+    if i < values.len() - 1 {
+        lemma_all_atoms_contains(values.drop_last(), i, atom);
+        let k = choose|k: int| 0 <= k < rest.len() && rest[k] == atom;
+        assert((rest + last)[k] == atom);
+    } else {
+        let k = choose|k: int| 0 <= k < last.len() && last[k] == atom;
+        assert((rest + last)[rest.len() + k] == atom);
+    }
+}
+
+/// The value that a pattern reads somewhere in a part: one of its fields, or several in a
+/// row (`length` of them from `start` on) as one multifield.
+pub open spec fn reads_within(v: Val, values: Seq<Val>, start: int, length: int) -> bool {
+    &&& 0 <= start && 0 <= length && start + length <= values.len()
+    &&& (length == 1 && v == values[start]) || atoms_of(v) == all_atoms(
+        values.subrange(start, start + length),
+    )
+}
+
+pub open spec fn reads_somewhere(v: Val, values: Seq<Val>) -> bool {
+    exists|start: int, length: int| #[trigger] reads_within(v, values, start, length)
+}
+
+/// The same rule for a value anywhere in a part of the fact.
+pub proof fn lemma_value_within_is_filed_under_all_keys(
+    f: int,
+    slot: int,
+    start: int,
+    length: int,
+    read: Val,
+    v: Val,
+    key: Key,
+)
+    requires
+        is_part(slot),
+        reads_within(read, part(f, slot), start, length),
+        join_eq(read, v) == Some(true),
+        search_keys(slot, v).contains(key),
+    ensures
+        filed(slot, key)(f),
+{
+    lemma_join_eq_implies_same_keys(slot, read, v);
+    let values = part(f, slot);
+    let keys = search_keys(slot, v);
+    let k = choose|k: int| 0 <= k < keys.len() && keys[k] == key;
+    let atom = atoms_of(read)[k];
+    assert(value_hash(atom) == key);
+    if length == 1 && read == values[start] {
+        lemma_all_atoms_contains(values, start, atom);
+    } else {
+        lemma_all_atoms_of_a_run(values, start, start + length, atom);
+    }
+    let atoms = all_atoms(values);
+    let i = choose|i: int| 0 <= i < atoms.len() && atoms[i] == atom;
+    assert(hashes(atoms)[i] == key);
+}
+
+pub proof fn lemma_all_atoms_of_a_run(values: Seq<Val>, start: int, end: int, atom: Val)
+    requires
+        0 <= start <= end <= values.len(),
+        all_atoms(values.subrange(start, end)).contains(atom),
+    ensures
+        all_atoms(values).contains(atom),
+    decreases end - start,
+{
+    let run = values.subrange(start, end);
+    if run.len() > 0 {
+        let (rest, last) = (all_atoms(run.drop_last()), atoms_of(run.last()));
+        let k = choose|k: int| 0 <= k < (rest + last).len() && (rest + last)[k] == atom;
+        assert(run.drop_last() =~= values.subrange(start, end - 1));
+        if k < rest.len() {
+            assert(rest[k] == atom);
+            lemma_all_atoms_of_a_run(values, start, end - 1, atom);
+        } else {
+            assert(last[k - rest.len()] == atom);
+            lemma_all_atoms_contains(values, end - 1, atom);
+        }
     }
 }
 
@@ -244,21 +414,21 @@ pub open spec fn oset_remove(s: Seq<int>, x: int) -> (Seq<int>, bool) {
 
 pub type Index = Map<int, Map<Key, Seq<int>>>;
 
-/// Models crates/ferric-rules-core/src/alpha.rs:223 `AlphaMemory`: `facts` (an `OrderedSet<FactId>`),
-/// `slot_indices` and `indexed_slots`.
+/// Models crates/ferric-rules-core/src/alpha.rs:253 `AlphaMemory`: `facts` (an `OrderedSet<FactId>`),
+/// `slot_indices` with `part_indices`, and `indexed_slots`.
 pub struct AlphaMem {
     pub facts: Seq<int>,
     pub index: Index,
     pub indexed: Seq<int>,
 }
 
-/// The facts an index bucket must hold: the memory's facts with that key at
-/// that slot, in memory order.
+/// The facts an index bucket must hold: the memory's facts that are filed under that
+/// key at that slot, in memory order.
 pub open spec fn bucket(facts: Seq<int>, slot: int, key: Key) -> Seq<int> {
-    facts.filter(|f: int| key_at(f, slot) == Some(key))
+    facts.filter(filed(slot, key))
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:376 `lookup_by_slot`: `None` when the slot or key has no
+/// Models crates/ferric-rules-core/src/alpha.rs:457 `lookup_by_slot`: `None` when the slot or key has no
 /// entry.
 pub open spec fn lookup_by_slot(m: AlphaMem, slot: int, key: Key) -> Option<Seq<int>> {
     if m.index.contains_key(slot) && m.index[slot].contains_key(key) {
@@ -306,7 +476,8 @@ pub open spec fn inv(m: AlphaMem) -> bool {
 }
 
 /// Models `slot_indices.entry(slot).or_default().entry(key).or_default()
-/// .insert(fact_id)` (crates/ferric-rules-core/src/alpha.rs:265-270 and 340-345).
+/// .insert(fact_id)` (in crates/ferric-rules-core/src/alpha.rs:293 `insert` and
+/// crates/ferric-rules-core/src/alpha.rs:408 `request_index`).
 pub open spec fn index_add(index: Index, slot: int, key: Key, f: int) -> Index {
     let keys = if index.contains_key(slot) {
         index[slot]
@@ -321,7 +492,7 @@ pub open spec fn index_add(index: Index, slot: int, key: Key, f: int) -> Index {
     index.insert(slot, keys.insert(key, oset_insert(set, f).0))
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:430 `remove_from_slot_index`.
+/// Models crates/ferric-rules-core/src/alpha.rs:619 `remove_from_slot_index`.
 pub open spec fn remove_from_slot_index(index: Index, slot: int, key: Key, f: int) -> Index {
     if index.contains_key(slot) {
         let key_map = index[slot];
@@ -345,7 +516,35 @@ pub open spec fn remove_from_slot_index(index: Index, slot: int, key: Key, f: in
     }
 }
 
-/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:255 `insert`, after
+/// The `for key in index_keys(..)` loops of crates/ferric-rules-core/src/alpha.rs:293 `insert` and
+/// alpha.rs:408 `request_index`, after their first `n` iterations.
+pub open spec fn add_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n: nat) -> Index
+    decreases n,
+{
+    if n == 0 {
+        index
+    } else {
+        index_add(add_keys(index, slot, keys, f, (n - 1) as nat), slot, keys[n - 1], f)
+    }
+}
+
+/// The same loop of crates/ferric-rules-core/src/alpha.rs:360 `remove`.
+pub open spec fn remove_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n: nat) -> Index
+    decreases n,
+{
+    if n == 0 {
+        index
+    } else {
+        remove_from_slot_index(
+            remove_keys(index, slot, keys, f, (n - 1) as nat),
+            slot,
+            keys[n - 1],
+            f,
+        )
+    }
+}
+
+/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:293 `insert`, after
 /// its first `n` iterations.
 pub open spec fn insert_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> Index
     decreases n,
@@ -355,14 +554,12 @@ pub open spec fn insert_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> I
     } else {
         let index = insert_loop(index, slots, f, (n - 1) as nat);
         let slot = slots[n - 1];
-        match key_at(f, slot) {
-            Some(key) => index_add(index, slot, key, f),
-            None => index,
-        }
+        let keys = index_keys(f, slot);
+        add_keys(index, slot, keys, f, keys.len())
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:255 `AlphaMemory::insert`.
+/// Models crates/ferric-rules-core/src/alpha.rs:293 `AlphaMemory::insert`.
 pub open spec fn insert(m: AlphaMem, f: int) -> AlphaMem {
     let (facts, added) = oset_insert(m.facts, f);
     if !added {
@@ -372,7 +569,7 @@ pub open spec fn insert(m: AlphaMem, f: int) -> AlphaMem {
     }
 }
 
-/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:279 `remove`.
+/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:360 `remove`.
 pub open spec fn remove_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> Index
     decreases n,
 {
@@ -381,14 +578,12 @@ pub open spec fn remove_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> I
     } else {
         let index = remove_loop(index, slots, f, (n - 1) as nat);
         let slot = slots[n - 1];
-        match key_at(f, slot) {
-            Some(key) => remove_from_slot_index(index, slot, key, f),
-            None => index,
-        }
+        let keys = index_keys(f, slot);
+        remove_keys(index, slot, keys, f, keys.len())
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:279 `AlphaMemory::remove`.
+/// Models crates/ferric-rules-core/src/alpha.rs:360 `AlphaMemory::remove`.
 pub open spec fn remove(m: AlphaMem, f: int) -> AlphaMem {
     let (facts, removed) = oset_remove(m.facts, f);
     if !removed {
@@ -398,7 +593,7 @@ pub open spec fn remove(m: AlphaMem, f: int) -> AlphaMem {
     }
 }
 
-/// The backfill loop of crates/ferric-rules-core/src/alpha.rs:327 `request_index` over the first `n`
+/// The backfill loop of crates/ferric-rules-core/src/alpha.rs:408 `request_index` over the first `n`
 /// facts; `in_base` models `fact_base.get(fact_id).is_some()`.
 pub open spec fn backfill_loop(
     index: Index,
@@ -415,17 +610,15 @@ pub open spec fn backfill_loop(
         let index = backfill_loop(index, facts, slot, in_base, (n - 1) as nat);
         let f = facts[n - 1];
         if in_base.contains(f) {
-            match key_at(f, slot) {
-                Some(key) => index_add(index, slot, key, f),
-                None => index,
-            }
+            let keys = index_keys(f, slot);
+            add_keys(index, slot, keys, f, keys.len())
         } else {
             index
         }
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:327 `AlphaMemory::request_index`.
+/// Models crates/ferric-rules-core/src/alpha.rs:408 `AlphaMemory::request_index`.
 pub open spec fn request_index(m: AlphaMem, slot: int, in_base: Set<int>) -> AlphaMem {
     if m.indexed.contains(slot) {
         m
@@ -438,7 +631,7 @@ pub open spec fn request_index(m: AlphaMem, slot: int, in_base: Set<int>) -> Alp
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:385 `AlphaMemory::clear`: facts and indices are dropped,
+/// Models crates/ferric-rules-core/src/alpha.rs:472 `AlphaMemory::clear`: facts and indices are dropped,
 /// the indexed slots are kept.
 pub open spec fn clear(m: AlphaMem) -> AlphaMem {
     AlphaMem { facts: Seq::empty(), index: Map::empty(), ..m }
@@ -738,6 +931,91 @@ pub proof fn lemma_push_no_duplicates(s: Seq<int>, x: int)
 // Loop lemmas
 // ===========================================================================
 
+pub proof fn lemma_add_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n: nat)
+    requires
+        n <= keys.len(),
+        pruned(index),
+        forall|k2: Key| !(#[trigger] ilookup(index, slot, k2)).contains(f),
+    ensures
+        pruned(add_keys(index, slot, keys, f, n)),
+        forall|s2: int, k2: Key|
+            #[trigger] ilookup(add_keys(index, slot, keys, f, n), s2, k2) == if s2 == slot
+                && keys.take(n as int).contains(k2) {
+                ilookup(index, s2, k2).push(f)
+            } else {
+                ilookup(index, s2, k2)
+            },
+        forall|s2: int|
+            #[trigger] add_keys(index, slot, keys, f, n).contains_key(s2) ==> index.contains_key(s2)
+                || s2 == slot,
+    decreases n,
+{
+    if n == 0 {
+        assert forall|k2: Key| !keys.take(0).contains(k2) by {}
+    } else {
+        lemma_add_keys(index, slot, keys, f, (n - 1) as nat);
+        let prev = add_keys(index, slot, keys, f, (n - 1) as nat);
+        let key = keys[n - 1];
+        assert forall|k2: Key| #[trigger]
+            keys.take(n as int).contains(k2) <==> keys.take(n - 1).contains(k2) || k2 == key by {
+            assert(keys.take(n as int) =~= keys.take(n - 1).push(key));
+            vstd::seq_lib::lemma_seq_contains_after_push(keys.take(n - 1), key, k2);
+        }
+        if keys.take(n - 1).contains(key) {
+            // The key comes again, and the fact is there.
+            let old = ilookup(index, slot, key);
+            assert(ilookup(prev, slot, key) == old.push(f));
+            assert(old.push(f)[old.len() as int] == f);
+            assert(ilookup(prev, slot, key).contains(f));
+            assert(prev.contains_key(slot) && prev[slot].contains_key(key));
+            assert(prev[slot].insert(key, prev[slot][key]) =~= prev[slot]);
+            assert(index_add(prev, slot, key, f) =~= prev);
+        } else {
+            assert(ilookup(prev, slot, key) == ilookup(index, slot, key));
+            lemma_index_add(prev, slot, key, f);
+        }
+    }
+}
+
+pub proof fn lemma_remove_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n: nat)
+    requires
+        n <= keys.len(),
+        pruned(index),
+    ensures
+        pruned(remove_keys(index, slot, keys, f, n)),
+        forall|s2: int, k2: Key|
+            #[trigger] ilookup(remove_keys(index, slot, keys, f, n), s2, k2) == if s2 == slot
+                && keys.take(n as int).contains(k2) {
+                ilookup(index, s2, k2).filter(other_than(f))
+            } else {
+                ilookup(index, s2, k2)
+            },
+        forall|s2: int|
+            #[trigger] remove_keys(index, slot, keys, f, n).contains_key(s2)
+                ==> index.contains_key(s2),
+    decreases n,
+{
+    if n == 0 {
+        assert forall|k2: Key| !keys.take(0).contains(k2) by {}
+    } else {
+        lemma_remove_keys(index, slot, keys, f, (n - 1) as nat);
+        let prev = remove_keys(index, slot, keys, f, (n - 1) as nat);
+        let key = keys[n - 1];
+        lemma_remove_from_slot_index(prev, slot, key, f);
+        assert forall|k2: Key| #[trigger]
+            keys.take(n as int).contains(k2) <==> keys.take(n - 1).contains(k2) || k2 == key by {
+            assert(keys.take(n as int) =~= keys.take(n - 1).push(key));
+            vstd::seq_lib::lemma_seq_contains_after_push(keys.take(n - 1), key, k2);
+        }
+        if keys.take(n - 1).contains(key) {
+            // The key comes again, and the fact is gone.
+            let old = ilookup(index, slot, key);
+            lemma_filter_contains_iff(old, other_than(f), f);
+            lemma_filter_out_absent(old.filter(other_than(f)), f);
+        }
+    }
+}
+
 pub proof fn lemma_insert_loop(index: Index, slots: Seq<int>, f: int, n: nat)
     requires
         n <= slots.len(),
@@ -749,7 +1027,7 @@ pub proof fn lemma_insert_loop(index: Index, slots: Seq<int>, f: int, n: nat)
         forall|s2: int, k2: Key|
             #[trigger] ilookup(insert_loop(index, slots, f, n), s2, k2) == if slots.take(
                 n as int,
-            ).contains(s2) && key_at(f, s2) == Some(k2) {
+            ).contains(s2) && filed(s2, k2)(f) {
                 ilookup(index, s2, k2).push(f)
             } else {
                 ilookup(index, s2, k2)
@@ -771,13 +1049,12 @@ pub proof fn lemma_insert_loop(index: Index, slots: Seq<int>, f: int, n: nat)
                 == slot) by {
             lemma_take_contains_step(slots, n as int, x);
         }
-        match key_at(f, slot) {
-            Some(key) => {
-                assert(ilookup(prev, slot, key) == ilookup(index, slot, key));
-                lemma_index_add(prev, slot, key, f);
-            },
-            None => {},
+        let keys = index_keys(f, slot);
+        assert(keys.take(keys.len() as int) =~= keys);
+        assert forall|k2: Key| !(#[trigger] ilookup(prev, slot, k2)).contains(f) by {
+            assert(ilookup(prev, slot, k2) == ilookup(index, slot, k2));
         }
+        lemma_add_keys(prev, slot, keys, f, keys.len());
     }
 }
 
@@ -791,7 +1068,7 @@ pub proof fn lemma_remove_loop(index: Index, slots: Seq<int>, f: int, n: nat)
         forall|s2: int, k2: Key|
             #[trigger] ilookup(remove_loop(index, slots, f, n), s2, k2) == if slots.take(
                 n as int,
-            ).contains(s2) && key_at(f, s2) == Some(k2) {
+            ).contains(s2) && filed(s2, k2)(f) {
                 ilookup(index, s2, k2).filter(other_than(f))
             } else {
                 ilookup(index, s2, k2)
@@ -812,13 +1089,9 @@ pub proof fn lemma_remove_loop(index: Index, slots: Seq<int>, f: int, n: nat)
                 == slot) by {
             lemma_take_contains_step(slots, n as int, x);
         }
-        match key_at(f, slot) {
-            Some(key) => {
-                assert(ilookup(prev, slot, key) == ilookup(index, slot, key));
-                lemma_remove_from_slot_index(prev, slot, key, f);
-            },
-            None => {},
-        }
+        let keys = index_keys(f, slot);
+        assert(keys.take(keys.len() as int) =~= keys);
+        lemma_remove_keys(prev, slot, keys, f, keys.len());
     }
 }
 
@@ -865,25 +1138,20 @@ pub proof fn lemma_backfill_loop(
         lemma_no_dup_last_not_in_prefix(facts, n as int);
         assert(in_base.contains(f));
         assert forall|k2: Key|
-            #[trigger] bucket(facts.take(n as int), slot, k2) == if key_at(f, slot) == Some(k2) {
+            #[trigger] bucket(facts.take(n as int), slot, k2) == if filed(slot, k2)(f) {
                 bucket(facts.take(n - 1), slot, k2).push(f)
             } else {
                 bucket(facts.take(n - 1), slot, k2)
             } by {
-            facts.take(n - 1).lemma_filter_push(f, |g: int| key_at(g, slot) == Some(k2));
+            facts.take(n - 1).lemma_filter_push(f, filed(slot, k2));
         }
-        match key_at(f, slot) {
-            Some(key) => {
-                lemma_filter_contains_iff(
-                    facts.take(n - 1),
-                    |g: int| key_at(g, slot) == Some(key),
-                    f,
-                );
-                assert(!ilookup(prev, slot, key).contains(f));
-                lemma_index_add(prev, slot, key, f);
-            },
-            None => {},
+        let keys = index_keys(f, slot);
+        assert(keys.take(keys.len() as int) =~= keys);
+        assert forall|k2: Key| !(#[trigger] ilookup(prev, slot, k2)).contains(f) by {
+            assert(ilookup(prev, slot, k2) == bucket(facts.take(n - 1), slot, k2));
+            lemma_filter_contains_iff(facts.take(n - 1), filed(slot, k2), f);
         }
+        lemma_add_keys(prev, slot, keys, f, keys.len());
     }
 }
 
@@ -891,7 +1159,7 @@ pub proof fn lemma_backfill_loop(
 // Invariant preservation
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/alpha.rs:241 `AlphaMemory::new`.
+/// Models crates/ferric-rules-core/src/alpha.rs:278 `AlphaMemory::new`.
 pub open spec fn new_memory() -> AlphaMem {
     AlphaMem { facts: Seq::empty(), index: Map::empty(), indexed: Seq::empty() }
 }
@@ -921,7 +1189,7 @@ pub proof fn lemma_insert_inv(m: AlphaMem, f: int)
             if m.index.contains_key(s2) {
                 assert(m.indexed.contains(s2));
                 assert(lookup(m, s2, k2) == bucket(m.facts, s2, k2));
-                lemma_filter_contains_iff(m.facts, |g: int| key_at(g, s2) == Some(k2), f);
+                lemma_filter_contains_iff(m.facts, filed(s2, k2), f);
             }
         }
         lemma_insert_loop(m.index, m.indexed, f, m.indexed.len());
@@ -932,7 +1200,7 @@ pub proof fn lemma_insert_inv(m: AlphaMem, f: int)
             slot,
             key,
         ) == bucket(out.facts, slot, key) by {
-            m.facts.lemma_filter_push(f, |g: int| key_at(g, slot) == Some(key));
+            m.facts.lemma_filter_push(f, filed(slot, key));
             assert(lookup(m, slot, key) == bucket(m.facts, slot, key));
         }
     }
@@ -958,10 +1226,10 @@ pub proof fn lemma_remove_inv(m: AlphaMem, f: int)
             slot,
             key,
         ) == bucket(out.facts, slot, key) by {
-            let p = |g: int| key_at(g, slot) == Some(key);
+            let p = filed(slot, key);
             assert(lookup(m, slot, key) == bucket(m.facts, slot, key));
             lemma_filter_commute(m.facts, other_than(f), p);
-            if key_at(f, slot) != Some(key) {
+            if !p(f) {
                 lemma_filter_contains_iff(m.facts, p, f);
                 lemma_filter_out_absent(m.facts.filter(p), f);
             }
@@ -1000,7 +1268,7 @@ pub proof fn lemma_request_index_inv(m: AlphaMem, slot: int, in_base: Set<int>)
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:356 `request_index_empty`, whose `assert!` panics on a
+/// Models crates/ferric-rules-core/src/alpha.rs:431 `request_index_empty`, whose `assert!` panics on a
 /// non-empty memory; the model therefore takes that as a precondition.
 pub open spec fn request_index_empty(m: AlphaMem, slot: int) -> AlphaMem
     recommends
@@ -1066,7 +1334,7 @@ pub proof fn lemma_clear_inv(m: AlphaMem)
 }
 
 /// Every lookup on an indexed slot returns exactly the facts a naive filter
-/// would — the facts whose slot value has that key, in memory (insertion)
+/// would — the facts that are filed under that key, in memory (insertion)
 /// order — and `None` exactly when there is no such fact.
 pub proof fn theorem_lookup_is_naive_filter(m: AlphaMem, slot: int, key: Key)
     requires
@@ -1096,7 +1364,7 @@ pub enum MemOp {
 }
 
 /// `base` models the fact base: `request_index` backfills only facts it can
-/// find there (crates/ferric-rules-core/src/alpha.rs:337).
+/// find there (crates/ferric-rules-core/src/alpha.rs:420).
 pub open spec fn apply(m: AlphaMem, op: MemOp, base: Set<int>) -> AlphaMem {
     match op {
         MemOp::Insert(f) => insert(m, f),
@@ -1109,7 +1377,7 @@ pub open spec fn apply(m: AlphaMem, op: MemOp, base: Set<int>) -> AlphaMem {
 
 /// Production preconditions: a fact entering an alpha memory is in the fact
 /// base (it is asserted there first), and `request_index_empty` is only used
-/// on an empty memory (it panics otherwise, crates/ferric-rules-core/src/alpha.rs:357).
+/// on an empty memory (it panics otherwise).
 pub open spec fn allowed(m: AlphaMem, op: MemOp, base: Set<int>) -> bool {
     match op {
         MemOp::Insert(f) => base.contains(f),
@@ -1207,7 +1475,7 @@ pub proof fn theorem_reachable_memories_are_consistent(ops: Seq<MemOp>, base: Se
 // Alpha network: propagation and the fact-to-memories reverse index
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/alpha.rs:142 enum `AlphaNode`: an
+/// Models crates/ferric-rules-core/src/alpha.rs:178 enum `AlphaNode`: an
 /// entry node (`test` is `None`) or a constant-test node, its children and
 /// its optional memory.
 pub struct NetNode {
@@ -1216,7 +1484,7 @@ pub struct NetNode {
     pub memory: Option<int>,
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:457 struct `AlphaNetwork`:
+/// Models crates/ferric-rules-core/src/alpha.rs:646 struct `AlphaNetwork`:
 /// nodes, memories (each the `AlphaMem` model above), entry nodes by entry
 /// type, and `fact_to_memories`.
 pub struct Net {
@@ -1226,17 +1494,17 @@ pub struct Net {
     pub f2m: Map<int, Seq<int>>,
 }
 
-/// `evaluate_test(fact, test)` (crates/ferric-rules-core/src/alpha.rs:1119); its semantics are checked by
+/// `evaluate_test(fact, test)` (crates/ferric-rules-core/src/alpha.rs:1309); its semantics are checked by
 /// the Kani harnesses, here it is uninterpreted.
 pub uninterp spec fn passes(f: int, test: int) -> bool;
 
-/// The entry type of a fact (crates/ferric-rules-core/src/alpha.rs:44).
+/// The entry type of a fact (crates/ferric-rules-core/src/alpha.rs:80 `AlphaEntryType::of`).
 pub uninterp spec fn entry_of(f: int) -> int;
 
-/// Nodes are created parent-first (crates/ferric-rules-core/src/alpha.rs:629
+/// Nodes are created parent-first (crates/ferric-rules-core/src/alpha.rs:818
 /// `create_constant_test_node` gives the new child the next id,
 /// `nodes.len()`, and only appends that id to the parent's children), and
-/// crates/ferric-rules-core/src/alpha.rs:517 `retain_memories` renumbers
+/// crates/ferric-rules-core/src/alpha.rs:706 `retain_memories` renumbers
 /// the kept nodes in their original order, so every child id exceeds its
 /// parent's. Assumed here (a precondition of the network theorems), not
 /// proved: snapshot restore is not modelled.
@@ -1246,7 +1514,7 @@ pub open spec fn net_wf(net: Net) -> bool {
             > n
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:1020 fn `propagate`: the
+/// Models crates/ferric-rules-core/src/alpha.rs:1210 fn `propagate`: the
 /// memories accepting `f` below `node`, in visiting order. A missing node
 /// accepts nothing; a failing test prunes the subtree; the node's memory
 /// (if it exists) is visited before the children, in child order.
@@ -1281,7 +1549,7 @@ pub open spec fn child_count(net: Net, node: int) -> int {
     }
 }
 
-/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1058-1065) over the first `k`
+/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1248-1255) over the first `k`
 /// children of `node`.
 pub open spec fn propagate_children(net: Net, node: int, f: int, k: int) -> Seq<int>
     decreases net.nodes.len() - node, k,
@@ -1301,7 +1569,7 @@ pub open spec fn propagate_children(net: Net, node: int, f: int, k: int) -> Seq<
     }
 }
 
-/// Inserting `f` into each accepted memory, in order (crates/ferric-rules-core/src/alpha.rs:1049-1054).
+/// Inserting `f` into each accepted memory, in order (crates/ferric-rules-core/src/alpha.rs:1239-1244).
 pub open spec fn insert_all(mems: Seq<AlphaMem>, accepted: Seq<int>, f: int, n: int) -> Seq<AlphaMem>
     decreases n,
 {
@@ -1318,7 +1586,7 @@ pub open spec fn insert_all(mems: Seq<AlphaMem>, accepted: Seq<int>, f: int, n: 
     }
 }
 
-/// Removing `f` from each recorded memory (crates/ferric-rules-core/src/alpha.rs:918-922).
+/// Removing `f` from each recorded memory (crates/ferric-rules-core/src/alpha.rs:1107-1111).
 pub open spec fn remove_all(mems: Seq<AlphaMem>, recorded: Seq<int>, f: int, n: int) -> Seq<AlphaMem>
     decreases n,
 {
@@ -1336,7 +1604,7 @@ pub open spec fn remove_all(mems: Seq<AlphaMem>, recorded: Seq<int>, f: int, n: 
 }
 
 /// The memories that accept `f`: none when no entry node exists for its type
-/// (crates/ferric-rules-core/src/alpha.rs:894-897).
+/// (crates/ferric-rules-core/src/alpha.rs:1083-1086).
 pub open spec fn accepted(net: Net, f: int) -> Seq<int> {
     if net.entry.contains_key(entry_of(f)) {
         propagate(net, net.entry[entry_of(f)], f)
@@ -1345,7 +1613,7 @@ pub open spec fn accepted(net: Net, f: int) -> Seq<int> {
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:885 fn `assert_fact`.
+/// Models crates/ferric-rules-core/src/alpha.rs:1074 fn `assert_fact`.
 pub open spec fn assert_fact(net: Net, f: int) -> Net {
     let accepted = accepted(net, f);
     Net {
@@ -1359,7 +1627,7 @@ pub open spec fn assert_fact(net: Net, f: int) -> Net {
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:911 fn `retract_fact`.
+/// Models crates/ferric-rules-core/src/alpha.rs:1100 fn `retract_fact`.
 pub open spec fn retract_fact(net: Net, f: int) -> Net {
     if net.f2m.contains_key(f) {
         let recorded = net.f2m[f];
@@ -1675,7 +1943,7 @@ pub proof fn lemma_propagate_children_includes(net: Net, node: int, f: int, k: i
     }
 }
 
-/// Declarative characterization of `propagate` (crates/ferric-rules-core/src/alpha.rs:1020): for a network built
+/// Declarative characterization of `propagate` (crates/ferric-rules-core/src/alpha.rs:1210): for a network built
 /// parent-first, the memories `propagate` accepts below `node` are exactly
 /// the memories reachable from `node` through nodes whose tests all pass.
 pub proof fn theorem_propagate_is_reachability(net: Net, node: int, f: int, m: int)
@@ -1923,8 +2191,8 @@ pub open spec fn binding_get(b: Seq<Option<Val>>, var: int) -> Option<Val> {
     }
 }
 
-/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:2749 `evaluate_join_fields` with
-/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:2738
+/// One iteration of the loop of crates/ferric-rules-core/src/rete.rs:2296 `evaluate_join_fields` with
+/// `field = |slot| get_slot_value(fact, slot)` (crates/ferric-rules-core/src/rete.rs:2285
 /// `evaluate_join`).
 pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match field(f, t.slot) {
@@ -1939,7 +2207,7 @@ pub open spec fn test_passes(f: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     }
 }
 
-/// The loop of crates/ferric-rules-core/src/rete.rs:2749 `evaluate_join_fields` from test `i` on: the
+/// The loop of crates/ferric-rules-core/src/rete.rs:2296 `evaluate_join_fields` from test `i` on: the
 /// first failing test returns `false`.
 pub open spec fn evaluate_join_from(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>, i: int) -> bool
     decreases tests.len() - i,
@@ -1957,92 +2225,244 @@ pub open spec fn evaluate_join(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>
     evaluate_join_from(f, b, tests, 0)
 }
 
-/// The first item of crates/ferric-rules-core/src/rete.rs:2799 `indexable_tests(tests, None)`, the only
-/// one `collect_candidate_facts` consumes: the first plain `Equal` test, unless
-/// a test that can be an error comes before it.
-pub open spec fn first_indexable(tests: Seq<JoinTest>, i: int) -> Option<(int, int)>
-    decreases tests.len() - i,
+/// Models crates/ferric-rules-core/src/rete.rs:2364 `searchable_tests(tests, plan)` with the key loop of
+/// `facts_to_search`: the slot and key of each index entry to look at, for the tests before
+/// `n`, in one of its two rounds. `selector` stands for `SequencePattern::indexed_field`, and
+/// is the identity without a plan. No test that can be an error comes before one that is
+/// used.
+pub open spec fn entries(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+    late: bool,
+    n: nat,
+) -> Seq<(int, Key)>
+    decreases n,
 {
-    if i >= tests.len() || i < 0 {
-        None
-    } else if tests[i].ty is Equal {
-        Some((tests[i].slot, tests[i].var))
-    } else if can_err(tests[i].ty) {
-        None
+    if n == 0 || n > tests.len() {
+        Seq::empty()
     } else {
-        first_indexable(tests, i + 1)
+        let before = entries(m, tests, selector, b, late, (n - 1) as nat);
+        let t = tests[n - 1];
+        let certain = forall|i: int| 0 <= i < n ==> !can_err((#[trigger] tests[i]).ty);
+        match (selector(t.slot), binding_get(b, t.var)) {
+            (Some(slot), Some(bound)) => if certain && t.ty is Equal && m.indexed.contains(slot)
+                && is_searched_late(slot) == late {
+                before + search_keys(slot, bound).map_values(|key: Key| (slot, key))
+            } else {
+                before
+            },
+            _ => before,
+        }
     }
 }
 
-/// crates/ferric-rules-core/src/rete.rs:2689 `INDEX_SCAN_THRESHOLD`.
+/// Models one round of crates/ferric-rules-core/src/rete.rs:2205 `facts_to_search` over the first `n` entries:
+/// the shortest bucket so far, or the facts found `before`. It ends once that has fewer than
+/// two facts.
+pub open spec fn shortest(
+    m: AlphaMem,
+    before: Seq<int>,
+    entries: Seq<(int, Key)>,
+    n: nat,
+) -> Seq<int>
+    decreases n,
+{
+    if n == 0 || n > entries.len() {
+        before
+    } else {
+        let found = shortest(m, before, entries, (n - 1) as nat);
+        let (slot, key) = entries[n - 1];
+        if found.len() < 2 || lookup(m, slot, key).len() >= found.len() {
+            found
+        } else {
+            lookup(m, slot, key)
+        }
+    }
+}
+
+/// Models crates/ferric-rules-core/src/rete.rs:2205 `facts_to_search`: the indexes of slots come first, and
+/// those of multifields only if many facts are left.
+pub open spec fn facts_to_search(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+) -> Seq<int> {
+    let first = entries(m, tests, selector, b, false, tests.len());
+    let found = shortest(m, m.facts, first, first.len());
+    if found.len() < index_scan_threshold() {
+        found
+    } else {
+        let late = entries(m, tests, selector, b, true, tests.len());
+        shortest(m, found, late, late.len())
+    }
+}
+
+/// crates/ferric-rules-core/src/rete.rs:2177 `INDEX_SCAN_THRESHOLD`.
 pub open spec fn index_scan_threshold() -> int {
     16
 }
 
-/// The indexed branch of crates/ferric-rules-core/src/rete.rs:2691 `collect_candidate_facts`; `None`
-/// means control falls through to the full scan.
-pub open spec fn indexed_candidates(
-    m: AlphaMem,
-    first: Option<(int, int)>,
-    b: Seq<Option<Val>>,
-) -> Option<Seq<int>> {
-    if m.facts.len() >= index_scan_threshold() {
-        match first {
-            Some((slot, var)) => if m.indexed.contains(slot) {
-                match binding_get(b, var) {
-                    Some(bound) => match atom_key(bound) {
-                        Some(key) => Some(
-                            match lookup_by_slot(m, slot, key) {
-                                Some(facts) => facts,
-                                None => Seq::empty(),
-                            },
-                        ),
-                        None => None,
-                    },
-                    None => None,
-                }
-            } else {
-                None
-            },
-            None => None,
-        }
-    } else {
-        None
-    }
-}
-
-/// Models crates/ferric-rules-core/src/rete.rs:2691 `collect_candidate_facts` (with the index tests from
-/// `indexable_tests(tests, None)`).
+/// Models crates/ferric-rules-core/src/rete.rs:2184 `collect_candidate_facts`.
 pub open spec fn collect_candidate_facts(
     m: AlphaMem,
-    first: Option<(int, int)>,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
     b: Seq<Option<Val>>,
 ) -> Seq<int> {
-    match indexed_candidates(m, first, b) {
-        Some(candidates) => candidates,
-        None => m.facts,
+    if m.facts.len() < index_scan_threshold() {
+        m.facts
+    } else {
+        facts_to_search(m, tests, selector, b)
     }
 }
 
-pub proof fn lemma_first_indexable_is_an_equal_test(tests: Seq<JoinTest>, i: int)
+/// `(slot, key)` stands for the value that an `Equal` test compares with.
+pub open spec fn is_entry_of(
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+    j: int,
+    slot: int,
+    key: Key,
+) -> bool {
+    &&& 0 <= j < tests.len()
+    &&& tests[j].ty is Equal
+    &&& selector(tests[j].slot) == Some(slot)
+    &&& binding_get(b, tests[j].var) is Some
+    &&& search_keys(slot, binding_get(b, tests[j].var)->0).contains(key)
+}
+
+pub proof fn lemma_entries(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+    late: bool,
+    n: nat,
+    k: int,
+) -> (j: int)
     requires
-        0 <= i,
-        first_indexable(tests, i) is Some,
+        0 <= k < entries(m, tests, selector, b, late, n).len(),
     ensures
-        exists|j: int|
-            i <= j < tests.len() && (#[trigger] tests[j]).ty is Equal && first_indexable(tests, i)
-                == Some((tests[j].slot, tests[j].var)),
-    decreases tests.len() - i,
+        ({
+            let (slot, key) = entries(m, tests, selector, b, late, n)[k];
+            is_entry_of(tests, selector, b, j, slot, key) && m.indexed.contains(slot)
+        }),
+    decreases n,
 {
-    if !(tests[i].ty is Equal) {
-        lemma_first_indexable_is_an_equal_test(tests, i + 1);
-        let j = choose|j: int|
-            i + 1 <= j < tests.len() && (#[trigger] tests[j]).ty is Equal && first_indexable(
-                tests,
-                i + 1,
-            ) == Some((tests[j].slot, tests[j].var));
-        assert(i <= j);
+    let before = entries(m, tests, selector, b, late, (n - 1) as nat);
+    if k < before.len() {
+        assert(entries(m, tests, selector, b, late, n)[k] == before[k]);
+        lemma_entries(m, tests, selector, b, late, (n - 1) as nat, k)
+    } else {
+        let t = tests[n - 1];
+        let slot = selector(t.slot)->0;
+        let keys = search_keys(slot, binding_get(b, t.var)->0);
+        assert(entries(m, tests, selector, b, late, n)[k] == (slot, keys[k - before.len()]));
+        assert(keys.contains(keys[k - before.len()]));
+        n - 1
     }
+}
+
+/// Every fact that passes is filed under all keys of each `Equal` test that an index is
+/// used for. That is all that a search needs to know about them.
+pub open spec fn keys_are_safe(
+    pass: spec_fn(int) -> bool,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+) -> bool {
+    forall|f: int, j: int, slot: int, key: Key|
+        pass(f) && #[trigger] is_entry_of(tests, selector, b, j, slot, key) ==> #[trigger] filed(
+            slot,
+            key,
+        )(f)
+}
+
+/// The facts under a key of an `Equal` test that pass are those of the whole memory that
+/// pass, in the same order.
+pub proof fn lemma_bucket_equals_scan(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+    pass: spec_fn(int) -> bool,
+    j: int,
+    slot: int,
+    key: Key,
+)
+    requires
+        inv(m),
+        m.indexed.contains(slot),
+        keys_are_safe(pass, tests, selector, b),
+        is_entry_of(tests, selector, b, j, slot, key),
+    ensures
+        lookup(m, slot, key).filter(pass) == m.facts.filter(pass),
+{
+    let has_key = filed(slot, key);
+    assert(lookup(m, slot, key) == m.facts.filter(has_key));
+    lemma_filter_filter(m.facts, has_key, pass);
+    assert forall|i: int| 0 <= i < m.facts.len() implies (has_key(m.facts[i]) && pass(m.facts[i]))
+        == pass(m.facts[i]) by {
+        if pass(m.facts[i]) {
+            assert(filed(slot, key)(m.facts[i]));
+        }
+    }
+    lemma_filter_ext(m.facts, |f: int| has_key(f) && pass(f), pass);
+}
+
+/// A round of the search keeps that property of the facts found before it.
+pub proof fn lemma_shortest(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+    pass: spec_fn(int) -> bool,
+    before: Seq<int>,
+    late: bool,
+    n: nat,
+)
+    requires
+        inv(m),
+        keys_are_safe(pass, tests, selector, b),
+        before.filter(pass) == m.facts.filter(pass),
+        n <= entries(m, tests, selector, b, late, tests.len()).len(),
+    ensures
+        shortest(m, before, entries(m, tests, selector, b, late, tests.len()), n).filter(pass)
+            == m.facts.filter(pass),
+    decreases n,
+{
+    if n > 0 {
+        lemma_shortest(m, tests, selector, b, pass, before, late, (n - 1) as nat);
+        let (slot, key) = entries(m, tests, selector, b, late, tests.len())[n - 1];
+        let j = lemma_entries(m, tests, selector, b, late, tests.len(), n - 1);
+        lemma_bucket_equals_scan(m, tests, selector, b, pass, j, slot, key);
+    }
+}
+
+/// Whichever bucket is taken, the facts in it that pass are those of the whole memory that
+/// pass, in the same order.
+pub proof fn lemma_search_equals_scan(
+    m: AlphaMem,
+    tests: Seq<JoinTest>,
+    selector: spec_fn(int) -> Option<int>,
+    b: Seq<Option<Val>>,
+    pass: spec_fn(int) -> bool,
+)
+    requires
+        inv(m),
+        keys_are_safe(pass, tests, selector, b),
+    ensures
+        facts_to_search(m, tests, selector, b).filter(pass) == m.facts.filter(pass),
+{
+    let first = entries(m, tests, selector, b, false, tests.len());
+    let late = entries(m, tests, selector, b, true, tests.len());
+    lemma_shortest(m, tests, selector, b, pass, m.facts, false, first.len());
+    let found = shortest(m, m.facts, first, first.len());
+    lemma_shortest(m, tests, selector, b, pass, found, true, late.len());
 }
 
 pub proof fn lemma_evaluate_join_implies_each(
@@ -2064,36 +2484,22 @@ pub proof fn lemma_evaluate_join_implies_each(
     }
 }
 
-/// A fact passing every join test has, at the slot of an `Equal` test whose
-/// bound value has a key, exactly that key.
-pub proof fn lemma_passing_fact_has_index_key(
-    f: int,
-    b: Seq<Option<Val>>,
-    tests: Seq<JoinTest>,
-    j: int,
-    key: Key,
-)
-    requires
-        0 <= j < tests.len(),
-        tests[j].ty is Equal,
-        binding_get(b, tests[j].var) is Some,
-        atom_key(binding_get(b, tests[j].var).unwrap()) == Some(key),
-        evaluate_join(f, b, tests),
-    ensures
-        key_at(f, tests[j].slot) == Some(key),
-{
-    lemma_evaluate_join_implies_each(f, b, tests, 0, j);
-    let fact_value = field(f, tests[j].slot).unwrap();
-    lemma_join_eq_implies_same_key(fact_value, binding_get(b, tests[j].var).unwrap());
+/// Without a plan, tests read slots, and an index of a slot is what they need.
+pub open spec fn plain() -> spec_fn(int) -> Option<int> {
+    |slot: int| if is_part(slot) {
+        None
+    } else {
+        Some(slot)
+    }
 }
 
-/// Main theorem (crates/ferric-rules-core/src/rete.rs:1894 `left_activate`, crates/ferric-rules-core/src/rete.rs:1965
-/// `negative_left_activate`, crates/ferric-rules-core/src/rete.rs:2418 `exists_left_activate` and the
-/// snapshot validators all collect candidates with `collect_candidate_facts`
-/// and then keep the facts passing every join test): filtering the
+/// Main theorem (crates/ferric-rules-core/src/rete.rs:1818 `left_activate` and the
+/// snapshot validator collect candidates with `collect_candidate_facts`, and the
+/// searches of negative and exists nodes with `facts_to_search`, rete/search.rs:524 `candidates`;
+/// all then keep facts that pass every join test): filtering the
 /// candidates by the join tests yields exactly the facts — in the same
-/// order — that filtering the whole memory would, whether or not the index
-/// path is taken, for any number of facts.
+/// order — that filtering the whole memory would, whichever index entry is
+/// taken, for any number of facts.
 pub proof fn theorem_candidates_then_residual_equals_scan(
     m: AlphaMem,
     tests: Seq<JoinTest>,
@@ -2102,53 +2508,41 @@ pub proof fn theorem_candidates_then_residual_equals_scan(
     requires
         inv(m),
     ensures
-        collect_candidate_facts(m, first_indexable(tests, 0), b).filter(
-            |f: int| evaluate_join(f, b, tests),
-        ) == m.facts.filter(|f: int| evaluate_join(f, b, tests)),
+        facts_to_search(m, tests, plain(), b).filter(|f: int| evaluate_join(f, b, tests))
+            == m.facts.filter(|f: int| evaluate_join(f, b, tests)),
+        collect_candidate_facts(m, tests, plain(), b).filter(|f: int| evaluate_join(f, b, tests))
+            == m.facts.filter(|f: int| evaluate_join(f, b, tests)),
 {
     let pass = |f: int| evaluate_join(f, b, tests);
-    let first = first_indexable(tests, 0);
-    if indexed_candidates(m, first, b) is Some {
-        lemma_first_indexable_is_an_equal_test(tests, 0);
-        let j = choose|j: int|
-            0 <= j < tests.len() && (#[trigger] tests[j]).ty is Equal && first_indexable(tests, 0)
-                == Some((tests[j].slot, tests[j].var));
-        let slot = tests[j].slot;
-        let bound = binding_get(b, tests[j].var).unwrap();
-        let key = atom_key(bound).unwrap();
-        assert(lookup(m, slot, key) == bucket(m.facts, slot, key));
-        assert(collect_candidate_facts(m, first, b) == bucket(m.facts, slot, key));
-        let has_key = |f: int| key_at(f, slot) == Some(key);
-        lemma_filter_filter(m.facts, has_key, pass);
-        assert forall|i: int| 0 <= i < m.facts.len() implies (has_key(m.facts[i]) && pass(
-            m.facts[i],
-        )) == pass(m.facts[i]) by {
-            if pass(m.facts[i]) {
-                lemma_passing_fact_has_index_key(m.facts[i], b, tests, j, key);
-            }
-        }
-        lemma_filter_ext(m.facts, |f: int| has_key(f) && pass(f), pass);
+    assert forall|f: int, j: int, slot: int, key: Key|
+        pass(f) && #[trigger] is_entry_of(tests, plain(), b, j, slot, key) implies #[trigger] filed(
+        slot,
+        key,
+    )(f) by {
+        lemma_evaluate_join_implies_each(f, b, tests, 0, j);
+        lemma_equal_slot_is_filed_under_all_keys(f, slot, binding_get(b, tests[j].var)->0, key);
     }
+    lemma_search_equals_scan(m, tests, plain(), b, pass);
 }
 
 // ===========================================================================
 // Sequence plans: physical selectors
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/sequence.rs:21 enum `SequenceField`.
+/// Models crates/ferric-rules-core/src/sequence.rs:23 enum `SequenceField`.
 pub enum SeqField {
     Single,
     Multi,
 }
 
-/// Models crates/ferric-rules-core/src/sequence.rs:29 enum `SequenceSource`.
+/// Models crates/ferric-rules-core/src/sequence.rs:31 enum `SequenceSource`.
 pub enum SeqSource {
     Ordered,
     TemplateSlot(int),
     TemplateScalar(int),
 }
 
-/// Models crates/ferric-rules-core/src/sequence.rs:53 struct `SequenceSegment`.
+/// Models crates/ferric-rules-core/src/sequence.rs:54 struct `SequenceSegment`.
 pub struct Segment {
     pub source: SeqSource,
     pub fields: Seq<SeqField>,
@@ -2243,7 +2637,7 @@ pub open spec fn place_all(segments: Seq<Segment>, lengths: Seq<int>) -> Seq<Pla
     }
 }
 
-/// Models the ordered arm of crates/ferric-rules-core/src/sequence.rs:146 fn
+/// Models the ordered arm of crates/ferric-rules-core/src/sequence.rs:147 fn
 /// `physical_selector`: an ordered field is a physical selector iff it and
 /// every field before it is single.
 pub open spec fn ordered_physical_selector(fields: Seq<SeqField>, index: int) -> Option<int> {
@@ -2254,7 +2648,7 @@ pub open spec fn ordered_physical_selector(fields: Seq<SeqField>, index: int) ->
     }
 }
 
-/// Models crates/ferric-rules-core/src/sequence.rs:146 fn `physical_selector`
+/// Models crates/ferric-rules-core/src/sequence.rs:147 fn `physical_selector`
 /// for a logical field of a template plan: walk the segments, subtracting each
 /// width, and accept only a scalar slot segment.
 pub open spec fn template_physical_selector(segments: Seq<Segment>, index: int) -> Option<int>
@@ -2338,7 +2732,195 @@ pub proof fn theorem_ordered_selector_reads_physical_field(
     }
 }
 
-/// Validated template plans (crates/ferric-rules-core/src/sequence.rs:211 fn
+/// How many single fields come before a field.
+pub open spec fn singles_before(fields: Seq<SeqField>, index: int) -> int
+    decreases fields.len(),
+{
+    if index <= 0 || fields.len() == 0 {
+        0
+    } else {
+        (if fields[0] is Single {
+            1int
+        } else {
+            0int
+        }) + singles_before(fields.drop_first(), index - 1)
+    }
+}
+
+/// Where the fields of a segment end.
+pub open spec fn segment_end(fields: Seq<SeqField>, lengths: Seq<int>, offset: int) -> int
+    decreases fields.len(),
+{
+    if fields.len() == 0 {
+        offset
+    } else if fields[0] is Single {
+        segment_end(fields.drop_first(), lengths, offset + 1)
+    } else {
+        let length = if lengths.len() > 0 {
+            lengths[0]
+        } else {
+            0
+        };
+        segment_end(fields.drop_first(), lengths.drop_first(), offset + length)
+    }
+}
+
+/// `indexed_field` (crates/ferric-rules-core/src/sequence.rs:181) is sound for every split of a segment: a
+/// logical field comes from the part of the source that starts behind as many fields as
+/// there are single fields before it, and it ends where the segment does or before. For an
+/// ordered fact that is `IndexedField::From`, and a multislot is indexed whole.
+pub proof fn theorem_a_field_is_in_its_indexed_part(
+    source: Option<int>,
+    fields: Seq<SeqField>,
+    lengths: Seq<int>,
+    offset: int,
+    index: int,
+)
+    requires
+        0 <= index < fields.len(),
+        multis(fields) <= lengths.len(),
+        forall|i: int| 0 <= i < lengths.len() ==> 0 <= #[trigger] lengths[i],
+    ensures
+        ({
+            let placed = place_segment(source, fields, lengths, offset)[index];
+            &&& placed.source == source
+            &&& offset + singles_before(fields, index) <= placed.start
+            &&& 0 <= placed.len
+            &&& placed.start + placed.len <= segment_end(fields, lengths, offset)
+        }),
+    decreases fields.len(),
+{
+    let rest = fields.drop_first();
+    let rest_lengths = if fields[0] is Multi {
+        lengths.drop_first()
+    } else {
+        lengths
+    };
+    let length = if lengths.len() > 0 {
+        lengths[0]
+    } else {
+        0
+    };
+    let next = if fields[0] is Multi {
+        offset + length
+    } else {
+        offset + 1
+    };
+    lemma_multis(rest);
+    assert forall|i: int| 0 <= i < rest_lengths.len() implies 0 <= #[trigger] rest_lengths[i] by {
+        if fields[0] is Multi {
+            assert(rest_lengths[i] == lengths[i + 1]);
+        }
+    }
+    lemma_place_segment_len(source, rest, rest_lengths, next);
+    lemma_segment_end(rest, rest_lengths, next);
+    if index > 0 {
+        theorem_a_field_is_in_its_indexed_part(source, rest, rest_lengths, next, index - 1);
+    }
+}
+
+/// The only capture of a segment lies between as many fields as there are before and after
+/// it, for every split: what `IndexedField::Between` (crates/ferric-rules-core/src/sequence.rs:181
+/// `indexed_field`) takes from the source.
+pub proof fn theorem_the_only_capture_is_between(
+    source: Option<int>,
+    fields: Seq<SeqField>,
+    lengths: Seq<int>,
+    offset: int,
+    index: int,
+)
+    requires
+        0 <= index < fields.len(),
+        fields[index] is Multi,
+        multis(fields) == 1,
+        lengths.len() == 1,
+    ensures
+        place_segment(source, fields, lengths, offset)[index] == (Placed {
+            source,
+            start: offset + index,
+            len: lengths[0],
+            single: false,
+        }),
+        offset + index + lengths[0] == segment_end(fields, lengths, offset) - (fields.len() - index
+            - 1),
+    decreases index,
+{
+    let rest = fields.drop_first();
+    if index == 0 {
+        lemma_no_captures(rest, lengths.drop_first(), offset + lengths[0]);
+        lemma_place_segment_len(source, rest, lengths.drop_first(), offset + lengths[0]);
+    } else {
+        assert(rest[index - 1] == fields[index]);
+        if fields[0] is Multi {
+            lemma_no_captures(rest, lengths, offset);
+        }
+        lemma_place_segment_len(source, rest, lengths, offset + 1);
+        theorem_the_only_capture_is_between(source, rest, lengths, offset + 1, index - 1);
+    }
+}
+
+/// Without a capture, a segment has as many fields as it takes.
+pub proof fn lemma_no_captures(fields: Seq<SeqField>, lengths: Seq<int>, offset: int)
+    requires
+        multis(fields) == 0,
+    ensures
+        forall|i: int| 0 <= i < fields.len() ==> #[trigger] fields[i] is Single,
+        segment_end(fields, lengths, offset) == offset + fields.len(),
+    decreases fields.len(),
+{
+    if fields.len() > 0 {
+        let rest = fields.drop_first();
+        lemma_multis(rest);
+        lemma_no_captures(rest, lengths, offset + 1);
+        assert forall|i: int| 0 <= i < fields.len() implies #[trigger] fields[i] is Single by {
+            if i > 0 {
+                assert(rest[i - 1] == fields[i]);
+            }
+        }
+    }
+}
+
+pub proof fn lemma_multis(fields: Seq<SeqField>)
+    ensures
+        0 <= multis(fields),
+    decreases fields.len(),
+{
+    if fields.len() > 0 {
+        lemma_multis(fields.drop_first());
+    }
+}
+
+pub proof fn lemma_segment_end(fields: Seq<SeqField>, lengths: Seq<int>, offset: int)
+    requires
+        multis(fields) <= lengths.len(),
+        forall|i: int| 0 <= i < lengths.len() ==> 0 <= #[trigger] lengths[i],
+    ensures
+        offset <= segment_end(fields, lengths, offset),
+    decreases fields.len(),
+{
+    if fields.len() > 0 {
+        lemma_multis(fields.drop_first());
+        if fields[0] is Single {
+            lemma_segment_end(fields.drop_first(), lengths, offset + 1);
+        } else {
+            let rest = lengths.drop_first();
+            assert forall|i: int| 0 <= i < rest.len() implies 0 <= #[trigger] rest[i] by {
+                assert(rest[i] == lengths[i + 1]);
+            }
+            lemma_segment_end(
+                fields.drop_first(),
+                rest,
+                offset + if lengths.len() > 0 {
+                    lengths[0]
+                } else {
+                    0
+                },
+            );
+        }
+    }
+}
+
+/// Validated template plans (crates/ferric-rules-core/src/sequence.rs:242 fn
 /// `validate`): a scalar slot segment projects exactly one single field.
 pub open spec fn scalar_segments_single(segments: Seq<Segment>) -> bool {
     forall|i: int|
@@ -2411,7 +2993,7 @@ pub uninterp spec fn split_value(f: int, split: int, logical: int) -> Option<Val
 /// The number of splits the search can visit for fact `f`.
 pub uninterp spec fn split_count(f: int) -> nat;
 
-/// One join test against a split (crates/ferric-rules-core/src/rete.rs:2749
+/// One join test against a split (crates/ferric-rules-core/src/rete.rs:2296
 /// `evaluate_join_fields` with `field = |slot| split.get(slot)`).
 pub open spec fn split_test_passes(f: int, split: int, b: Seq<Option<Val>>, t: JoinTest) -> bool {
     match split_value(f, split, t.slot) {
@@ -2444,75 +3026,31 @@ pub open spec fn split_join_from(
     }
 }
 
-/// `evaluate_pattern` with a plan (crates/ferric-rules-core/src/rete.rs:2820,
-/// via `any_split_matches`): some split passes every join test. Which
+/// Whether crates/ferric-rules-core/src/rete.rs:2451 `first_split` finds a split: some split
+/// passes every join test. Which
 /// splits the search visits and how it prunes them is abstracted to
 /// `split_count`; only the existence of a passing split matters here.
 pub open spec fn pattern_matches(f: int, b: Seq<Option<Val>>, tests: Seq<JoinTest>) -> bool {
     exists|split: int| 0 <= split < split_count(f) && #[trigger] split_join_from(f, split, b, tests, 0)
 }
 
-/// The first item of crates/ferric-rules-core/src/rete.rs:2799
-/// `indexable_tests(tests, Some(plan))`: the first `Equal` test whose
-/// logical field has a physical selector (`selector`, standing for
-/// `SequencePattern::physical_selector`), mapped to that selector. No test that
-/// can be an error comes before it.
-pub open spec fn first_indexable_with_plan(
-    tests: Seq<JoinTest>,
-    selector: spec_fn(int) -> Option<int>,
-    i: int,
-) -> Option<(int, int)>
-    decreases tests.len() - i,
-{
-    if i >= tests.len() || i < 0 {
-        None
-    } else if tests[i].ty is Equal && selector(tests[i].slot) is Some {
-        Some((selector(tests[i].slot)->Some_0, tests[i].var))
-    } else if can_err(tests[i].ty) {
-        None
-    } else {
-        first_indexable_with_plan(tests, selector, i + 1)
-    }
-}
-
-/// Selector soundness, the hypothesis of the theorem below: whenever the
-/// selector maps logical field `l` to physical slot `p`, every split reads
-/// at `l` the value the fact holds at `p`. For the placement model this is
-/// `theorem_ordered_selector_reads_physical_field` and
-/// `theorem_template_selector_reads_physical_slot`; for the production
+/// Selector soundness, the hypothesis of the theorem below: whenever `indexed_field` maps
+/// logical field `l` to an indexed slot, every split reads at `l` the value the fact holds
+/// there, and whenever it maps `l` to a part of the fact, every split reads there one of its
+/// fields or some in a row. For the placement model this is
+/// `theorem_ordered_selector_reads_physical_field`,
+/// `theorem_template_selector_reads_physical_slot`,
+/// `theorem_the_only_capture_is_between` and
+/// `theorem_a_field_is_in_its_indexed_part`; for the production
 /// split search it is not proved (see the header).
 pub open spec fn selector_sound(selector: spec_fn(int) -> Option<int>) -> bool {
     forall|f: int, split: int, l: int|
-        0 <= split < split_count(f) && selector(l) is Some ==> #[trigger] split_value(f, split, l)
-            == field(f, selector(l)->Some_0)
-}
-
-pub proof fn lemma_first_indexable_with_plan_is_an_equal_test(
-    tests: Seq<JoinTest>,
-    selector: spec_fn(int) -> Option<int>,
-    i: int,
-)
-    requires
-        0 <= i,
-        first_indexable_with_plan(tests, selector, i) is Some,
-    ensures
-        exists|j: int|
-            i <= j < tests.len() && (#[trigger] tests[j]).ty is Equal && selector(tests[j].slot) is Some
-                && first_indexable_with_plan(tests, selector, i) == Some(
-                (selector(tests[j].slot)->Some_0, tests[j].var),
-            ),
-    decreases tests.len() - i,
-{
-    if !(tests[i].ty is Equal && selector(tests[i].slot) is Some) {
-        lemma_first_indexable_with_plan_is_an_equal_test(tests, selector, i + 1);
-        let j = choose|j: int|
-            i + 1 <= j < tests.len() && (#[trigger] tests[j]).ty is Equal && selector(
-                tests[j].slot,
-            ) is Some && first_indexable_with_plan(tests, selector, i + 1) == Some(
-                (selector(tests[j].slot)->Some_0, tests[j].var),
-            );
-        assert(i <= j);
-    }
+        0 <= split < split_count(f) && selector(l) is Some && (
+        #[trigger] split_value(f, split, l)) is Some ==> if is_part(selector(l)->0) {
+            reads_somewhere(split_value(f, split, l)->0, part(f, selector(l)->0))
+        } else {
+            split_value(f, split, l) == field(f, selector(l)->0)
+        }
 }
 
 pub proof fn lemma_split_join_implies_each(
@@ -2535,11 +3073,11 @@ pub proof fn lemma_split_join_implies_each(
     }
 }
 
-/// Candidate collection for a join with a sequence plan
-/// (crates/ferric-rules-core/src/rete.rs:1894 `left_activate` calls
-/// `collect_candidate_facts` with `indexable_tests(tests, plan)` and then
-/// keeps the facts some split of which passes every join test): if the
-/// physical selectors are sound, filtering the candidates by
+/// Candidate collection for a node with a sequence plan
+/// (crates/ferric-rules-core/src/rete.rs:1818 `left_activate` and
+/// rete/search.rs:524 `candidates` use the entries of `searchable_tests(tests, plan)` and
+/// then keep the facts some split of which passes every join test): if the
+/// selectors are sound, filtering the candidates by
 /// `pattern_matches` yields exactly the facts, in the same order, that
 /// filtering the whole memory would — for any memory satisfying `inv`, any
 /// tests, bindings, split enumeration and number of facts.
@@ -2553,41 +3091,37 @@ pub proof fn theorem_plan_candidates_then_residual_equals_scan(
         inv(m),
         selector_sound(selector),
     ensures
-        collect_candidate_facts(m, first_indexable_with_plan(tests, selector, 0), b).filter(
+        facts_to_search(m, tests, selector, b).filter(|f: int| pattern_matches(f, b, tests))
+            == m.facts.filter(|f: int| pattern_matches(f, b, tests)),
+        collect_candidate_facts(m, tests, selector, b).filter(
             |f: int| pattern_matches(f, b, tests),
         ) == m.facts.filter(|f: int| pattern_matches(f, b, tests)),
 {
     let pass = |f: int| pattern_matches(f, b, tests);
-    let first = first_indexable_with_plan(tests, selector, 0);
-    if indexed_candidates(m, first, b) is Some {
-        lemma_first_indexable_with_plan_is_an_equal_test(tests, selector, 0);
-        let j = choose|j: int|
-            0 <= j < tests.len() && (#[trigger] tests[j]).ty is Equal && selector(tests[j].slot) is Some
-                && first_indexable_with_plan(tests, selector, 0) == Some(
-                (selector(tests[j].slot)->Some_0, tests[j].var),
-            );
-        let slot = selector(tests[j].slot)->Some_0;
-        let bound = binding_get(b, tests[j].var).unwrap();
-        let key = atom_key(bound).unwrap();
-        assert(lookup(m, slot, key) == bucket(m.facts, slot, key));
-        assert(collect_candidate_facts(m, first, b) == bucket(m.facts, slot, key));
-        let has_key = |f: int| key_at(f, slot) == Some(key);
-        lemma_filter_filter(m.facts, has_key, pass);
-        assert forall|i: int| 0 <= i < m.facts.len() implies (has_key(m.facts[i]) && pass(
-            m.facts[i],
-        )) == pass(m.facts[i]) by {
-            let f = m.facts[i];
-            if pass(f) {
-                let split = choose|split: int|
-                    0 <= split < split_count(f) && #[trigger] split_join_from(f, split, b, tests, 0);
-                lemma_split_join_implies_each(f, split, b, tests, 0, j);
-                let fact_value = split_value(f, split, tests[j].slot).unwrap();
-                lemma_join_eq_implies_same_key(fact_value, bound);
-                assert(split_value(f, split, tests[j].slot) == field(f, slot));
-            }
+    assert forall|f: int, j: int, slot: int, key: Key|
+        pass(f) && #[trigger] is_entry_of(
+            tests,
+            selector,
+            b,
+            j,
+            slot,
+            key,
+        ) implies #[trigger] filed(slot, key)(f) by {
+        let split = choose|split: int|
+            0 <= split < split_count(f) && #[trigger] split_join_from(f, split, b, tests, 0);
+        lemma_split_join_implies_each(f, split, b, tests, 0, j);
+        let bound = binding_get(b, tests[j].var)->0;
+        let read = split_value(f, split, tests[j].slot)->0;
+        if is_part(slot) {
+            assert(reads_somewhere(read, part(f, slot)));
+            let (start, length) = choose|start: int, length: int| #[trigger]
+                reads_within(read, part(f, slot), start, length);
+            lemma_value_within_is_filed_under_all_keys(f, slot, start, length, read, bound, key);
+        } else {
+            lemma_equal_slot_is_filed_under_all_keys(f, slot, bound, key);
         }
-        lemma_filter_ext(m.facts, |f: int| has_key(f) && pass(f), pass);
     }
+    lemma_search_equals_scan(m, tests, selector, b, pass);
 }
 
 // ===========================================================================
@@ -2664,7 +3198,7 @@ impl BindingSet {
         self.bindings.len() <= max_vars()
     }
 
-    /// Models crates/ferric-rules-core/src/binding.rs:310 `BindingSet::new`.
+    /// Models crates/ferric-rules-core/src/binding.rs:311 `BindingSet::new`.
     pub fn new() -> (r: Self)
         ensures
             r.bindings@ == Seq::<Option<u64>>::empty(),
@@ -2837,7 +3371,7 @@ pub proof fn theorem_extend_width_is_highest_bound(
 // VarMap
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/binding.rs:172 `VarMap`: `by_name` (an `FxHashMap<Symbol, VarId>`)
+/// Models crates/ferric-rules-core/src/binding.rs:173 `VarMap`: `by_name` (an `FxHashMap<Symbol, VarId>`)
 /// and `by_id` (a `Vec<Symbol>`); symbols are ints, ids are ints in
 /// `0..=u16::MAX`.
 pub struct VarMap {
@@ -2854,7 +3388,7 @@ pub open spec fn var_map_inv(vm: VarMap) -> bool {
             && vm.by_id[vm.by_name[name]] == name
 }
 
-/// Models crates/ferric-rules-core/src/binding.rs:192 `VarMap::get_or_create`; `Err` is
+/// Models crates/ferric-rules-core/src/binding.rs:193 `VarMap::get_or_create`; `Err` is
 /// `VarMapError::TooManyVariables`.
 pub open spec fn get_or_create(vm: VarMap, name: int) -> (VarMap, Result<int, ()>) {
     if vm.by_name.contains_key(name) {
@@ -2869,7 +3403,7 @@ pub open spec fn get_or_create(vm: VarMap, name: int) -> (VarMap, Result<int, ()
     }
 }
 
-/// Models crates/ferric-rules-core/src/binding.rs:211 `VarMap::lookup`.
+/// Models crates/ferric-rules-core/src/binding.rs:212 `VarMap::lookup`.
 pub open spec fn var_map_lookup(vm: VarMap, name: int) -> Option<int> {
     if vm.by_name.contains_key(name) {
         Some(vm.by_name[name])
