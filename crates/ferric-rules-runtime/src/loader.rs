@@ -2150,16 +2150,16 @@ impl Engine {
         ))
     }
 
-    fn template_defined_in(
+    pub(crate) fn template_defined_in(
         &self,
         module: crate::modules::ModuleId,
         local_name: &str,
     ) -> Option<ferric_rules_core::TemplateId> {
-        self.template_defs.iter().find_map(|(id, definition)| {
-            (self.template_modules.get(id) == Some(&module)
-                && Self::template_ref_parts(&definition.name).1 == local_name)
-                .then_some(id)
-        })
+        let candidates = self.template_local_ids.get(local_name)?;
+        candidates
+            .iter()
+            .copied()
+            .find(|id| self.template_modules.get(*id) == Some(&module))
     }
 
     fn template_in_use_error(template: &TemplateConstruct) -> LoadError {
@@ -3057,7 +3057,10 @@ impl Engine {
                 };
                 return Err(Self::compile_error_at(
                     &fact.span,
-                    &format!("slot `{name}` in template `{}` {reason}", template.name),
+                    &format!(
+                        "slot `{name}` in template `{}` {reason}",
+                        template.local_name()
+                    ),
                 ));
             }
         }

@@ -1,0 +1,4 @@
+(:t t) 1 2
+f-1     (:t (x 1))
+f-2     (t 2)
+For a total of 2 facts.

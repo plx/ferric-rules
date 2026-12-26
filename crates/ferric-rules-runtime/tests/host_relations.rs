@@ -121,20 +121,20 @@ fn a_host_assertion_names_the_relation_that_a_module_sees() {
 
 #[test]
 fn a_refused_host_assertion_says_why_and_changes_nothing() {
-    let template = |name: &str| {
-        format!("ordered relation `{name}` conflicts with an explicit template; use assert_template_slots")
+    let template = |name: &str, template: &str| {
+        format!("ordered relation `{name}` conflicts with the deftemplate `{template}`; use assert_template_slots with that name")
     };
     let conflict = |name: &str| {
         format!("[CSTRCPSR3] Cannot define implied deftemplate {name} because of an import/export conflict.")
     };
     let malformed = |name: &str| format!("malformed qualified name `{name}`: ");
     for (current, name, expected) in [
-        ("MAIN", "record", template("record")),
-        ("A", "record", template("record")),
-        ("B", "MAIN::record", template("MAIN::record")),
+        ("MAIN", "record", template("record", "MAIN::record")),
+        ("A", "record", template("record", "MAIN::record")),
+        ("B", "MAIN::record", template("MAIN::record", "MAIN::record")),
         // A imports it.
-        ("B", "A::record", template("A::record")),
-        ("MAIN", "D::mine", template("D::mine")),
+        ("B", "A::record", template("A::record", "MAIN::record")),
+        ("MAIN", "D::mine", template("D::mine", "D::mine")),
         (
             "B",
             "own",
@@ -293,7 +293,7 @@ fn an_owned_fact_cannot_go_back_to_a_deftemplate() {
     let error = engine.assert(owned).unwrap_err();
     assert!(
         matches!(&error, EngineError::InvalidHostValue(message)
-            if message == "ordered relation `MAIN::p` conflicts with an explicit template; use assert_template_slots"),
+            if message == "ordered relation `MAIN::p` conflicts with the deftemplate `MAIN::p`; use assert_template_slots with that name"),
         "{error}"
     );
     assert_eq!(engine.fact_count(), 1);

@@ -397,6 +397,10 @@ export class EngineHandle {
 
   /**
    * Assert a template fact with named slots.
+   *
+   * `A::name` is the template of module `A`, however it was declared. A plain name is
+   * the template that was declared with it, or else the one that the current module sees
+   * (see `docs/host-api.md`).
    * @returns The fact ID.
    */
   async assertTemplate(

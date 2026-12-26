@@ -120,6 +120,26 @@ deftemplate there now, it is rejected. A name that source text cannot give a rel
 as `test`, is accepted. No rule can match such a fact, and `load-facts` refuses it in a file
 that `save-facts` wrote.
 
+A host names a template in the same way in every binding, whether it asserts a fact or
+asks for the names of the slots. Unlike that of an ordered relation, a plain name does not
+always mean what the current module sees:
+
+- `MODULE::name` is the template of that module, whether it was declared as
+  `(deftemplate MODULE::name ...)` or as `(deftemplate name ...)` in the module. It need
+  not be visible in the current module.
+- A plain name that a declaration has is that template, whichever module is current, even
+  if that module has one of its own, declared as `MODULE::name`; use the qualified name for
+  that. Only one module can have a declaration with this plain name (see
+  [Template declaration spellings across modules](compatibility.md#template-declaration-spellings-across-modules)).
+- Any other plain name is the template that the current module has or imports, as in
+  source text.
+
+An assertion with a name that means no template is `EngineError::TemplateNotFound`, also if
+its module is unknown. `template_slot_names` returns `None` for it.
+
+`templates()` and the facts that a host reads have the name of the declaration, so that
+this name always leads back to the same template.
+
 The `core` crate and borrowed RETE inspection remain low-level facilities.
 `resolve_core_symbol` is an explicit adapter for a raw key obtained from the
 same engine's borrowed state. Core keys alone are not portable input values.

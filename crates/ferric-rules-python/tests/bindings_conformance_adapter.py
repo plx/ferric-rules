@@ -308,6 +308,27 @@ def error_case(case_id: str) -> Any:
     return {"family": family}
 
 
+def fact_template_names() -> Any:
+    """Assert facts of the templates that names with and without a module mean."""
+    asserted = {}
+    with ferric.Engine.from_source(fixture("template-names.clp")) as engine:
+        for name in (
+            "note",
+            "A::note",
+            "MAIN::note",
+            "record",
+            "A::record",
+            "NONE::record",
+        ):
+            try:
+                engine.assert_template(name, value=7)
+            except ferric.FerricTemplateNotFoundError:
+                asserted[name] = "not_found"
+            else:
+                asserted[name] = "accepted"
+    return asserted
+
+
 def fact_lifecycle() -> Any:
     engine = ferric.Engine.from_source(fixture("template.clp"))
     try:
@@ -554,6 +575,8 @@ def run_case(case_id: str) -> Any:
         return configuration_partial_match_limit()
     if case_id == "configuration.split-attempt-limit":
         return configuration_split_attempt_limit()
+    if case_id == "fact.template-names":
+        return fact_template_names()
     if case_id == "fact.lifecycle":
         return fact_lifecycle()
     if case_id == "fact.relation-modules":

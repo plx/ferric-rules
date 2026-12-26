@@ -8,6 +8,7 @@ use crate::engine::{
     ferric_engine_get_fact_field, ferric_engine_get_fact_field_count,
     ferric_engine_get_fact_slot_by_name, ferric_engine_get_fact_template_name,
     ferric_engine_get_fact_type, ferric_engine_load_string, ferric_engine_new, ferric_engine_reset,
+    ferric_engine_template_slot_count,
 };
 use crate::error::FerricError;
 use crate::types::{
@@ -155,6 +156,41 @@ fn assert_template_unknown_template() {
             ptr::null_mut(),
         );
         assert_eq!(rc, FerricError::NotFound);
+
+        ferric_engine_free(engine);
+    }
+}
+
+#[test]
+fn assert_template_by_the_module_of_a_plain_declaration() {
+    unsafe {
+        let engine = ferric_engine_new();
+        let source =
+            CString::new("(defmodule A) (deftemplate item (slot x)) (defmodule B)").unwrap();
+        assert_eq!(
+            ferric_engine_load_string(engine, source.as_ptr()),
+            FerricError::Ok
+        );
+
+        for (name, expected) in [
+            ("A::item", FerricError::Ok),
+            ("item", FerricError::Ok),
+            ("B::item", FerricError::NotFound),
+        ] {
+            let name = CString::new(name).unwrap();
+            let rc = ferric_engine_assert_template(
+                engine,
+                name.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+            );
+            assert_eq!(rc, expected, "{name:?}");
+            let mut count = 0;
+            let rc = ferric_engine_template_slot_count(engine, name.as_ptr(), &mut count);
+            assert_eq!((rc, count), (expected, usize::from(rc == FerricError::Ok)));
+        }
 
         ferric_engine_free(engine);
     }

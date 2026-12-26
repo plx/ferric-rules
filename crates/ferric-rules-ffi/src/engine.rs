@@ -1777,6 +1777,8 @@ pub unsafe extern "C" fn ferric_engine_template_name(
 
 /// Get the number of slots in a named template.
 ///
+/// The name means what it means to `ferric_engine_assert_template`.
+///
 /// # Safety
 ///
 /// - `engine` must be a valid engine pointer.
@@ -1818,6 +1820,8 @@ pub unsafe extern "C" fn ferric_engine_template_slot_count(
 }
 
 /// Get the name of a slot in a named template by zero-based index.
+///
+/// The name means what it means to `ferric_engine_assert_template`.
 ///
 /// Standard buffer copy pattern.
 ///
@@ -2552,6 +2556,10 @@ pub unsafe extern "C" fn ferric_engine_continue_run_ex(
 ///
 /// Looks up the template by name, resolves slot names to positions,
 /// fills in defaults for unspecified slots, and asserts the fact.
+///
+/// `A::name` is the template of module `A`, however it was declared. A plain name is the
+/// template that was declared with it, or else the one that the current module sees (see
+/// `docs/host-api.md`).
 ///
 /// `slot_names` and `slot_values` must each point to `count` elements.
 /// Each `slot_names[i]` is a NUL-terminated C string naming a slot,

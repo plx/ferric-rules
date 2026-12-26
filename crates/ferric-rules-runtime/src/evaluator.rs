@@ -7962,7 +7962,7 @@ fn builtin_fact_index(
 /// `(fact-relation <fact-address-or-index>)` — the relation name of a fact as a SYMBOL.
 ///
 /// For ordered facts this is the relation symbol; for template facts it is the
-/// template name. Returns `FALSE` if the fact does not exist.
+/// plain template name. Returns `FALSE` if the fact does not exist.
 fn builtin_fact_relation(
     ctx: &mut EvalContext<'_>,
     args: &[RuntimeExpr],
@@ -7993,7 +7993,7 @@ fn builtin_fact_relation(
             // Look up the template name from template_defs.
             ctx.engine.template_defs.get(tf.template_id).map_or_else(
                 || format!("<template:{:?}>", tf.template_id),
-                |reg| reg.name.clone(),
+                |reg| reg.local_name().to_owned(),
             )
         }
     };
@@ -8230,7 +8230,7 @@ fn read_record_slot_value(
             let Some(&pos) = reg.slot_index.get(slot_name) else {
                 return Err(EvalError::TypeError {
                     function: function.into(),
-                    expected: format!("valid slot name in template `{}`", reg.name),
+                    expected: format!("valid slot name in template `{}`", reg.local_name()),
                     actual: format!("unknown slot `{slot_name}`"),
                     span: span.cloned(),
                 });
@@ -8240,7 +8240,10 @@ fn read_record_slot_value(
                 .cloned()
                 .ok_or_else(|| EvalError::TypeError {
                     function: function.into(),
-                    expected: format!("stored slot `{slot_name}` in template `{}`", reg.name),
+                    expected: format!(
+                        "stored slot `{slot_name}` in template `{}`",
+                        reg.local_name()
+                    ),
                     actual: format!("slot position {pos} is absent from the fact"),
                     span: span.cloned(),
                 })?
