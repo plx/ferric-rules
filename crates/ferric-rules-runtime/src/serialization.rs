@@ -3764,6 +3764,7 @@ mod tests {
         let engine = Engine::with_rules(
             "(defmodule A) (deffacts A::seed (item 1))
              (defrule A::see (other) (test (any-factp ((?f item)) TRUE)) =>)
+             (defrule A::walk (other ?x&:(any-factp ((?f item)) TRUE)) =>)
              (defmodule B) (deftemplate B::item (slot x)) (deffacts B::seed (own 1))
              (defmodule C) (deffacts C::seed (item 1))",
         )
@@ -3828,39 +3829,156 @@ mod tests {
         });
     }
 
+    fn change_each(value: &mut serde_json::Value, change: &dyn Fn(&mut serde_json::Value)) {
+        change(value);
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    change_each(item, change);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for field in fields.values_mut() {
+                    change_each(field, change);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[test]
     fn snapshots_reject_patterns_and_queries_of_relations_that_their_modules_do_not_have() {
-        fn change_each(value: &mut serde_json::Value, change: fn(&mut serde_json::Value)) {
-            change(value);
-            match value {
-                serde_json::Value::Array(items) => {
-                    for item in items {
-                        change_each(item, change);
-                    }
-                }
-                serde_json::Value::Object(fields) => {
-                    for field in fields.values_mut() {
-                        change_each(field, change);
-                    }
-                }
-                _ => {}
-            }
-        }
-        reject_forged_relation("a pattern", "does not belong", |state| {
-            change_each(state, |it| {
-                if let Some(relation) = it.get_mut("OrderedRelation") {
-                    relation[1] = 0.into();
-                }
-            });
-        });
-        reject_forged_relation("a query", "does not belong", |state| {
-            change_each(state, |it| {
+        fn change_queries(value: &mut serde_json::Value) {
+            change_each(value, &|it| {
                 // The stored form of `ExpressionToken::Relation`.
                 if it.as_array().is_some_and(|it| it.len() == 3 && it[0] == 14) {
                     it[2] = 0.into();
                 }
             });
+        }
+        reject_forged_relation("a pattern", "does not belong", |state| {
+            change_each(state, &|it| {
+                if let Some(relation) = it.get_mut("OrderedRelation") {
+                    relation[1] = 0.into();
+                }
+            });
         });
+        reject_forged_relation("a query", "does not belong", change_queries);
+        reject_forged_relation("a query of a walked pattern", "does not belong", |state| {
+            // The copy among the pattern nodes stays as it is.
+            change_queries(&mut state["rete"]["alpha"]);
+            change_queries(&mut state["compiler"]["alpha_path_cache"]);
+        });
+    }
+
+    #[test]
+    fn snapshots_limit_the_search_for_the_relations_of_deffacts() {
+        // Each of the last modules looks for `p` in the list of `HUB`.
+        let mut names = vec!["x".to_owned(); 10_000];
+        names.push("p".to_owned());
+        let hub = format!("(defmodule HUB (export deftemplate {}))", names.join(" "));
+        let source = "(deffacts HUB::seed (p 1)) (defmodule USER (import HUB ?ALL))
+             (deffacts USER::seed (p 2))";
+        let mut engine = Engine::with_rules(&format!("{hub}{source}")).unwrap();
+        assert!(engine.serialize(SerializationFormat::Cbor).is_ok());
+
+        let user = engine.module_registry.get_by_name("USER").unwrap();
+        let imports = engine.module_registry.get(user).unwrap().imports.clone();
+        let seed = engine.registered_deffacts[1].clone();
+        for number in 0..1_000 {
+            let modules = &mut engine.module_registry;
+            let module = modules.register(&format!("M{number}"), Vec::new(), imports.clone());
+            let seed = seed.clone();
+            engine
+                .registered_deffacts
+                .push(crate::engine::RegisteredDeffacts { module, ..seed });
+        }
+        engine.debug_assert_consistency();
+        assert!(matches!(
+            engine.serialize(SerializationFormat::Cbor),
+            Err(SerializationError::LimitExceeded("validation work"))
+        ));
+    }
+
+    #[test]
+    fn snapshots_reject_symbols_of_another_encoding() {
+        // Otherwise `item` could be two symbols and so two relations.
+        for (encoding, unused) in [
+            (StringEncoding::Utf8, "ascii"),
+            (StringEncoding::Ascii, "utf8"),
+            (StringEncoding::AsciiSymbolsUtf8Strings, "utf8"),
+        ] {
+            let mut config = EngineConfig::default();
+            config.string_encoding = encoding;
+            let engine = Engine::with_rules_config("(deffacts seed (item a))", config).unwrap();
+            assert!(alter_state(&engine, |_| {}).is_ok());
+            let result = alter_state(&engine, |state| {
+                let symbols = &mut state["symbol_table"];
+                symbols[format!("{unused}_strings")] = serde_json::json!(["item"]);
+                symbols[format!("{unused}_to_id")] = serde_json::json!([["item", 0]]);
+            });
+            assert!(
+                matches!(&result, Err(SerializationError::InvalidState(message))
+                    if message.contains("symbol of another encoding")),
+                "{encoding:?}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    #[test]
+    fn stored_assertions_with_an_invalid_relation_name_fail_without_a_trace() {
+        // Source text refuses such names.
+        let engine = Engine::with_rules(
+            "(defmodule A (export ?ALL)) (deffacts A::seed (p 1))
+             (deffunction MAIN::add () (assert (placeholder 1)))",
+        )
+        .unwrap();
+        for name in ["A::p", "NONE::p", "A::", ""] {
+            let mut restored = alter_state(&engine, |state| {
+                change_each(&mut state["functions"], &|it| {
+                    if *it == "placeholder" {
+                        *it = name.into();
+                    }
+                });
+            })
+            .unwrap();
+            let result = restored.eval_str("(add)");
+            assert!(result.is_err(), "`{name}`: {result:?}");
+            assert_eq!(restored.find_facts("p").unwrap().len(), 1);
+            restored.debug_assert_consistency();
+            assert!(restored.serialize(SerializationFormat::Json).is_ok());
+        }
+    }
+
+    #[test]
+    fn snapshots_reject_a_deftemplate_in_place_of_the_initial_fact() {
+        let engine = Engine::with_rules("(deftemplate own (slot x))").unwrap();
+        let empty = Engine::new(EngineConfig::default());
+        let forge = |rename: bool| {
+            alter_state(&engine, |state| {
+                // An engine that has loaded nothing does not have the fact yet.
+                state["fact_base"] = serde_json::to_value(&empty.fact_base).unwrap();
+                state["initial_fact_id"] = serde_json::Value::Null;
+                if rename {
+                    let declared = state["template_declarations"].as_array_mut().unwrap();
+                    declared.retain(|it| it[1] != "own");
+                    change_each(state, &|it| {
+                        if *it == "own" {
+                            *it = "initial-fact".into();
+                        }
+                    });
+                }
+            })
+        };
+        forge(false).unwrap().debug_assert_consistency();
+        let result = forge(true);
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains("invalid initial-fact identity")),
+            "{:?}",
+            result.err()
+        );
     }
 
     #[test]

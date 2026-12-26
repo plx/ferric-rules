@@ -10,6 +10,9 @@ use ferric_rules_core::{
 };
 use ferric_rules_parser::{ActionExpr, SlotType};
 
+/// Steps through the imports of modules, which can lead to all others from each.
+const MAX_IMPORT_WORK: usize = 10_000_000;
+
 fn ensure(condition: bool, message: &str) -> Result<(), SnapshotValidationError> {
     if condition {
         Ok(())
@@ -104,6 +107,10 @@ impl Engine {
             "zero-based fact chronology starts with the initial fact",
         )?;
         self.symbol_table.validate_snapshot_checked()?;
+        ensure(
+            self.symbol_table.finds_all(self.config.string_encoding),
+            "symbol of another encoding",
+        )?;
         self.globals.random.validate_snapshot()?;
         self.fact_base
             .validate_snapshot_checked(&self.symbol_table)?;
@@ -298,7 +305,7 @@ impl Engine {
                 )?;
             }
         }
-        self.validate_relations()?;
+        self.validate_relations(MAX_IMPORT_WORK)?;
         for (template_id, plan) in self.rete.snapshot_template_sequence_patterns_checked()? {
             let template = self
                 .template_defs

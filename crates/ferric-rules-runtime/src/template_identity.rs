@@ -360,28 +360,28 @@ impl Engine {
     ///   has none. Until then it sees only its own names, and those come first afterwards.
     pub(crate) fn relation_owner(&self, name: &str, module: ModuleId) -> Option<ModuleId> {
         let owners = self.template_declaration_owners.get(name)?;
-        if owners.contains(&module) {
-            return Some(module);
-        }
-        let modules = &self.module_registry;
-        let mut owners = owners.iter().copied();
-        owners.find(|owner| modules.is_construct_visible(module, *owner, "deftemplate", name))
+        self.module_registry
+            .sources(module, "deftemplate", name)
+            .find(|source| owners.contains(source))
     }
 
     /// The module whose deftemplate or relation a pattern or fact in `module` names. As in
     /// CLIPS, the module gets a new relation if it sees none, unless the name conflicts with
     /// an import or export.
     ///
-    /// The name has no qualifier. A caller that needs the relation knows that it is no
-    /// explicit deftemplate in `module`.
+    /// A caller that needs the relation knows that it is no explicit deftemplate in
+    /// `module`. Source text never leads to a name that is empty or has a qualifier, but a
+    /// stored `assert` can.
     pub(crate) fn declare_implicit_template(
         &mut self,
         name: &str,
         module: ModuleId,
     ) -> Result<ModuleId, String> {
-        debug_assert!(!name.contains("::"), "the relation {name} has a qualifier");
         if let Some(owner) = self.relation_owner(name, module) {
             return Ok(owner);
+        }
+        if name.is_empty() || name.contains("::") {
+            return Err(format!("`{name}` is no name of an ordered relation"));
         }
         if self.definition_conflicts("deftemplate", module, name) {
             return Err(format!(
@@ -460,9 +460,13 @@ impl Engine {
 
     /// Check that each relation of a fact, a pattern, a query of a pattern or a `deffacts`
     /// is one that its module has, that the module of a `deffacts` sees its relations, and
-    /// that the initial fact is the one of `MAIN`.
+    /// that the initial fact is the one of `MAIN`. `work` limits the search through imports.
     #[cfg(any(feature = "serde", test, debug_assertions))]
-    pub(crate) fn validate_relations(&self) -> Result<(), String> {
+    pub(crate) fn validate_relations(
+        &self,
+        mut work: usize,
+    ) -> Result<(), ferric_rules_core::SnapshotValidationError> {
+        use ferric_rules_core::SnapshotValidationError::LimitExceeded;
         use rustc_hash::FxHashSet as HashSet;
 
         let network = self.rete.snapshot_entry_types();
@@ -484,28 +488,51 @@ impl Engine {
             .chain(self.fact_base.relations())
             .chain(seeds.iter().map(|(relation, _)| *relation))
             .collect();
-        if !relations.into_iter().all(|it| self.has_relation(it)) {
-            return Err("ordered relation does not belong to its module".to_owned());
+        // By module and name at once, since any number of modules can have one of that name.
+        let declared = self.template_declarations.iter();
+        let mut own: HashSet<_> = declared.map(|(owner, name)| (*owner, &**name)).collect();
+        for (name, ids) in &self.template_local_ids {
+            for owner in ids.iter().filter_map(|id| self.template_modules.get(*id)) {
+                own.remove(&(*owner, &**name));
+            }
         }
-        if !seeds.into_iter().all(|(relation, module)| {
-            self.resolve_core_symbol(relation.name)
-                .and_then(|name| self.relation_owner(name, module))
-                == Some(relation.module)
+        if !relations.into_iter().all(|it| {
+            self.resolve_core_symbol(it.name)
+                .is_some_and(|name| own.contains(&(it.module, name)))
         }) {
-            return Err("deffacts has a relation that its module does not see".to_owned());
+            return Err("ordered relation does not belong to its module".into());
         }
-        let Some(id) = self.initial_fact_id else {
-            return Ok(());
+        let modules = &self.module_registry;
+        for (relation, module) in seeds {
+            let name = self.resolve_core_symbol(relation.name).unwrap_or_default();
+            let mut sources = modules.sources(module, "deftemplate", name);
+            loop {
+                let source = sources
+                    .next()
+                    .ok_or("deffacts has a relation that its module does not see")?;
+                if source == relation.module {
+                    break;
+                }
+                work = work
+                    .checked_sub(modules.import_steps(source))
+                    .ok_or(LimitExceeded("validation work"))?;
+            }
+        }
+        let is_initial_fact = |id| {
+            self.fact_base.get(id).is_some_and(|entry| {
+                matches!(&entry.fact, ferric_rules_core::Fact::Ordered(fact) if fact.fields.is_empty()
+                    && fact.relation.module == ModuleId::MAIN
+                    && self.resolve_core_symbol(fact.relation.name) == Some("initial-fact"))
+            })
         };
-        let entry = self.fact_base.get(id);
-        if entry.is_some_and(|entry| {
-            matches!(&entry.fact, ferric_rules_core::Fact::Ordered(fact) if fact.fields.is_empty()
-                && fact.relation.module == ModuleId::MAIN
-                && self.resolve_core_symbol(fact.relation.name) == Some("initial-fact"))
-        }) {
+        // No deftemplate can take the place of the relation, although a new engine does not
+        // have the fact yet.
+        if own.contains(&(ModuleId::MAIN, "initial-fact"))
+            && self.initial_fact_id.map_or(true, is_initial_fact)
+        {
             Ok(())
         } else {
-            Err("invalid initial-fact identity".to_owned())
+            Err("invalid initial-fact identity".into())
         }
     }
 }

@@ -2499,7 +2499,7 @@ impl Engine {
         self.globals.debug_assert_consistency();
         self.generics.debug_assert_consistency();
 
-        self.validate_relations()
+        self.validate_relations(usize::MAX)
             .expect("relation of another module");
         let mut seed_names = HashSet::new();
         for definition in &self.registered_deffacts {

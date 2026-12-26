@@ -249,6 +249,19 @@ impl SymbolTable {
             StringEncoding::Utf8 => self.utf8_to_id.get(s).map(|&id| Symbol(SymbolId::Utf8(id))),
         }
     }
+
+    /// Whether all symbols are where [`Self::find_symbol`] looks with this encoding. One text
+    /// could be two symbols otherwise.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn finds_all(&self, encoding: StringEncoding) -> bool {
+        match encoding {
+            StringEncoding::Ascii | StringEncoding::AsciiSymbolsUtf8Strings => {
+                self.utf8_strings.is_empty()
+            }
+            StringEncoding::Utf8 => self.ascii_strings.is_empty(),
+        }
+    }
 }
 
 impl Default for SymbolTable {

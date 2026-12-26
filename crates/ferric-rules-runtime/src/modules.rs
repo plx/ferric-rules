@@ -451,30 +451,70 @@ impl ModuleRegistry {
         construct_type: &str,
         construct_name: &str,
     ) -> bool {
+        self.sources(from_module, construct_type, construct_name)
+            .any(|module| module == owning_module)
+    }
+
+    /// The modules of which `from_module` sees a construct with this name if they have one:
+    /// itself first, then each that its imports lead to, once.
+    pub(crate) fn sources<'a>(
+        &'a self,
+        from_module: ModuleId,
+        construct_type: &'a str,
+        construct_name: &'a str,
+    ) -> impl Iterator<Item = ModuleId> + 'a {
         // An assertion looks for its relation here, so do not allocate for a few modules.
+        // `many` has the same ones, and those that do not export the name, once there are more.
         let mut reached: SmallVec<[ModuleId; 8]> = smallvec![from_module];
+        let mut many = FxHashSet::default();
         let mut next = 0;
-        while let Some(&module) = reached.get(next) {
-            if module == owning_module {
-                return true;
-            }
-            next += 1;
-            let Some(importer) = self.modules.get(&module) else {
-                continue;
-            };
-            for import in &importer.imports {
-                if !Self::spec_matches(&import.spec, construct_type, construct_name) {
-                    continue;
-                }
-                let exporter = self.name_to_id.get(import.module_name.as_str());
-                if let Some(&exporter) = exporter.filter(|module| !reached.contains(module)) {
-                    if self.module_exports_construct(exporter, construct_type, construct_name) {
+        let mut last = None;
+        std::iter::from_fn(move || {
+            if let Some(importer) = last.and_then(|module| self.modules.get(&module)) {
+                for import in &importer.imports {
+                    if !Self::spec_matches(&import.spec, construct_type, construct_name) {
+                        continue;
+                    }
+                    let Some(exporter) = self.get_by_name(&import.module_name) else {
+                        continue;
+                    };
+                    let is_new = if reached.spilled() {
+                        if many.is_empty() {
+                            many.extend(reached.iter().copied());
+                        }
+                        many.insert(exporter)
+                    } else {
+                        !reached.contains(&exporter)
+                    };
+                    if is_new
+                        && self.module_exports_construct(exporter, construct_type, construct_name)
+                    {
                         reached.push(exporter);
                     }
                 }
             }
-        }
-        false
+            last = reached.get(next).copied();
+            next += 1;
+            last
+        })
+    }
+
+    /// The work of [`Self::sources`] to go on from `module`: a step for each import, and one
+    /// for each entry of the lists that this compares.
+    #[cfg(any(feature = "serde", test, debug_assertions))]
+    pub(crate) fn import_steps(&self, module: ModuleId) -> usize {
+        let entries = |spec: &ModuleSpec| match spec {
+            ModuleSpec::Specific { names, .. } => 1 + names.len(),
+            ModuleSpec::All | ModuleSpec::None => 1,
+        };
+        let imports = self.modules.get(&module).map_or(&[][..], |it| &it.imports);
+        let steps = imports.iter().map(|import| {
+            let exporter = self.get_by_name(&import.module_name);
+            let exporter = exporter.and_then(|it| self.modules.get(&it));
+            let exports = exporter.map_or(&[][..], |it| &it.exports);
+            entries(&import.spec) + exports.iter().map(entries).sum::<usize>()
+        });
+        steps.sum()
     }
 
     /// Fallible structural checks used before installing snapshot state.
@@ -864,6 +904,9 @@ mod tests {
         for module in [last, main] {
             assert!(registry.is_construct_visible(module, first, "deftemplate", "reading"));
             assert!(!registry.is_construct_visible(module, hidden, "deftemplate", "reading"));
+            // All but the hidden one.
+            let sources = registry.sources(module, "deftemplate", "reading");
+            assert_eq!(sources.count(), 60);
         }
         assert!(registry.is_construct_visible(hidden, first, "deftemplate", "reading"));
         assert!(!registry.is_construct_visible(first, last, "deftemplate", "reading"));

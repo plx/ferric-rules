@@ -3045,18 +3045,18 @@ impl ReteNetwork {
     /// query.
     #[doc(hidden)]
     pub fn snapshot_entry_types(&self) -> impl Iterator<Item = AlphaEntryType> + '_ {
-        use crate::pattern_network::{ExpressionKey, TreeParent};
+        use crate::{pattern_network::ExpressionKey, pattern_walk::WalkTest};
 
         let entries = self.alpha.entry_nodes.keys().copied();
-        let patterns = &self.beta.patterns;
-        let trees = patterns.tree.keys().filter_map(|edge| match edge.parent {
-            TreeParent::Relation(entry) => Some(entry),
-            TreeParent::Node(_) => None,
+        let edges = self.beta.patterns.tree.keys();
+        let tests = edges.flat_map(|edge| &edge.key.tests);
+        let walks = self.alpha.memories.iter().filter_map(|it| it.walk.as_ref());
+        let walk_tests = walks.flat_map(|walk| walk.plan.all_tests());
+        let walk_tests = walk_tests.filter_map(|test| match test {
+            WalkTest::Expression(key) => Some(key),
+            WalkTest::Constant(_) => None,
         });
-        let tests = patterns.tree.keys().flat_map(|edge| &edge.key.tests);
-        entries
-            .chain(trees)
-            .chain(tests.flat_map(ExpressionKey::queried))
+        entries.chain(tests.chain(walk_tests).flat_map(ExpressionKey::queried))
     }
 
     #[doc(hidden)]
