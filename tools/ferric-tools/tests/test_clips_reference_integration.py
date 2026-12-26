@@ -42,6 +42,8 @@ def test_probe_owns_private_and_imported_facts_without_lookup_errors():
 (deftemplate RIGHT::private (slot value))
 (deffacts RIGHT::seed (private (value right)))
 (defmodule VIEW (import LEFT deftemplate shared))
+(defmodule OWN)
+(deffacts OWN::seed (initial-fact 7))
 (defrule MAIN::ready => (printout t "ready" crlf))
 """,
             encoding="utf-8",
@@ -75,9 +77,13 @@ def test_probe_owns_private_and_imported_facts_without_lookup_errors():
         assert {
             (fact["module"], fact["template"], fact["slots"][0]["value"]["value"])
             for fact in projected["facts"]
+            if fact["kind"] == "template"
         } == {
             ("LEFT", "shared", "imported"),
             ("LEFT", "private", "left"),
             ("RIGHT", "private", "right"),
         }
-        assert len(projected["facts"]) == 3
+        assert len(projected["facts"]) == 4
+        # The initial fact of MAIN is no result of the program, but this one is.
+        ordered = [fact for fact in projected["facts"] if fact["kind"] == "ordered"]
+        assert [(fact["module"], fact["relation"]) for fact in ordered] == [("OWN", "initial-fact")]

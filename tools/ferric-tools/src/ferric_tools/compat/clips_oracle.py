@@ -167,8 +167,10 @@ def build_probe_operations(
         "(bind ?relation (fact-relation ?fact)) "
         "(bind ?module (deftemplate-module ?relation)) "
         # Imported facts are visible in more than one scope: emit them exactly
-        # once, in their owning template's module.
-        "(if (and (eq ?module ?scope) (neq ?relation initial-fact)) then "
+        # once, in their owning template's module. The engine's own initial fact
+        # is of MAIN; other modules can have ordinary facts of that name.
+        "(if (and (eq ?module ?scope) "
+        "(not (and (eq ?module MAIN) (eq ?relation initial-fact)))) then "
         "(bind ?fact-seq (+ ?fact-seq 1)) "
         "(bind ?slots (fact-slot-names ?fact)) "
         "(bind ?kind (if (and (= (length$ ?slots) 1) "
