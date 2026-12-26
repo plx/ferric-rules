@@ -202,6 +202,44 @@ fn the_name_of_a_declaration_means_the_same_template_in_every_module() {
     }
 }
 
+/// The template that the message names if `name` is refused for an ordered fact.
+fn conflicting_template(engine: &mut Engine, name: &str) -> String {
+    let error = engine.assert_ordered(name, 1_i64).unwrap_err().to_string();
+    let (_, template) = error
+        .split_once("conflicts with the deftemplate `")
+        .unwrap();
+    let (template, advice) = template.split_once('`').unwrap();
+    assert_eq!(advice, "; use assert_template_slots with that name");
+    template.to_owned()
+}
+
+#[test]
+fn a_refused_ordered_fact_names_the_template_to_assert_instead() {
+    let mut engine = Engine::with_rules(
+        "(defmodule A (export deftemplate ?ALL)) (deftemplate t (slot x))
+         (defmodule B) (deftemplate B::t (slot x))
+         (defrule B::r (t (x ?x)) => (printout t \"B \" ?x crlf))
+         (defmodule D (import A ?ALL))",
+    )
+    .unwrap();
+    // Each name means what its module, or else the current one, sees.
+    for (current, name, template) in [
+        ("A", "t", "A::t"),
+        ("D", "t", "A::t"),
+        ("B", "D::t", "A::t"),
+        ("D", "B::t", "B::t"),
+        ("B", "t", "B::t"),
+    ] {
+        engine.set_focus(current).unwrap();
+        let named = conflicting_template(&mut engine, name);
+        assert_eq!(named, template, "{name} in {current}");
+        let owner = owner_of(&mut engine, &named);
+        assert_eq!(owner.as_deref(), template.split("::").next());
+    }
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some("B 1\n"));
+}
+
 #[test]
 fn the_name_of_a_template_can_start_with_a_colon() {
     let directory = tempfile::tempdir().unwrap();
@@ -223,7 +261,7 @@ fn the_name_of_a_template_can_start_with_a_colon() {
         .unwrap();
     assert_eq!(engine.get_output("t"), Some("(:t)TRUE"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), "(:t (x 1))\n");
-    assert!(engine.assert_ordered(":t", 1_i64).is_err());
+    assert_eq!(conflicting_template(&mut engine, ":t"), "A:::t");
     assert_eq!(owner_of(&mut engine, "A:::t").as_deref(), Some("A"));
     // The name without the colon is free.
     engine.assert_ordered("t", 1_i64).unwrap();

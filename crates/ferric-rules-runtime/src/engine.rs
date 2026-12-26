@@ -765,7 +765,8 @@ impl Engine {
         let owner = self.relation_owner(name, module);
         if let Some(owner) = owner {
             if self.defines_template(name, owner) {
-                return Err(template_of_host_relation(raw));
+                let template = format!("{}::{name}", self.module_label(owner));
+                return Err(template_of_host_relation(raw, &template));
             }
             if qualified.is_some() && owner != module {
                 let (module, owner) = (self.module_label(module), self.module_label(owner));
@@ -961,8 +962,8 @@ impl Engine {
                 .resolve_core_symbol(name)
                 .ok_or(EngineError::ForeignHandle)?;
             if !self.declares_relation(name, module) {
-                let module = self.module_label(module);
-                return Err(template_of_host_relation(&format!("{module}::{name}")));
+                let name = format!("{}::{name}", self.module_label(module));
+                return Err(template_of_host_relation(&name, &name));
             }
         }
         let result = self.assert_fact_internal(fact.fact)?;
@@ -2719,10 +2720,10 @@ impl Engine {
     }
 }
 
-/// Refuse an ordered fact whose relation `name` is a deftemplate.
-fn template_of_host_relation(name: &str) -> EngineError {
+/// Refuse an ordered fact whose relation `name` is the deftemplate `template`, a qualified name.
+fn template_of_host_relation(name: &str, template: &str) -> EngineError {
     EngineError::InvalidHostValue(format!(
-        "ordered relation `{name}` conflicts with an explicit template; use assert_template_slots"
+        "ordered relation `{name}` conflicts with the deftemplate `{template}`; use assert_template_slots with that name"
     ))
 }
 
