@@ -31,9 +31,9 @@ The current schema is 26. Ordered facts and the patterns that match them name th
 of their relation. Schema 25 stored only the name, so that all modules shared a relation,
 and is rejected with `UnsupportedVersion(25)`.
 
-Each partial match at a `not` or `exists` has one deciding
-match, if there is any: the fact, the way in which it matches a pattern with several
-multifields, and its turn when the fact goes. Restoration checks that it is a match, and
+Each partial match at a `not` or `exists` has one deciding match, if there is any: the
+fact, the way in which it matches a pattern with several multifields, and its turn when
+the fact goes. Restoration checks that it is a match, and
 [within limits](#envelope-and-limits) that it is the first one. The indexes by which joins
 and conditions find facts follow from the facts, so a snapshot leaves them out and they
 are made again. Schema 24 stored every fact that matches, and those indexes, and is

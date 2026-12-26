@@ -279,8 +279,9 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   multislot (`[RULECSTR1]`). It never matched.
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
-  a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are
-  [global](compatibility.md#facts-are-global).
+  a pattern `(item ?)` did not match. Drop the qualifier, and name the module of the
+  construct if needed, as in `(deffacts MAIN::start (item 9))`; see
+  [Facts and Modules](compatibility.md#facts-and-modules).
 
 A construct or command with a syntax error used to have no effect. As in CLIPS, the
 relations that it names before the error now stay declared, the globals before it
@@ -669,9 +670,34 @@ grows with its partial matches, and not with their product with the facts.
 
 ## Pre-1.0 ordered relations of modules
 
-In Rust, `OrderedFact::relation`, `AlphaEntryType::OrderedRelation` and the methods of
-`FactBase` that take a relation use `Relation`, a name with its module, instead of
-`Symbol`. Read the name with `resolve_core_symbol(fact.relation.name)`.
+An ordered relation now belongs to a module, as in CLIPS, and other modules see it only
+through an import (see [Facts and Modules](compatibility.md#facts-and-modules)). All
+modules used to share ordered facts by name. A rule that matched a fact of a relation that
+its module does not see no longer fires, and nothing reports that.
+
+- To find such programs, evaluate `(get-deftemplate-list *)` after a run. A relation in two
+  modules, such as `MAIN::go A::go`, is now two.
+- To share a relation, export it from the module that names it first and import it in the
+  others. Check each `deffacts` and `assert` that follows a `defmodule`: without a module
+  in its name it uses the relations of that module.
+- A pattern `(initial-fact)` outside `MAIN` needs an import of `initial-fact`. A rule
+  without patterns does not.
+- A module may define a deftemplate with the name of a relation that it does not see. This
+  was rejected.
+- With `visible`, `save-facts` no longer accepts a name with a module; with `local` it
+  does, whichever module that is.
+- `assert_ordered("p", ...)` and its counterparts in the bindings use the relation that the
+  current module sees; `reset` makes `MAIN` current. They fail if it sees none while
+  another module has one. `A::p` names the relation of module A. Such a name used to be a
+  label that no rule matched; a label like `"ns::event"` now fails unless there is a module
+  `ns`. An empty name fails as well. See [host-api.md](host-api.md).
+- `find_facts("p")` still returns the facts of all modules, and `find_facts("A::p")` those
+  of A.
+- In Rust, `OrderedFact::relation`, `AlphaEntryType::OrderedRelation` and the methods of
+  `FactBase` that take a relation use `Relation`, a name with its module, instead of
+  `Symbol`. Read the name with `resolve_core_symbol(fact.relation.name)` and the module with
+  `relation_module_name(fact.relation)`. The new `ExpressionToken::Relation` stands for one
+  that a query in a condition names.
 
 ## Pre-1.0 snapshot schema 26
 
@@ -1114,7 +1140,7 @@ silent before and still return the same values:
   with a test or a `~` may now name a `$?` variable; it used to be rejected.
 - An ordered fact may have the name of a deftemplate that its module does not see,
   also one that the host asserts, for which the current module counts. It used to be
-  rejected.
+  rejected. It belongs to a relation of that module.
 - `delete$` and `replace$` with a range that is not within the multifield, and
   `insert$` at a position below 1, are errors that stop the rule (`[MULTIFUN1]`).
   They used to change the fields that exist, or none: `(delete$ (create$ a b) 1 5)`

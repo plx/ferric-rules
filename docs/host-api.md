@@ -88,16 +88,33 @@ This is a deliberate API break: `Engine::assert` accepts an owned `HostFact`,
 not an arbitrary core `Fact`; use `assert_ordered` or `assert_template_slots`
 for new facts. Use `()` for empty ordered fields. Template slot/value pairs
 avoid mismatched parallel arrays, and duplicate slots are rejected. Scalar
-values for multislots become one-element multifields. Ordered assertion
-rejects the name of a deftemplate that the current module sees, as source text does,
-and a qualified name whose last part names a deftemplate; use the template assertion
-API. A deftemplate that the current module does not see leaves its name free for an
-ordered relation. An owned ordered fact can be reasserted, whichever module is
-current, as long as any module has its relation; if only a deftemplate has the name
-now, the rule for new facts applies. Any other name is accepted, also one that source
-text cannot give a relation: a name that contains `::`, or that of a conditional
-element such as `test`. No rule can match such a fact, and `load-facts` refuses it in
-a file that `save-facts` wrote.
+values for multislots become one-element multifields.
+
+Ordered assertion takes a relation name as source text in the current module does: it is
+the relation that this module has or imports, or a new one of this module (see
+[Facts and Modules](compatibility.md#facts-and-modules)). The name of a deftemplate that
+the module sees is rejected; use the template assertion API. Unlike source text, it also
+rejects a name of which the module sees no relation while another module has one. `A::p`
+names the relation `p` of module A, whichever module is current, and gives A a new one if
+it sees none. If A only imports one, the name is rejected; use the module that has it.
+These errors, and that for a malformed or empty name, are `EngineError::InvalidHostValue`.
+An unknown module is `EngineError::ModuleNotFound`. An assertion that is rejected for its
+name changes nothing.
+
+`reset` makes `MAIN` current, a load leaves its last module current, and focus calls and
+runs change the [current module](compatibility.md#current-module). So does an assertion
+that activates a rule with auto-focus. Use qualified names in programs with several
+modules. `load_str`, `eval_str` and the string assertions of the bindings take CLIPS
+source: there, a relation has no qualifier, and a name that the current module does not see
+silently becomes a new relation.
+
+`find_facts("p")` returns the facts of the relations `p` of all modules, in no particular
+order, and `find_facts("A::p")` those of the relation of A. The relation name of a fact has
+no qualifier; `relation_module_name` gives the module of a relation in Rust. An owned
+ordered fact goes back to its own relation, whichever module is current; if that name is a
+deftemplate there now, it is rejected. A name that source text cannot give a relation, such
+as `test`, is accepted. No rule can match such a fact, and `load-facts` refuses it in a file
+that `save-facts` wrote.
 
 The `core` crate and borrowed RETE inspection remain low-level facilities.
 `resolve_core_symbol` is an explicit adapter for a raw key obtained from the

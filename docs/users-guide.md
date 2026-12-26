@@ -289,7 +289,9 @@ Two points about this shape:
   earlier output is cleared.
 - `find_facts("alert")` is a read-only lookup by *ordered-fact* relation
   name. It does not intern the symbol, so a missing relation just returns
-  an empty vector. (Template facts aren't returned by `find_facts`; iterate
+  an empty vector. It covers the relations of that name in all
+  [modules](#9-modules-and-focus-stacks), `find_facts("A::alert")` only that
+  of module `A`. (Template facts aren't returned by `find_facts`; iterate
   `engine.facts()` and filter by `template_name_by_id` for those.)
 
 ---
@@ -572,8 +574,9 @@ _Runnable example: [`examples/users-guide/08-modules-and-focus/`](../examples/us
 
 Non-trivial rule sets benefit from being split into modules with explicit
 focus control. Modules declare what they export; other modules import what
-they need; facts remain [global](compatibility.md#facts-are-global) but only
-rules in the currently focused module are eligible to fire.
+they need. A module matches only the facts whose template or ordered relation
+it [sees](compatibility.md#facts-and-modules), and only rules in the currently
+focused module are eligible to fire.
 
 A simple example: two modules look at the same `(reading ...)` template,
 but each one has its own rule. The host pre-asserts the reading, then the
@@ -614,7 +617,7 @@ stack pops to `ALERTS` and that module's rules become eligible.
 
 A later phase also sees the facts that an earlier one asserts or modifies: the
 rules of `ALERTS` are activated while `SENSORS` runs, and fire once `ALERTS` is on
-top. If those are template facts, the module has to import the template.
+top. The module has to import their template or ordered relation.
 
 Focus-based decomposition is the recommended way to enforce phases in a
 reasoning process — sensor fusion first, then business rules, then alert
@@ -1029,8 +1032,8 @@ A non-exhaustive list worth internalizing:
 - **A `reset` clears action diagnostics, and a `run` or `step` those of the
   previous one.** Inspect them after each run, also for errors in the conditions
   that a reset or an assertion has evaluated.
-- **Templates are module-scoped.** Export them from the module that owns
-  the shape; import them from modules that need them.
+- **Templates and ordered relations are module-scoped.** Export them from the
+  module that owns them; import them from modules that need them.
 - **Symbols are interned per-engine.** Use `engine.symbol_value("foo")`
   when you need an engine-scoped `HostValue` with a specific symbol; `resolve_core_symbol`
   goes the other way.

@@ -8,8 +8,8 @@ reproduce a CLIPS error, and 28 active characterizations of documented
 differences: CLIPS output that is not UTF-8, malformed `format` directives,
 conditions that CLIPS decides wrongly, sequence expansions that it handles wrongly,
 actions that it completes in spite of an evaluation error, a focus change during a
-reset, ordered relations of one name in several modules, the limit of four nested
-quantifiers, and the order of rules that place the `$?` of one pattern differently.
+reset, the limit of four nested quantifiers, and the order of rules that place the
+`$?` of one pattern differently.
 
 This is broad coverage, not a proof of complete CLIPS equivalence. The explicit
 [coverage matrix](COVERAGE.md) records what is exercised, excluded, or still needs
