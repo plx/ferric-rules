@@ -22383,6 +22383,49 @@
         "fact-relation-template",
         "qualified-names"
       ]
+    },
+    {
+      "path": "patterns/484_gap_order_after_leading_test_in_group.clp",
+      "level": "boundary",
+      "covers": [
+        "forall",
+        "test",
+        "ncc",
+        "activation-order"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): CLIPS activates a rule at the reset although the leading group of a true test and a negation holds. When a fact ends the group, the activation is older than those of the fact; in Ferric it is one of them.",
+        "observed": {
+          "phase": "complete",
+          "output": "all\nnewer\n",
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "path": "patterns/484_gap_leading_test_in_inner_group.clp",
+      "level": "boundary",
+      "covers": [
+        "exists",
+        "not",
+        "and",
+        "test",
+        "ncc"
+      ],
+      "gap": {
+        "issues": [
+          "https://github.com/plx/ferric-rules/issues/484"
+        ],
+        "summary": "Accepted permanent divergence ([decision](../../../docs/compatibility.md#clips-630-condition-defects)): If a leading group starts with a group of a true test and a negation, CLIPS takes the inner group for one that does not hold until a fact changes it, so the outer condition gets the wrong value; Ferric evaluates it logically.",
+        "observed": {
+          "phase": "complete",
+          "output": "r\ns\nt\nu\n",
+          "diagnostics": []
+        }
+      }
     }
   ]
 }
