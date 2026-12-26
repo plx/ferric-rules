@@ -134,8 +134,8 @@ always mean what the current module sees:
 - Any other plain name is the template that the current module has or imports, as in
   source text.
 
-A name that means no template is `EngineError::TemplateNotFound`, also if its module is
-unknown.
+An assertion with a name that means no template is `EngineError::TemplateNotFound`, also if
+its module is unknown. `template_slot_names` returns `None` for it.
 
 `templates()` and the facts that a host reads have the name of the declaration, so that
 this name always leads back to the same template.
