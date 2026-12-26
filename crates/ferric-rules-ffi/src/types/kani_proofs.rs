@@ -2191,7 +2191,7 @@ fn forget_host_number(host: HostValue) {
 }
 
 /// `ferric_to_value` (C value -> engine value; the structured assertion APIs
-/// call it, engine.rs:1677 and :2617) on one value with tag `TAG`, any
+/// call it, engine.rs:1680 and :2637) on one value with tag `TAG`, any
 /// payload, null pointers, multifield length `mf_len` (`None`: any), any value
 /// budget and any depth: the discriminant is validated without UB and the
 /// result matches `spec_ferric_to_value_ok`; a zero budget is rejected ("too
