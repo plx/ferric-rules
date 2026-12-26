@@ -969,7 +969,29 @@ impl Engine {
         Ok(self.host_assertion_result(result))
     }
 
+    /// The template that `name` means to a host. The name of a declaration, as
+    /// [`Self::templates`] lists it, always means that template.
+    fn host_template_id(&self, name: &str) -> Option<TemplateId> {
+        if let Some(id) = self.template_ids.get(name) {
+            return Some(*id);
+        }
+        match Self::template_ref_parts(name) {
+            (Some(module), local) => {
+                self.template_defined_in(self.module_registry.get_by_name(module)?, local)
+            }
+            (None, _) => self
+                .resolve_template_id(name, self.module_registry.current_module())
+                .ok(),
+        }
+    }
+
     /// Assert a template fact by template name and named slot values.
+    ///
+    /// The name of the template can be
+    /// - `MODULE::name`, for the template of that module, whether or not its
+    ///   declaration has the qualifier and the current module sees it;
+    /// - the name of its declaration, as [`Self::templates`] lists it;
+    /// - any other plain name, for the template that the current module sees.
     ///
     /// Looks up the template definition, resolves each slot name to its
     /// positional index, fills in defaults for any unspecified slots, and
@@ -984,7 +1006,7 @@ impl Engine {
     /// # Errors
     ///
     /// Returns an error if:
-    /// - The template name is not registered
+    /// - The name means no template
     /// - A slot name does not exist in the template
     pub fn assert_template(
         &mut self,
@@ -1029,9 +1051,8 @@ impl Engine {
             });
         }
 
-        let tid = *self
-            .template_ids
-            .get(template_name)
+        let tid = self
+            .host_template_id(template_name)
             .ok_or_else(|| EngineError::TemplateNotFound(template_name.to_string()))?;
 
         let def = self
@@ -1485,16 +1506,16 @@ impl Engine {
         rules
     }
 
-    /// List the names of all registered templates.
+    /// List the names of all registered templates, each as its declaration has it:
+    /// with a module qualifier or without one.
     pub fn templates(&self) -> Vec<&str> {
         self.template_ids.keys().map(Box::as_ref).collect()
     }
 
     /// Return the slot names for a named template, or `None` if the template
-    /// does not exist.
+    /// does not exist. The name means what it means to [`Self::assert_template`].
     pub fn template_slot_names(&self, name: &str) -> Option<Vec<&str>> {
-        let tid = self.template_ids.get(name)?;
-        let def = self.template_defs.get(*tid)?;
+        let def = self.template_defs.get(self.host_template_id(name)?)?;
         Some(def.slot_names.iter().map(String::as_str).collect())
     }
 

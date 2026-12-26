@@ -1,6 +1,7 @@
 //! Cross-module template identity must preserve the public name index.
 
-use ferric_rules_runtime::{Engine, RunLimit, Value};
+use ferric_rules_core::Fact;
+use ferric_rules_runtime::{Engine, EngineError, RunLimit, Value};
 
 #[test]
 fn conflicting_unqualified_template_is_rejected_without_changing_existing_state() {
@@ -103,5 +104,99 @@ fn programs_and_messages_give_the_plain_name() {
         }
         // A host reads the name of the declaration.
         assert_eq!(engine.templates(), vec![spelling]);
+    }
+}
+
+/// Assert a fact of the template that `name` means to a host. Return the module of the
+/// template, or `None` if there is none.
+fn owner_of(engine: &mut Engine, name: &str) -> Option<String> {
+    let slots = engine
+        .template_slot_names(name)
+        .map(|slots| slots.into_iter().map(str::to_owned).collect::<Vec<_>>());
+    match engine.assert_template_slots(name, [("x", 1_i64)]) {
+        Ok(fact) => {
+            assert_eq!(slots, Some(vec!["x".to_owned()]), "{name}");
+            let Some(Fact::Template(fact)) = engine.get_fact(fact).unwrap() else {
+                panic!("{name} asserted no template fact");
+            };
+            engine
+                .template_module_name_by_id(fact.template_id)
+                .map(str::to_owned)
+        }
+        Err(EngineError::TemplateNotFound(missing)) => {
+            assert_eq!((missing.as_str(), slots), (name, None));
+            None
+        }
+        Err(error) => panic!("{name}: {error}"),
+    }
+}
+
+fn assert_owners(engine: &mut Engine, current: &str, owners: &[(&str, Option<&str>)]) {
+    for (name, owner) in owners {
+        assert_eq!(engine.current_module(), current);
+        assert_eq!(
+            owner_of(engine, name).as_deref(),
+            *owner,
+            "{name} in {current}"
+        );
+    }
+}
+
+#[test]
+fn hosts_name_a_template_of_a_module_however_it_was_declared() {
+    for spelling in ["t", "A::t"] {
+        let mut engine = Engine::with_rules(&format!(
+            "(defmodule A (export deftemplate t)) (deftemplate {spelling} (slot x))
+             (defmodule B (import A deftemplate t))
+             (defmodule C)"
+        ))
+        .unwrap();
+        // The name of the declaration works everywhere, any other plain name where the
+        // template is visible.
+        let hidden = (spelling == "t").then_some("A");
+        for (module, plain) in [("A", Some("A")), ("B", Some("A")), ("C", hidden)] {
+            engine.set_focus(module).unwrap();
+            assert_owners(
+                &mut engine,
+                module,
+                &[
+                    ("A::t", Some("A")),
+                    ("t", plain),
+                    // B imports the template and does not have it, as in CLIPS.
+                    ("B::t", None),
+                    ("NONE::t", None),
+                    ("A::none", None),
+                    ("A::t::t", None),
+                ],
+            );
+        }
+        // A plain name that is refused for an ordered fact means a template.
+        engine.set_focus("B").unwrap();
+        assert!(engine.assert_ordered("t", 1_i64).is_err());
+        assert_eq!(owner_of(&mut engine, "t").as_deref(), Some("A"));
+    }
+}
+
+#[test]
+fn the_name_of_a_declaration_means_the_same_template_in_every_module() {
+    let mut engine = Engine::with_rules(
+        "(defmodule A) (deftemplate t (slot x)) (deftemplate A::u (slot x))
+         (defmodule B) (deftemplate B::t (slot x)) (deftemplate B::u (slot x))",
+    )
+    .unwrap();
+    for (module, u) in [("A", Some("A")), ("B", Some("B")), ("MAIN", None)] {
+        engine.set_focus(module).unwrap();
+        assert_owners(
+            &mut engine,
+            module,
+            &[
+                ("t", Some("A")),
+                ("A::t", Some("A")),
+                ("B::t", Some("B")),
+                ("u", u),
+                ("A::u", Some("A")),
+                ("B::u", Some("B")),
+            ],
+        );
     }
 }

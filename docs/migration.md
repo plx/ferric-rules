@@ -1151,6 +1151,10 @@ silent before and still return the same values:
 - `fact-relation` returns the plain name of a deftemplate that was declared as
   `MODULE::name`. It used to return the qualified name, which no fact query accepts.
   Hosts still read the name of the declaration.
+- A host call that takes the name of a template accepts `MODULE::name` also if the
+  template was declared with its plain name, and a plain name that the current module
+  sees also if the declaration has the qualifier. Both used to fail with "template not
+  found". Names that worked mean the same template as before.
 
 ## Pre-1.0 retract targets
 
@@ -1257,9 +1261,11 @@ the focused module current, as in CLIPS (see
   module. They previously used the rule's or callable's own module.
 - `Engine::current_module()` follows the focus after `run`, `step`, `set_focus`,
   `push_focus` and a host assertion that activates an auto-focus rule. So do the
-  calls that use it: `load_str` without a `defmodule`, `get_global`, template
-  names in host assertions, and `eval_str`. Use module-qualified names, or focus
-  MAIN first, to work in MAIN.
+  calls that use it: `load_str` without a `defmodule`, `get_global`, `eval_str`, and
+  assertions of ordered facts, which cannot have the name of a deftemplate that the
+  module sees. Use module-qualified names, or focus MAIN first, to work in MAIN. The
+  name of a template in a host call depends on the current module only if no
+  declaration has it (see [Host values and fact handles](host-api.md)).
 - A run that stops early, `step` included, pops the focuses that have nothing
   left to fire, so `get_focus_stack()` may be shorter, or empty, afterwards.
 - `(return)` on the RHS of a rule also removes the topmost entry of the rule's

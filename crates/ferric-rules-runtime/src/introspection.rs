@@ -165,16 +165,9 @@ pub(crate) fn eval(
         ctx.engine
             .module_registry
             .get_by_name(&module)
-            .and_then(|owner| {
-                ctx.engine
-                    .template_defs
-                    .iter()
-                    .find(|(id, template)| {
-                        ctx.engine.template_modules.get(*id) == Some(&owner)
-                            && template.name.rsplit("::").next() == Some(name.as_str())
-                    })
-                    .map(|(_, template)| template.clone())
-            })
+            .and_then(|owner| ctx.engine.template_defined_in(owner, &name))
+            .and_then(|id| ctx.engine.template_defs.get(id))
+            .cloned()
     } else {
         ctx.engine
             .resolve_template_id(&raw, crate::effects::dynamic_module(ctx))
