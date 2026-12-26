@@ -2600,6 +2600,7 @@ mod tests {
     use crate::beta::{RuleId, Salience};
     use crate::binding::field;
     use crate::comparison::{Comparison, ComparisonOp};
+    use crate::fact::Relation;
     use crate::string::FerricString;
     use crate::symbol::{Symbol, SymbolTable};
     use crate::value::Value;
@@ -2642,7 +2643,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
+        let person = Relation::intern(&mut symbol_table, "person");
         let fact_id = fact_base.assert_ordered(person, SmallVec::new());
         let fact = fact_base.get(fact_id).expect("Fact should exist");
 
@@ -2658,7 +2659,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
+        let person = Relation::intern(&mut symbol_table, "person");
 
         // Build a simple rule: (person) => activation
         // Alpha: entry node for (person)
@@ -2694,7 +2695,7 @@ mod tests {
     fn predicate_node_filters_before_terminal_and_tracks_parent_lifecycle() {
         let mut host = test_host::TestHost::default();
         let mut symbol_table = SymbolTable::new();
-        let candidate = make_symbol(&mut symbol_table, "candidate");
+        let candidate = Relation::intern(&mut symbol_table, "candidate");
 
         let rete = &mut host.rete;
         let entry = rete
@@ -2759,8 +2760,8 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
-        let age = make_symbol(&mut symbol_table, "age");
+        let person = Relation::intern(&mut symbol_table, "person");
+        let age = Relation::intern(&mut symbol_table, "age");
         let alice_val = Value::Symbol(make_symbol(&mut symbol_table, "alice"));
 
         // Shape of the rule: (person ?x) (age ?x 30) => activation.
@@ -2853,7 +2854,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
+        let person = Relation::intern(&mut symbol_table, "person");
 
         // Build a simple rule: (person) => activation
         let entry_type = AlphaEntryType::OrderedRelation(person);
@@ -2893,7 +2894,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
+        let person = Relation::intern(&mut symbol_table, "person");
         let alice = make_symbol(&mut symbol_table, "alice");
         let bob = make_symbol(&mut symbol_table, "bob");
 
@@ -2948,7 +2949,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
+        let person = Relation::intern(&mut symbol_table, "person");
 
         // Build a simple rule: (person) => activation
         let entry_type = AlphaEntryType::OrderedRelation(person);
@@ -3022,7 +3023,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
+        let person = Relation::intern(&mut symbol_table, "person");
         let alice = make_symbol(&mut symbol_table, "alice");
         let bob = make_symbol(&mut symbol_table, "bob");
 
@@ -3098,8 +3099,8 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
-        let age = make_symbol(&mut symbol_table, "age");
+        let person = Relation::intern(&mut symbol_table, "person");
+        let age = Relation::intern(&mut symbol_table, "age");
         let alice_val = Value::Symbol(make_symbol(&mut symbol_table, "alice"));
         let bob_val = Value::Symbol(make_symbol(&mut symbol_table, "bob"));
 
@@ -3213,8 +3214,8 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let threshold = make_symbol(&mut symbol_table, "threshold");
-        let value_rel = make_symbol(&mut symbol_table, "value");
+        let threshold = Relation::intern(&mut symbol_table, "threshold");
+        let value_rel = Relation::intern(&mut symbol_table, "value");
 
         let threshold_entry = rete
             .alpha
@@ -3268,8 +3269,8 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let base_rel = make_symbol(&mut symbol_table, "base");
-        let target_rel = make_symbol(&mut symbol_table, "target");
+        let base_rel = Relation::intern(&mut symbol_table, "base");
+        let target_rel = Relation::intern(&mut symbol_table, "target");
 
         let base_entry = rete
             .alpha
@@ -3323,8 +3324,8 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
-        let age = make_symbol(&mut symbol_table, "age");
+        let person = Relation::intern(&mut symbol_table, "person");
+        let age = Relation::intern(&mut symbol_table, "age");
         let alice_val = Value::Symbol(make_symbol(&mut symbol_table, "alice"));
 
         // Build rule: (person ?x) (age ?x 30) => activation
@@ -3405,7 +3406,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
+        let person = Relation::intern(&mut symbol_table, "person");
         let alice_val = Value::Symbol(make_symbol(&mut symbol_table, "alice"));
 
         // Build simple rule: (person ?x ?y) => activation
@@ -3474,8 +3475,8 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut symbol_table = SymbolTable::new();
 
-        let person = make_symbol(&mut symbol_table, "person");
-        let age = make_symbol(&mut symbol_table, "age");
+        let person = Relation::intern(&mut symbol_table, "person");
+        let age = Relation::intern(&mut symbol_table, "age");
         let alice_val = Value::Symbol(make_symbol(&mut symbol_table, "alice"));
 
         // Build rule: (person ?x) (age ?x 30) => activation
@@ -3566,8 +3567,8 @@ mod tests {
     ) -> (ReteNetwork, AlphaMemoryId, AlphaMemoryId, RuleId) {
         let mut rete = ReteNetwork::new();
 
-        let pos_sym = make_symbol(symbol_table, "item");
-        let neg_sym = make_symbol(symbol_table, "exclude");
+        let pos_sym = Relation::intern(symbol_table, "item");
+        let neg_sym = Relation::intern(symbol_table, "exclude");
 
         // Alpha path for positive pattern
         let pos_entry = rete
@@ -3606,7 +3607,7 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
 
         // Assert positive fact. No exclude facts exist, so the negative node
         // should be unblocked and produce an activation.
@@ -3630,8 +3631,8 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
 
         // Assert the blocking fact first
         let block_id = fact_base.assert_ordered(exclude_sym, SmallVec::new());
@@ -3659,8 +3660,8 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
 
         // Assert blocking fact first
         let block_id = fact_base.assert_ordered(exclude_sym, SmallVec::new());
@@ -3694,8 +3695,8 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
 
         // Assert positive fact — no blockers, should produce activation
         let item_id = fact_base.assert_ordered(item_sym, SmallVec::new());
@@ -3729,8 +3730,8 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
 
         // Assert positive fact — produces activation
         let item_id = fact_base.assert_ordered(item_sym, SmallVec::new());
@@ -3773,8 +3774,8 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
 
         // Assert two blocking facts
         let block1_id = fact_base.assert_ordered(exclude_sym, smallvec![Value::Integer(1)]);
@@ -3813,7 +3814,7 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
 
         // Assert positive fact — produces activation
         let item_id = fact_base.assert_ordered(item_sym, SmallVec::new());
@@ -3839,8 +3840,8 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
 
         // Assert two positive facts — both should produce activations
         let item1_id = fact_base.assert_ordered(item_sym, smallvec![Value::Integer(1)]);
@@ -3877,8 +3878,8 @@ mod tests {
     ) -> (ReteNetwork, AlphaMemoryId, AlphaMemoryId, RuleId) {
         let mut rete = ReteNetwork::new();
 
-        let item_sym = make_symbol(symbol_table, "item");
-        let exclude_sym = make_symbol(symbol_table, "exclude");
+        let item_sym = Relation::intern(symbol_table, "item");
+        let exclude_sym = Relation::intern(symbol_table, "exclude");
 
         // Alpha paths
         let item_entry = rete
@@ -3927,8 +3928,8 @@ mod tests {
             build_negative_with_variable_binding(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
         let alice_val = Value::Symbol(make_symbol(&mut symbol_table, "alice"));
         let bob_val = Value::Symbol(make_symbol(&mut symbol_table, "bob"));
 
@@ -3980,8 +3981,8 @@ mod tests {
             build_negative_with_variable_binding(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
         let alice_val = Value::Symbol(make_symbol(&mut symbol_table, "alice"));
         let charlie_val = Value::Symbol(make_symbol(&mut symbol_table, "charlie"));
 
@@ -4012,8 +4013,8 @@ mod tests {
             build_positive_then_negative_rule(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let item_sym = make_symbol(&mut symbol_table, "item");
-        let exclude_sym = make_symbol(&mut symbol_table, "exclude");
+        let item_sym = Relation::intern(&mut symbol_table, "item");
+        let exclude_sym = Relation::intern(&mut symbol_table, "exclude");
 
         // Assert positive, then block, then retract positive
         let item_id = fact_base.assert_ordered(item_sym, SmallVec::new());
@@ -4053,8 +4054,8 @@ mod tests {
     ) -> (ReteNetwork, AlphaMemoryId, AlphaMemoryId, RuleId) {
         let mut rete = ReteNetwork::new();
 
-        let trigger_sym = make_symbol(symbol_table, "trigger");
-        let person_sym = make_symbol(symbol_table, "person");
+        let trigger_sym = Relation::intern(symbol_table, "trigger");
+        let person_sym = Relation::intern(symbol_table, "person");
 
         let trigger_entry = rete
             .alpha
@@ -4086,7 +4087,7 @@ mod tests {
     ) -> (ReteNetwork, AlphaMemoryId, RuleId) {
         let mut rete = ReteNetwork::new();
 
-        let person_sym = make_symbol(symbol_table, "person");
+        let person_sym = Relation::intern(symbol_table, "person");
         let person_entry = rete
             .alpha
             .create_entry_node(AlphaEntryType::OrderedRelation(person_sym));
@@ -4109,8 +4110,8 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let trigger_sym = make_symbol(&mut symbol_table, "trigger");
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let trigger_sym = Relation::intern(&mut symbol_table, "trigger");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         // Assert trigger (creates parent token for exists node)
         let trigger_id = fact_base.assert_ordered(trigger_sym, SmallVec::new());
@@ -4135,7 +4136,7 @@ mod tests {
         let mut symbol_table = SymbolTable::new();
         let (mut rete, _, _) = build_root_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         let person_id = fact_base.assert_ordered(person_sym, smallvec![Value::Integer(1)]);
         let person_fact = fact_base.get(person_id).unwrap().fact.clone();
@@ -4154,7 +4155,7 @@ mod tests {
         let mut symbol_table = SymbolTable::new();
         let (mut rete, _, _) = build_root_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         let person_id = fact_base.assert_ordered(person_sym, smallvec![Value::Integer(1)]);
         let person_fact = fact_base.get(person_id).unwrap().fact.clone();
@@ -4177,8 +4178,8 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let trigger_sym = make_symbol(&mut symbol_table, "trigger");
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let trigger_sym = Relation::intern(&mut symbol_table, "trigger");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         let trigger_id = fact_base.assert_ordered(trigger_sym, SmallVec::new());
         let trigger_fact = fact_base.get(trigger_id).unwrap().fact.clone();
@@ -4204,8 +4205,8 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let trigger_sym = make_symbol(&mut symbol_table, "trigger");
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let trigger_sym = Relation::intern(&mut symbol_table, "trigger");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         let trigger_id = fact_base.assert_ordered(trigger_sym, SmallVec::new());
         let trigger_fact = fact_base.get(trigger_id).unwrap().fact.clone();
@@ -4234,8 +4235,8 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let trigger_sym = make_symbol(&mut symbol_table, "trigger");
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let trigger_sym = Relation::intern(&mut symbol_table, "trigger");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         let trigger_id = fact_base.assert_ordered(trigger_sym, SmallVec::new());
         let trigger_fact = fact_base.get(trigger_id).unwrap().fact.clone();
@@ -4260,7 +4261,7 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         // Assert person WITHOUT trigger — exists node has no parent token to propagate
         let person_id = fact_base.assert_ordered(person_sym, smallvec![Value::Integer(1)]);
@@ -4281,8 +4282,8 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let trigger_sym = make_symbol(&mut symbol_table, "trigger");
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let trigger_sym = Relation::intern(&mut symbol_table, "trigger");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         let trigger_id = fact_base.assert_ordered(trigger_sym, SmallVec::new());
         let trigger_fact = fact_base.get(trigger_id).unwrap().fact.clone();
@@ -4313,8 +4314,8 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let trigger_sym = make_symbol(&mut symbol_table, "trigger");
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let trigger_sym = Relation::intern(&mut symbol_table, "trigger");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         let trigger_id = fact_base.assert_ordered(trigger_sym, SmallVec::new());
         let trigger_fact = fact_base.get(trigger_id).unwrap().fact.clone();
@@ -4339,8 +4340,8 @@ mod tests {
         let (mut rete, _, _, _) = build_trigger_with_exists_person(&mut symbol_table);
         let mut fact_base = FactBase::new();
 
-        let trigger_sym = make_symbol(&mut symbol_table, "trigger");
-        let person_sym = make_symbol(&mut symbol_table, "person");
+        let trigger_sym = Relation::intern(&mut symbol_table, "trigger");
+        let person_sym = Relation::intern(&mut symbol_table, "person");
 
         // Assert two triggers (creates two parent tokens)
         let trigger1_id = fact_base.assert_ordered(trigger_sym, smallvec![Value::Integer(1)]);
@@ -4374,16 +4375,16 @@ mod tests {
 
     fn build_ncc_rule_item_not_and_block_reason(
         symbol_table: &mut SymbolTable,
-    ) -> (ReteNetwork, Symbol, Symbol, Symbol) {
+    ) -> (ReteNetwork, Relation, Relation, Relation) {
         use crate::compiler::{CompilableCondition, CompilablePattern, ReteCompiler};
 
         let mut rete = ReteNetwork::new();
         let mut compiler = ReteCompiler::new();
         let rule_id = compiler.allocate_rule_id();
 
-        let item_sym = make_symbol(symbol_table, "item");
-        let block_sym = make_symbol(symbol_table, "block");
-        let reason_sym = make_symbol(symbol_table, "reason");
+        let item_sym = Relation::intern(symbol_table, "item");
+        let block_sym = Relation::intern(symbol_table, "block");
+        let reason_sym = Relation::intern(symbol_table, "reason");
         let var_x = make_symbol(symbol_table, "x");
 
         let positive = CompilablePattern {
@@ -4672,9 +4673,7 @@ mod tests {
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
 
-        let relation = symbol_table
-            .intern_symbol("go", crate::encoding::StringEncoding::Utf8)
-            .expect("symbol intern");
+        let relation = Relation::intern(&mut symbol_table, "go");
         let var_x = symbol_table
             .intern_symbol("?x", crate::encoding::StringEncoding::Utf8)
             .expect("var symbol");
@@ -4739,8 +4738,8 @@ mod tests {
     fn build_single_pattern_rule(
         rete: &mut ReteNetwork,
         symbol_table: &mut SymbolTable,
-    ) -> (Symbol, RuleId) {
-        let person = make_symbol(symbol_table, "person");
+    ) -> (Relation, RuleId) {
+        let person = Relation::intern(symbol_table, "person");
         let entry_type = AlphaEntryType::OrderedRelation(person);
         let entry_node = rete.alpha.create_entry_node(entry_type);
         let alpha_mem_id = rete.alpha.create_memory(entry_node);
@@ -4960,8 +4959,8 @@ mod tests {
             let mut fact_base = FactBase::new();
             let mut symbol_table = SymbolTable::new();
 
-            let base_rel = make_symbol(&mut symbol_table, "base");
-            let target_rel = make_symbol(&mut symbol_table, "target");
+            let base_rel = Relation::intern(&mut symbol_table, "base");
+            let target_rel = Relation::intern(&mut symbol_table, "target");
 
             // Build rule: (base ?x) (target ?x) — join test: target field 0 == ?x
             let base_entry = rete
@@ -5048,8 +5047,8 @@ mod tests {
             let mut fact_base = FactBase::new();
             let mut rete = ReteNetwork::new();
 
-            let rel_a = make_symbol(&mut symbol_table, "a");
-            let rel_b = make_symbol(&mut symbol_table, "b");
+            let rel_a = Relation::intern(&mut symbol_table, "a");
+            let rel_b = Relation::intern(&mut symbol_table, "b");
 
             // Alpha path for relation "a"
             let a_entry = rete.alpha
@@ -5273,12 +5272,12 @@ mod tests {
     fn build_two_pattern_rule_with_join_test(
         symbol_table: &mut SymbolTable,
         test_type: JoinTestType,
-    ) -> (ReteNetwork, FactBase, Symbol, Symbol) {
+    ) -> (ReteNetwork, FactBase, Relation, Relation) {
         let mut rete = ReteNetwork::new();
         let fact_base = FactBase::new();
 
-        let base_rel = make_symbol(symbol_table, "base");
-        let target_rel = make_symbol(symbol_table, "target");
+        let base_rel = Relation::intern(symbol_table, "base");
+        let target_rel = Relation::intern(symbol_table, "target");
 
         let base_entry = rete
             .alpha
@@ -5527,8 +5526,8 @@ mod tests {
         compiler: ReteCompiler,
         rete: ReteNetwork,
         facts: FactBase,
-        key_relation: Symbol,
-        row_relation: Symbol,
+        key_relation: Relation,
+        row_relation: Relation,
         variable: Symbol,
         key_pattern: CompilablePattern,
         row_pattern: CompilablePattern,
@@ -5537,8 +5536,8 @@ mod tests {
     impl PrefixIndexFixture {
         fn new(prefix: usize) -> Self {
             let mut symbols = SymbolTable::new();
-            let key_relation = make_symbol(&mut symbols, "prefix-key");
-            let row_relation = make_symbol(&mut symbols, "prefix-row");
+            let key_relation = Relation::intern(&mut symbols, "prefix-key");
+            let row_relation = Relation::intern(&mut symbols, "prefix-row");
             let variable = make_symbol(&mut symbols, "x");
             let key_pattern = CompilablePattern {
                 fact_variable: None,
@@ -5604,7 +5603,7 @@ mod tests {
             self.compile(vec![self.key_pattern.clone(), self.row_pattern.clone()])
         }
 
-        fn assert(&mut self, relation: Symbol, fields: Vec<Value>) -> FactId {
+        fn assert(&mut self, relation: Relation, fields: Vec<Value>) -> FactId {
             let id = self
                 .facts
                 .assert_ordered(relation, fields.into_iter().collect());
@@ -6118,9 +6117,9 @@ mod predicate_and_auto_focus_tests {
     use super::test_host::TestHost;
     use super::*;
     use crate::compiler::{CompilableCondition, CompilablePattern, ReteCompiler};
-    use crate::{AlphaEntryType, Salience, StringEncoding, Symbol, SymbolTable};
+    use crate::{AlphaEntryType, Relation, Salience, SymbolTable};
 
-    fn pattern(relation: Symbol) -> CompilableCondition {
+    fn pattern(relation: Relation) -> CompilableCondition {
         CompilableCondition::Pattern(CompilablePattern {
             fact_variable: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
@@ -6137,7 +6136,7 @@ mod predicate_and_auto_focus_tests {
         })
     }
 
-    fn assert_relation(host: &mut TestHost, relation: Symbol) -> FactId {
+    fn assert_relation(host: &mut TestHost, relation: Relation) -> FactId {
         let id = host.facts.assert_ordered(relation, SmallVec::new());
         host.assert(id);
         id
@@ -6162,16 +6161,14 @@ mod predicate_and_auto_focus_tests {
     struct Fixture {
         host: TestHost,
         symbols: SymbolTable,
-        relation: Symbol,
+        relation: Relation,
         join: NodeId,
     }
 
     impl Fixture {
         fn new() -> Self {
             let mut symbols = SymbolTable::new();
-            let relation = symbols
-                .intern_symbol("item", StringEncoding::Ascii)
-                .unwrap();
+            let relation = Relation::intern(&mut symbols, "item");
             // Breadth lists activations in creation order.
             let mut host = TestHost {
                 rete: ReteNetwork::with_strategy(ConflictResolutionStrategy::Breadth),
@@ -6213,11 +6210,8 @@ mod predicate_and_auto_focus_tests {
             })
         }
 
-        fn relation_memory(&mut self, name: &str) -> (Symbol, AlphaMemoryId) {
-            let relation = self
-                .symbols
-                .intern_symbol(name, StringEncoding::Ascii)
-                .unwrap();
+        fn relation_memory(&mut self, name: &str) -> (Relation, AlphaMemoryId) {
+            let relation = Relation::intern(&mut self.symbols, name);
             let entry = self
                 .host
                 .rete
@@ -6226,7 +6220,7 @@ mod predicate_and_auto_focus_tests {
             (relation, self.host.rete.alpha.create_memory(entry))
         }
 
-        fn ncc_rule(&mut self, predicates: u32) -> Symbol {
+        fn ncc_rule(&mut self, predicates: u32) -> Relation {
             let (blocker, alpha) = self.relation_memory("blocker");
             let rete = &mut self.host.rete;
             let (first, _) = rete.beta.create_join_node(self.join, alpha, vec![], vec![]);
@@ -6352,8 +6346,8 @@ mod predicate_and_auto_focus_tests {
             // A test CE after the NCC changes neither the match nor the push.
             for trailing_test in [false, true] {
                 let mut symbols = SymbolTable::new();
-                let [item, blocker, other] = ["item", "blocker", "other"]
-                    .map(|name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap());
+                let [item, blocker, other] =
+                    ["item", "blocker", "other"].map(|name| Relation::intern(&mut symbols, name));
                 let mut conditions = vec![
                     pattern(item),
                     CompilableCondition::Ncc(vec![pattern(blocker), pattern(other)]),
@@ -6452,8 +6446,8 @@ mod predicate_and_auto_focus_tests {
         let mut orders = Vec::new();
         for flagged in [false, true] {
             let mut symbols = SymbolTable::new();
-            let [item, blocker, other] = ["item", "blocker", "other"]
-                .map(|name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap());
+            let [item, blocker, other] =
+                ["item", "blocker", "other"].map(|name| Relation::intern(&mut symbols, name));
             let mut host = TestHost::default();
             let mut compiler = ReteCompiler::new();
             host.rete.set_rule_auto_focus(RuleId(3), flagged);
@@ -6479,8 +6473,8 @@ mod predicate_and_auto_focus_tests {
     #[test]
     fn auto_focus_exists_conjunction_creates_no_transient_activation() {
         let mut symbols = SymbolTable::new();
-        let [item, blocker, other] = ["item", "blocker", "other"]
-            .map(|name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap());
+        let [item, blocker, other] =
+            ["item", "blocker", "other"].map(|name| Relation::intern(&mut symbols, name));
         let mut host = TestHost::default();
         host.rete.set_rule_auto_focus(RuleId(1), true);
         let conditions = vec![
@@ -6499,9 +6493,9 @@ mod predicate_and_auto_focus_tests {
 mod activation_basis_tests {
     use super::*;
     use crate::compiler::{CompilableCondition, CompilablePattern, ReteCompiler};
-    use crate::{AlphaEntryType, RuleId, Salience, StringEncoding, Symbol, SymbolTable};
+    use crate::{AlphaEntryType, Relation, RuleId, Salience, SymbolTable};
 
-    fn pattern(relation: Symbol, negated: bool, exists: bool) -> CompilableCondition {
+    fn pattern(relation: Relation, negated: bool, exists: bool) -> CompilableCondition {
         CompilableCondition::Pattern(CompilablePattern {
             fact_variable: None,
             entry_type: AlphaEntryType::OrderedRelation(relation),
@@ -6521,12 +6515,8 @@ mod activation_basis_tests {
     #[test]
     fn outer_ce_recency_preserves_absence_and_omits_predicate_and_ncc_internal_facts() {
         let mut symbols = SymbolTable::new();
-        let item = symbols
-            .intern_symbol("item", StringEncoding::Ascii)
-            .unwrap();
-        let missing = symbols
-            .intern_symbol("missing", StringEncoding::Ascii)
-            .unwrap();
+        let item = Relation::intern(&mut symbols, "item");
+        let missing = Relation::intern(&mut symbols, "missing");
         let positive = pattern(item, false, false);
         let negative = pattern(missing, true, false);
         let exists = pattern(item, false, true);
@@ -6624,9 +6614,7 @@ mod activation_basis_tests {
     #[test]
     fn lex_reassertion_ties_follow_fresh_terminal_activation_chronology() {
         let mut symbols = SymbolTable::new();
-        let item = symbols
-            .intern_symbol("item", StringEncoding::Ascii)
-            .unwrap();
+        let item = Relation::intern(&mut symbols, "item");
         let mut facts = FactBase::new();
         let old = facts.assert_ordered(item, SmallVec::new());
         let mut rete = ReteNetwork::with_strategy(crate::ConflictResolutionStrategy::Lex);

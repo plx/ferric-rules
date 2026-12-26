@@ -1,0 +1,10 @@
+A a 7
+A asks a
+B b
+B asks (b)
+f-3     (p (x a))
+f-4     (initial-fact (x 7))
+For a total of 2 facts.
+f-1     (p b)
+f-2     (r b)
+For a total of 2 facts.

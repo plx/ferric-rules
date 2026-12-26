@@ -214,12 +214,12 @@ fn a_long_ascii_string_reaches_the_byte_cap_before_the_step_limit() {
 
 #[test]
 fn forged_one_byte_elements_reach_the_step_limit() {
-    // No engine state is this dense, so splice empty slots into a real payload.
-    const MARK: &[u8] = b"\x68@@slots@";
+    // No engine state is this dense, so splice empty lines of input into a real payload.
+    const MARK: &[u8] = b"\x68@@lines@";
     let engine = Engine::new(EngineConfig::default());
     let original = engine.serialize(SerializationFormat::Cbor).unwrap();
     let mut state: serde_json::Value = ciborium::de::from_reader(&original[HEADER_LEN..]).unwrap();
-    state["fact_base"]["by_relation"]["ascii"] = "@@slots@".into();
+    state["input_buffer"] = "@@lines@".into();
     let state = encode(&state, SerializationFormat::Cbor).unwrap();
     let mark = state
         .windows(MARK.len())
@@ -229,11 +229,11 @@ fn forged_one_byte_elements_reach_the_step_limit() {
         let mut payload = state[..mark].to_vec();
         payload.push(0x9a);
         payload.extend(u32::try_from(count).unwrap().to_be_bytes());
-        payload.resize(payload.len() + count, 0xf6);
+        payload.resize(payload.len() + count, 0x60);
         payload.extend(&state[mark + MARK.len()..]);
         envelope(payload, SerializationFormat::Cbor).unwrap()
     };
-    // Empty index slots are valid, so nothing but their number is at fault.
+    // Empty lines are valid, so nothing but their number is at fault.
     assert!(Engine::deserialize(&forge(1_000), SerializationFormat::Cbor).is_ok());
     assert!(matches!(
         Engine::deserialize(&forge(limited::MAX_STEPS + 1), SerializationFormat::Cbor),
@@ -271,11 +271,11 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
         for pool in ["Ascii", "Utf8"] {
             let forged = serde_json::json!({pool: u32::MAX});
             let mut state = original.clone();
-            state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"] = forged.clone();
+            state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"][0] = forged.clone();
             let bytes = envelope(encode(&state, format).unwrap(), format).unwrap();
             assert!(
                 matches!(Engine::deserialize(&bytes, format),
-                Err(SerializationError::InvalidState(message)) if message.contains("dangling symbol")),
+                Err(SerializationError::InvalidState(message)) if message.contains("does not belong")),
                 "{format:?} {pool}: reject before installing dormant code"
             );
 
@@ -285,11 +285,17 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
             else {
                 panic!("ordered initializer required");
             };
-            *relation = serde_json::from_value(forged).unwrap();
+            relation.name = serde_json::from_value(forged).unwrap();
             assert!(matches!(invalid.serialize(format),
-                Err(SerializationError::InvalidState(message)) if message.contains("dangling symbol")));
+                Err(SerializationError::InvalidState(message)) if message.contains("does not belong")));
             assert!(invalid.get_output("t").unwrap_or_default().is_empty());
         }
+
+        let mut state = original.clone();
+        state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"][1] = 9.into();
+        let bytes = envelope(encode(&state, format).unwrap(), format).unwrap();
+        assert!(matches!(Engine::deserialize(&bytes, format),
+            Err(SerializationError::InvalidState(message)) if message.contains("does not belong")));
     }
 }
 

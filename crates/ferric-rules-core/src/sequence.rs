@@ -920,13 +920,13 @@ fn segment_values(source: SequenceSource, fact: &Fact) -> Option<&[Value]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AtomKey, Comparison, ComparisonOp, StringEncoding, SymbolTable};
+    use crate::{AtomKey, Comparison, ComparisonOp, Relation, SymbolTable};
     use std::collections::HashSet;
 
     fn fact(width: usize) -> Fact {
         let mut symbols = SymbolTable::new();
         Fact::Ordered(OrderedFact {
-            relation: symbols.intern_symbol("row", StringEncoding::Ascii).unwrap(),
+            relation: Relation::intern(&mut symbols, "row"),
             fields: (0..width)
                 .map(|value| Value::Integer(i64::try_from(value).unwrap()))
                 .collect(),

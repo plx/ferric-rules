@@ -200,12 +200,15 @@ impl Engine {
                 })
             };
             match event.kind {
-                EventKind::DeclareOrdered(name) => self
-                    .declare_implicit_template(&name, module)
-                    .map_err(|message| {
-                        let error = Self::compile_error_at(&event.span, &message);
-                        (error, read_error(ReadError::refused(&message)))
-                    })?,
+                // A qualified name is a template's, which has been declared, or refused.
+                EventKind::DeclareOrdered(name) if name.contains("::") => {}
+                EventKind::DeclareOrdered(name) => {
+                    self.declare_implicit_template(&name, module)
+                        .map_err(|message| {
+                            let error = Self::compile_error_at(&event.span, &message);
+                            (error, read_error(ReadError::refused(&message)))
+                        })?;
+                }
                 EventKind::QueryLiteral(name) => {
                     self.query_reference(&name, module).map_err(|message| {
                         let error = Self::compile_error_at(&event.span, &message);
@@ -386,7 +389,7 @@ mod tests {
         engine
             .declare_relations(Source::Expressions(&function.body), module)
             .unwrap();
-        assert!(engine.has_implicit_template("item", module));
+        assert!(engine.declares_relation("item", module));
     }
 
     #[test]
@@ -399,8 +402,8 @@ mod tests {
         engine
             .declare_relations(Source::Expressions(&function.body), module)
             .unwrap();
-        assert!(!engine.has_implicit_template("later", module));
-        assert!(!engine.has_implicit_template("other", module));
+        assert!(!engine.declares_relation("later", module));
+        assert!(!engine.declares_relation("other", module));
     }
 
     #[test]
@@ -431,8 +434,8 @@ mod tests {
             .to_string();
         assert!(error.contains("missing"), "{error}");
         assert!(error.contains("line 3"), "{error}");
-        assert!(engine.has_implicit_template("known", module));
-        assert!(!engine.has_implicit_template("later", module));
+        assert!(engine.declares_relation("known", module));
+        assert!(!engine.declares_relation("later", module));
     }
 
     #[test]

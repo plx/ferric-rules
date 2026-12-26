@@ -1,17 +1,15 @@
 //! Module registry and focus stack for the CLIPS module system.
 //!
-//! Modules scope rule execution via the focus stack. Facts are global;
-//! modules only affect which rules fire (based on focus) and which
-//! templates/constructs are visible across module boundaries.
+//! Modules scope rule execution via the focus stack, and decide which constructs
+//! are visible across module boundaries. A fact belongs to the module of its
+//! deftemplate or ordered relation, and patterns match it where that is visible.
 
 use ferric_rules_parser::{ImportSpec, ModuleSpec};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
+use smallvec::{smallvec, SmallVec};
 use std::collections::HashSet;
 
-/// Simple module identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct ModuleId(pub u32);
+pub use ferric_rules_core::ModuleId;
 
 /// A registered module in the engine.
 #[derive(Clone, Debug)]
@@ -59,7 +57,7 @@ impl ModuleRegistry {
     /// MAIN exports and imports nothing until explicitly configured.
     #[must_use]
     pub fn new() -> Self {
-        let main_id = ModuleId(0);
+        let main_id = ModuleId::MAIN;
         let main_module = RuntimeModule {
             name: MAIN_MODULE_NAME.to_string(),
             exports: vec![],
@@ -348,47 +346,6 @@ impl ModuleRegistry {
             .any(|spec| Self::spec_matches(spec, construct_type, construct_name))
     }
 
-    fn is_construct_visible_recursive(
-        &self,
-        from_module: ModuleId,
-        owning_module: ModuleId,
-        construct_type: &str,
-        construct_name: &str,
-        visiting: &mut HashSet<(ModuleId, ModuleId)>,
-    ) -> bool {
-        if from_module == owning_module {
-            return true;
-        }
-
-        if !visiting.insert((from_module, owning_module)) {
-            return false;
-        }
-
-        let visible = self.modules.get(&from_module).is_some_and(|importer| {
-            importer.imports.iter().any(|import| {
-                let Some(&import_from_id) = self.name_to_id.get(import.module_name.as_str()) else {
-                    return false;
-                };
-
-                if !Self::spec_matches(&import.spec, construct_type, construct_name) {
-                    return false;
-                }
-
-                self.module_exports_construct(import_from_id, construct_type, construct_name)
-                    && self.is_construct_visible_recursive(
-                        import_from_id,
-                        owning_module,
-                        construct_type,
-                        construct_name,
-                        visiting,
-                    )
-            })
-        });
-
-        visiting.remove(&(from_module, owning_module));
-        visible
-    }
-
     /// Whether `importer`, with these `imports`, sees more than one of `owners`,
     /// the modules that define a construct. Like CLIPS, this counts each module
     /// once, whatever leads to it.
@@ -484,7 +441,8 @@ impl ModuleRegistry {
     ///
     /// A construct is visible if:
     /// 1. It belongs to `from_module` (always visible within own module), OR
-    /// 2. The owning module exports it AND `from_module` imports it.
+    /// 2. The owning module exports it AND `from_module` imports it, from there or
+    ///    from a module that imports and exports it in turn.
     #[must_use]
     pub fn is_construct_visible(
         &self,
@@ -493,14 +451,70 @@ impl ModuleRegistry {
         construct_type: &str,
         construct_name: &str,
     ) -> bool {
-        let mut visiting = HashSet::new();
-        self.is_construct_visible_recursive(
-            from_module,
-            owning_module,
-            construct_type,
-            construct_name,
-            &mut visiting,
-        )
+        self.sources(from_module, construct_type, construct_name)
+            .any(|module| module == owning_module)
+    }
+
+    /// The modules of which `from_module` sees a construct with this name if they have one:
+    /// itself first, then each that its imports lead to, once.
+    pub(crate) fn sources<'a>(
+        &'a self,
+        from_module: ModuleId,
+        construct_type: &'a str,
+        construct_name: &'a str,
+    ) -> impl Iterator<Item = ModuleId> + 'a {
+        // An assertion looks for its relation here, so do not allocate for a few modules.
+        // `many` has the same ones, and those that do not export the name, once there are more.
+        let mut reached: SmallVec<[ModuleId; 8]> = smallvec![from_module];
+        let mut many = FxHashSet::default();
+        let mut next = 0;
+        let mut last = None;
+        std::iter::from_fn(move || {
+            if let Some(importer) = last.and_then(|module| self.modules.get(&module)) {
+                for import in &importer.imports {
+                    if !Self::spec_matches(&import.spec, construct_type, construct_name) {
+                        continue;
+                    }
+                    let Some(exporter) = self.get_by_name(&import.module_name) else {
+                        continue;
+                    };
+                    let is_new = if reached.spilled() {
+                        if many.is_empty() {
+                            many.extend(reached.iter().copied());
+                        }
+                        many.insert(exporter)
+                    } else {
+                        !reached.contains(&exporter)
+                    };
+                    if is_new
+                        && self.module_exports_construct(exporter, construct_type, construct_name)
+                    {
+                        reached.push(exporter);
+                    }
+                }
+            }
+            last = reached.get(next).copied();
+            next += 1;
+            last
+        })
+    }
+
+    /// The work of [`Self::sources`] to go on from `module`: a step for each import, and one
+    /// for each entry of the lists that this compares.
+    #[cfg(any(feature = "serde", test, debug_assertions))]
+    pub(crate) fn import_steps(&self, module: ModuleId) -> usize {
+        let entries = |spec: &ModuleSpec| match spec {
+            ModuleSpec::Specific { names, .. } => 1 + names.len(),
+            ModuleSpec::All | ModuleSpec::None => 1,
+        };
+        let imports = self.modules.get(&module).map_or(&[][..], |it| &it.imports);
+        let steps = imports.iter().map(|import| {
+            let exporter = self.get_by_name(&import.module_name);
+            let exporter = exporter.and_then(|it| self.modules.get(&it));
+            let exports = exporter.map_or(&[][..], |it| &it.exports);
+            entries(&import.spec) + exports.iter().map(entries).sum::<usize>()
+        });
+        steps.sum()
     }
 
     /// Fallible structural checks used before installing snapshot state.
@@ -512,6 +526,7 @@ impl ModuleRegistry {
             return Err("invalid module allocation counter".to_owned());
         }
         if self.modules.len() != self.name_to_id.len()
+            || self.main_module_id != ModuleId::MAIN
             || self.name_to_id.get(MAIN_MODULE_NAME) != Some(&self.main_module_id)
             || !self.modules.contains_key(&self.current_module)
         {
@@ -858,6 +873,66 @@ mod tests {
 
         let main = registry.main_module_id();
         assert!(!registry.is_construct_visible(main, sensor_id, "deftemplate", "reading"));
+    }
+
+    #[test]
+    fn visibility_visits_a_module_once_however_many_imports_lead_to_it() {
+        let import = |module_name: &str| ImportSpec {
+            module_name: module_name.to_string(),
+            spec: ModuleSpec::All,
+            span: dummy_span(),
+        };
+        let mut registry = ModuleRegistry::new();
+        let first = registry.register("M0", vec![ModuleSpec::All], vec![]);
+        let hidden = registry.register("M1", vec![ModuleSpec::None], vec![import("M0")]);
+        let mut last = registry.register("M2", vec![ModuleSpec::All], vec![import("M0")]);
+        // The number of ways from the last module to the first one doubles with each.
+        for index in 3..60 {
+            let imports = (index.max(4) - 2..index).map(|it| import(&format!("M{it}")));
+            let imports = imports.chain([import("M1")]).collect();
+            last = registry.register(&format!("M{index}"), vec![ModuleSpec::All], imports);
+        }
+        // A cycle through MAIN, which can be defined again.
+        registry.register("MAIN", vec![ModuleSpec::All], vec![import("M59")]);
+        registry.register(
+            "M2",
+            vec![ModuleSpec::All],
+            vec![import("MAIN"), import("M0")],
+        );
+
+        let main = registry.main_module_id();
+        for module in [last, main] {
+            assert!(registry.is_construct_visible(module, first, "deftemplate", "reading"));
+            assert!(!registry.is_construct_visible(module, hidden, "deftemplate", "reading"));
+            // All but the hidden one.
+            let sources = registry.sources(module, "deftemplate", "reading");
+            assert_eq!(sources.count(), 60);
+        }
+        assert!(registry.is_construct_visible(hidden, first, "deftemplate", "reading"));
+        assert!(!registry.is_construct_visible(first, last, "deftemplate", "reading"));
+    }
+
+    #[test]
+    fn main_is_always_the_first_module() {
+        let mut registry = ModuleRegistry::new();
+        assert_eq!(registry.main_module_id(), ModuleId::MAIN);
+        let other = registry.register("A", vec![], vec![]);
+        registry.validate_snapshot().unwrap();
+        // The same state with the numbers of both modules exchanged.
+        let renumbered = |id| if id == other { ModuleId::MAIN } else { other };
+        for id in [
+            &mut registry.main_module_id,
+            &mut registry.current_module,
+            &mut registry.focus_stack[0],
+        ] {
+            *id = renumbered(*id);
+        }
+        let modules = std::mem::take(&mut registry.modules).into_iter();
+        registry.modules = modules.map(|(id, it)| (renumbered(id), it)).collect();
+        for id in registry.name_to_id.values_mut() {
+            *id = renumbered(*id);
+        }
+        registry.validate_snapshot().unwrap_err();
     }
 
     #[test]

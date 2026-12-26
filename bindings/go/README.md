@@ -60,6 +60,10 @@ use.
 - Most convenience methods that drop errors (for example `Rules`,
   `AgendaSize`, `GetOutput`) have `...E` variants that also report errors
   such as `ErrEngineClosed`.
+- In a program with several modules, `AssertFact("A::item")` names the relation
+  `item` of module `A`; a plain name depends on the current module (see
+  [host-api.md](../../docs/host-api.md)). `FindFacts("item")` reads the
+  relations of that name in all modules, `FindFacts("A::item")` that of `A`.
 - A fact address that a rule stored (`?f <- (...)`, or the `<Dummy Fact>` slot
   default) is returned as an opaque `FactAddress`. `Index` reports the printed
   `<Fact-N>` number, or false for `<Dummy Fact>`. It is output only: asserting

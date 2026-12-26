@@ -14,8 +14,8 @@ use crate::comparison::{Comparison, ComparisonOp};
 use crate::sequence::{SequenceField, SequencePattern, SequenceSegment, SequenceSource};
 use crate::{
     AlphaEntryType, CompilableCondition, CompilablePattern, ConflictResolutionStrategy, Fact,
-    FactBase, FactId, JoinTestType, NodeId, PatternNodeKey, ReteNetwork, RuleId, SlotIndex,
-    StringEncoding, Symbol, TemplateFact, TemplateId, TokenId, Value,
+    FactBase, FactId, JoinTestType, NodeId, PatternNodeKey, Relation, ReteNetwork, RuleId,
+    SlotIndex, StringEncoding, Symbol, TemplateFact, TemplateId, TokenId, Value,
 };
 
 thread_local! {
@@ -745,7 +745,7 @@ fn a_fact_is_filed_under_all_keys_of_what_it_can_match() {
             slots: Box::new([Value::Integer(7), nested(fields.clone())]),
         });
         let mut symbols = crate::SymbolTable::new();
-        let relation = symbols.intern_symbol("b", StringEncoding::Ascii).unwrap();
+        let relation = Relation::intern(&mut symbols, "b");
         let mut facts = FactBase::new();
         let ordered = facts.assert_ordered(relation, fields.iter().cloned().collect());
         let ordered = &facts.get(ordered).unwrap().fact;

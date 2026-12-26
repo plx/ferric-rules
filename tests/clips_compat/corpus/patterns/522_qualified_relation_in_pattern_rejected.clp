@@ -1,4 +1,4 @@
-; The relation of a pattern has no module either.
+; The relation of a pattern takes no module qualifier either.
 (defrule bad
   (not (MAIN::item ?x))
   =>

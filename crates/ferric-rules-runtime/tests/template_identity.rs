@@ -108,15 +108,20 @@ fn unrelated_and_already_explicit_template_identities_still_work() {
         .load_str(
             "(defmodule A) (deftemplate item (slot x)) (defrule make => (assert (item (x 2))))",
         )
-        .unwrap_err();
-    // A live global ordered identity is protected across modules as well.
+        .unwrap();
+    // The relation of MAIN and the deftemplate of A are apart.
+    engine.push_focus("A").unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert!(engine.action_diagnostics().is_empty());
+    assert_eq!(engine.fact_count(), 2);
+    assert_eq!(engine.find_facts("item").unwrap().len(), 1);
     let mut engine = Engine::new(EngineConfig::utf8());
     engine.load_str("(defmodule A) (deftemplate item (slot x)) (defrule make => (assert (item (x 2)))) (defmodule B) (deftemplate B::item (slot y))").unwrap();
     assert!(engine.action_diagnostics().is_empty());
 }
 
-/// An ordered relation has no module. CLIPS refuses every qualified relation;
-/// Ferric accepts one that names a deftemplate.
+/// CLIPS refuses every module qualifier in a pattern or fact. Ferric accepts one that names
+/// a deftemplate.
 #[test]
 fn qualified_ordered_references_are_refused_and_declare_nothing() {
     for source in [
@@ -177,10 +182,15 @@ fn qualified_ordered_references_are_refused_and_declare_nothing() {
         assert!(error.contains("is not visible from module `B`"), "{error}");
     }
 
-    // The host names a fact as it likes, but no rule can match this one.
+    // The host may name the module of a relation.
     let mut engine = Engine::new(EngineConfig::utf8());
     engine
         .assert_ordered("MAIN::item", vec![Value::Integer(1)])
         .unwrap();
     rejects_template(&mut engine, "MAIN::item");
+    engine
+        .load_str("(defrule see (item ?x) => (printout t ?x crlf))")
+        .unwrap();
+    engine.run(RunLimit::Unlimited).unwrap();
+    assert_eq!(engine.get_output("t"), Some("1\n"));
 }

@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use ferric_rules_core::{Fact, Symbol, TemplateId, Value};
+use ferric_rules_core::{Fact, Relation, TemplateId, Value};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
@@ -95,18 +95,10 @@ pub(crate) fn eval_call(
             .resolve_core_symbol(symbol)
             .unwrap_or("???")
             .to_owned();
-        let found = ctx
-            .engine
-            .template_declarations
-            .iter()
-            .any(|(owner, local)| {
-                selector_matches(ctx.engine, &name, *owner, local)
-                    && in_scope(ctx.engine, module, *owner, local, visible)
-            });
-        if !found {
+        let Some(selected) = selected_template(ctx.engine, &name, module, visible) else {
             return Ok(notice(ctx, format!("[ARGACCES5] Function save-facts expected argument #{} to be of type {} deftemplate name\n", index + 1, if visible { "visible" } else { "local" })));
-        }
-        selectors.push(name);
+        };
+        selectors.push(selected);
     }
     let module = crate::effects::dynamic_module(ctx);
     match save(ctx.engine, module, file, visible, &selectors) {
@@ -156,7 +148,7 @@ pub(crate) struct FactFilter<'a, F> {
     engine: &'a Engine,
     accepts: F,
     templates: HashMap<TemplateId, bool>,
-    relations: HashMap<Symbol, bool>,
+    relations: HashMap<Relation, bool>,
 }
 
 impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
@@ -185,7 +177,7 @@ impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
                         };
                         let owner = engine.template_modules.get(*id).copied();
                         accepts(
-                            owner.unwrap_or(ModuleId(0)),
+                            owner.unwrap_or(ModuleId::MAIN),
                             template.name.rsplit("::").next().unwrap_or(&template.name),
                         )
                     })
@@ -195,15 +187,8 @@ impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
                     .relations
                     .entry(fact.relation)
                     .or_insert_with_key(|relation| {
-                        let raw = engine.resolve_core_symbol(*relation).unwrap_or("???");
-                        let local = raw.rsplit("::").next().unwrap_or(raw);
-                        // The modules that declare a relation share its facts. MAIN
-                        // has one whose name is no valid qualified name, since that
-                        // is not declared.
-                        engine.template_declaration_owners.get(local).map_or_else(
-                            || accepts(ModuleId(0), local),
-                            |owners| owners.iter().any(|owner| accepts(*owner, local)),
-                        )
+                        let name = engine.resolve_core_symbol(relation.name);
+                        name.is_some_and(|name| accepts(relation.module, name))
                     })
             }
         }
@@ -224,13 +209,25 @@ pub(crate) fn in_scope(
                 .is_construct_visible(from, owner, "deftemplate", name))
 }
 
-fn selector_matches(engine: &Engine, selector: &str, owner: ModuleId, local: &str) -> bool {
-    match selector.split_once("::") {
-        Some((module, name)) => {
-            name == local && engine.module_registry.module_name(owner) == Some(module)
-        }
-        None => selector == local,
-    }
+/// The module and local name of the deftemplate that a selector names in `module`.
+///
+/// As in CLIPS, a selector of visible facts takes no module. One of local facts takes the
+/// name of any module, but selects facts only if that module is current.
+fn selected_template(
+    engine: &Engine,
+    selector: &str,
+    module: ModuleId,
+    visible: bool,
+) -> Option<(ModuleId, String)> {
+    let (owner, local) = if visible {
+        (engine.relation_owner(selector, module)?, selector)
+    } else if let Some((owner, local)) = selector.split_once("::") {
+        (engine.module_registry.get_by_name(owner)?, local)
+    } else {
+        (module, selector)
+    };
+    // A module that has the name finds its own.
+    (engine.relation_owner(local, owner) == Some(owner)).then(|| (owner, local.to_owned()))
 }
 
 fn save(
@@ -238,7 +235,7 @@ fn save(
     module: ModuleId,
     file: std::fs::File,
     visible: bool,
-    selectors: &[String],
+    selectors: &[(ModuleId, String)],
 ) -> std::io::Result<()> {
     let mut entries: Vec<_> = engine.fact_base.iter().collect();
     entries.sort_by_key(|(_, entry)| entry.timestamp);
@@ -248,7 +245,7 @@ fn save(
             && (selectors.is_empty()
                 || selectors
                     .iter()
-                    .any(|selector| selector_matches(engine, selector, owner, local)))
+                    .any(|(module, name)| *module == owner && name == local))
     });
     for (_, entry) in entries {
         if !selected.accepts(&entry.fact) {

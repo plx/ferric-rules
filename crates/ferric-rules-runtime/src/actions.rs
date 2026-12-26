@@ -2286,10 +2286,7 @@ mod tests {
         let (f, g) = (lookup(&engine, "f"), lookup(&engine, "g"));
         // A pattern binding of the same name keeps precedence.
         matched.set(g, ValueRef::new(Value::Integer(-1)));
-        let relation = engine
-            .symbol_table
-            .intern_symbol("a", engine.config.string_encoding)
-            .unwrap();
+        let relation = crate::test_helpers::main_relation(&mut engine, "a");
         let fact_id = engine
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(1)]);

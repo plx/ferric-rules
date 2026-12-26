@@ -202,15 +202,23 @@ The resume test checks that a restored engine counts the same attempts as the
 saved one, stops at that limit, and is usable again after a reset.
 Schema 23 bytes remain unchanged and are explicitly rejected.
 
-`schema-25.cbor` is the current format. Its source adds a `not` and an `exists` that two
+`schema-25.cbor` preserves the previous format. Its source adds a `not` and an `exists` that two
 facts decide about, each with one of several splits. The resume test retracts the facts
 one by one, with another save in between, and checks the order in which the rules are
 activated.
 Schema 24 bytes remain unchanged and are explicitly rejected.
 
-Regenerate the schema 25 files only after an intentional change to their
+`schema-26.cbor` is the current format. Ordered facts, the patterns that match them, the
+queries of conditions and the seed facts name the module of their relation. Its source adds a
+relation name that two modules use apart from each other, a module that imports one of the two
+relations, and a rule in each module with the same conditions, among them a query of that name.
+The resume test checks that each rule sees the facts of its own relation only, after another save
+as well, and so does a rule that it adds.
+Schema 25 bytes remain unchanged and are explicitly rejected.
+
+Regenerate the schema 26 files only after an intentional change to their
 unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_five_fixtures -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_six_fixtures -- --ignored
 ```

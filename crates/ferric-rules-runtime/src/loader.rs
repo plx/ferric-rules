@@ -18,8 +18,8 @@ use ferric_rules_core::{
     AlphaEntryType, AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
     CompileResult, ConditionCompilationPlan, ConstantTest, ConstantTestType, ExpressionKey,
     FerricString, FieldKey, InstanceName, JoinKey, JoinTestType, MatchCondition, PatternExpression,
-    PatternPath, PatternTest, PatternWalk, RulePriming, Salience, SequenceField, SequencePattern,
-    SequenceSegment, SequenceSource, SlotIndex, Symbol, Value,
+    PatternPath, PatternTest, PatternWalk, Relation, RulePriming, Salience, SequenceField,
+    SequencePattern, SequenceSegment, SequenceSource, SlotIndex, Symbol, Value,
 };
 use ferric_rules_parser::{
     interpret_construct_before, interpret_constructs, interpret_constructs_with, parse_sexprs,
@@ -42,6 +42,7 @@ use crate::pattern_path::{FieldPlacement, PartTest, PatternSlot};
 use crate::query_identity::QueryNames;
 use crate::query_source_order::Source;
 use crate::slot_constraints::RuntimeSlotConstraints;
+use crate::template_identity::OwnedRelation;
 use crate::templates::RegisteredTemplate;
 use crate::tracing_support::{ferric_event, ferric_span};
 use crate::variable_validation::{variable_name, CheckedReads, InvalidBody};
@@ -66,6 +67,7 @@ pub(crate) struct TemplateResolver<'a> {
     pub(crate) template_modules:
         &'a slotmap::SecondaryMap<ferric_rules_core::TemplateId, crate::modules::ModuleId>,
     pub(crate) module_registry: &'a crate::modules::ModuleRegistry,
+    pub(crate) declaration_owners: &'a crate::template_identity::DeclarationOwners,
 }
 
 impl TemplateResolver<'_> {
@@ -152,6 +154,14 @@ impl TemplateResolver<'_> {
             .collect();
         if !local.is_empty() {
             return choose(local);
+        }
+        // MAIN can import a deftemplate of a name that one of its own relations has.
+        if self
+            .declaration_owners
+            .get(wanted_local_name)
+            .is_some_and(|owners| owners.contains(&current_module))
+        {
+            return Err(TemplateLookupError::NotVisible);
         }
         let visible: smallvec::SmallVec<_> = candidates
             .iter()
@@ -1524,6 +1534,7 @@ impl Engine {
                 }
                 _ => {
                     self.evaluate_rule_salience(&mut rule, module)?;
+                    let module = self.module_registry.current_module();
                     self.declare_part(Source::Rule(&rule), module, end);
                 }
             },
@@ -1618,6 +1629,8 @@ impl Engine {
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
         self.evaluate_rule_salience(&mut rule, module)?;
+        // As in CLIPS, the rule belongs to the module that its salience leaves current.
+        let module = self.module_registry.current_module();
         let declared = self.template_declarations.len();
         self.reading(Source::Rule(&rule), module, |engine| {
             for action in &rule.actions {
@@ -2107,6 +2120,7 @@ impl Engine {
             template_local_ids: &self.template_local_ids,
             template_modules: &self.template_modules,
             module_registry: &self.module_registry,
+            declaration_owners: &self.template_declaration_owners,
         }
     }
 
@@ -2283,6 +2297,11 @@ impl Engine {
         let owning_module = self.module_registry.current_module();
         let local_name = Self::construct_local_name(&template.name);
         let existing = self.template_defined_in(owning_module, &local_name);
+        // What the name can mean in the module as long as it has no such deftemplate.
+        let relation = OwnedRelation {
+            name: &local_name,
+            owner: owning_module,
+        };
         if existing.is_some_and(|id| self.template_is_in_use(id)) {
             return Err(Self::template_in_use_error(template));
         }
@@ -2295,7 +2314,7 @@ impl Engine {
                 ),
             ));
         }
-        if existing.is_none() && self.ordered_identity_is_live(&local_name) {
+        if existing.is_none() && self.relation_is_in_use(relation) {
             return Err(Self::ordered_template_conflict(template));
         }
         let slot_count = template.slots.len();
@@ -2331,9 +2350,9 @@ impl Engine {
             // stop working once the template is installed. CLIPS 6.30 instead
             // creates a second, implied template, which Ferric does not model.
             if existing.is_none()
-                && dynamic.as_ref().is_some_and(|default| {
-                    self.dynamic_default_uses_ordered_name(default, &local_name)
-                })
+                && dynamic
+                    .as_ref()
+                    .is_some_and(|default| self.dynamic_default_uses_relation(default, relation))
             {
                 return Err(Self::compile_error_at(
                     &slot.span,
@@ -2368,7 +2387,7 @@ impl Engine {
         if existing.is_some_and(|id| self.template_is_in_use(id)) {
             return Err(Self::template_in_use_error(template));
         }
-        if existing.is_none() && self.ordered_identity_is_live(&local_name) {
+        if existing.is_none() && self.relation_is_in_use(relation) {
             return Err(Self::ordered_template_conflict(template));
         }
         Ok((registered, existing))
@@ -4922,8 +4941,12 @@ impl Engine {
                     }
                     AlphaEntryType::Template(template_id)
                 } else {
-                    let sym = self.compile_symbol(&ordered.relation)?;
-                    AlphaEntryType::OrderedRelation(sym)
+                    AlphaEntryType::OrderedRelation(Relation {
+                        name: self.compile_symbol(&ordered.relation)?,
+                        module: self
+                            .declare_implicit_template(&ordered.relation, current_module)
+                            .map_err(|error| Self::compile_error_at(&ordered.span, &error))?,
+                    })
                 };
                 let ordered_fields = matches!(entry_type, AlphaEntryType::OrderedRelation(_))
                     .then_some(PatternSlot {

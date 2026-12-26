@@ -1857,7 +1857,7 @@ fn reset_from_rhs_clears_facts() {
     let facts: Vec<_> = engine.facts().unwrap().collect();
     let has_created = facts.iter().any(|(_, fact)| {
         if let ferric_rules_core::Fact::Ordered(of) = fact {
-            engine.symbol_table.resolve_symbol_str(of.relation) == Some("created")
+            engine.symbol_table.resolve_symbol_str(of.relation.name) == Some("created")
         } else {
             false
         }
@@ -2316,13 +2316,14 @@ fn focus_changes_execution_order() {
     // This mirrors the structure of the phase3_defmodule fixture which is known to work.
     let mut engine = new_utf8_engine();
     let source = r#"
+(defmodule MAIN (export ?ALL))
 (defrule MAIN::kick
     (go)
     =>
     (assert (reading))
     (focus SENSOR)
     (printout t "setup" crlf))
-(defmodule SENSOR (export ?ALL))
+(defmodule SENSOR (import MAIN ?ALL))
 (defrule SENSOR::sense (reading) => (printout t "sensed" crlf))
 (deffacts startup (go) (reading))
 "#;
@@ -2330,13 +2331,9 @@ fn focus_changes_execution_order() {
     engine.reset().expect("reset");
     run_to_completion(&mut engine);
     let output = engine.get_output("t").unwrap_or("");
-    // At least the MAIN::kick rule should fire (focus starts on MAIN).
-    // After focus SENSOR, SENSOR::sense fires for the second (reading) fact.
-    assert!(
-        output.contains("setup"),
-        "expected 'setup' in output, got: {output}, diagnostics: {:?}",
-        engine.action_diagnostics()
-    );
+    // SENSOR imports the relation of MAIN, so that one fact activates its rule. The
+    // `assert` finds it as a duplicate.
+    assert_eq!(output, "setup\nsensed\n");
 }
 
 // ===========================================================================
@@ -3616,7 +3613,7 @@ fn load_facts_asserts_facts_from_fct_file() {
         .unwrap()
         .filter(|(_, f)| {
             matches!(f, ferric_rules_core::Fact::Ordered(o) if
-                engine.resolve_core_symbol(o.relation) != Some("initial-fact"))
+                engine.resolve_core_symbol(o.relation.name) != Some("initial-fact"))
         })
         .count();
     assert_eq!(
@@ -3666,7 +3663,7 @@ fn load_facts_does_not_register_for_reset() {
     let has_ephemeral = |e: &Engine| {
         e.facts().unwrap().any(|(_, f)| {
             matches!(f, ferric_rules_core::Fact::Ordered(o) if
-                e.resolve_core_symbol(o.relation) == Some("ephemeral"))
+                e.resolve_core_symbol(o.relation.name) == Some("ephemeral"))
         })
     };
     assert!(
@@ -3731,7 +3728,7 @@ fn save_and_load_facts_roundtrip() {
         .unwrap()
         .filter(|(_, f)| {
             matches!(f, ferric_rules_core::Fact::Ordered(o) if
-                engine2.resolve_core_symbol(o.relation) != Some("initial-fact"))
+                engine2.resolve_core_symbol(o.relation.name) != Some("initial-fact"))
         })
         .count();
     // color red, color green, data 1 2 3 = 3 facts (initial-fact excluded)

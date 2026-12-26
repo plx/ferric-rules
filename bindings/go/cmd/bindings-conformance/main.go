@@ -551,6 +551,70 @@ func factLifecycle() (any, error) {
 	}, nil
 }
 
+// factRelationModules asserts and looks up relations by name in a program with
+// several modules.
+func factRelationModules() (any, error) {
+	source, err := fixture("relation-modules.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+
+	var item uint64
+	asserted := map[string]string{}
+	for _, name := range []string{
+		"item", "A::item", "fresh", "B::fresh",
+		"A::shared", "MAIN::shared", "MAIN::record", "NONE::item",
+	} {
+		id, assertErr := engine.AssertFact(name, int64(7))
+		switch {
+		case assertErr == nil:
+			asserted[name] = "accepted"
+		case errors.Is(assertErr, ferric.ErrInvalidArgument):
+			asserted[name] = "invalid"
+		case errors.Is(assertErr, ferric.ErrNotFound):
+			asserted[name] = "not_found"
+		default:
+			asserted[name] = "other_error"
+		}
+		if name == "A::item" {
+			item = id
+		}
+	}
+	found := map[string]int{}
+	for _, name := range []string{
+		"item", "A::item", "B::item", "MAIN::item",
+		"A::shared", "fresh", "MAIN::fresh", "NONE::item",
+	} {
+		facts, findErr := engine.FindFacts(name)
+		if findErr != nil {
+			return nil, findErr
+		}
+		found[name] = len(facts)
+	}
+	fact, err := engine.GetFact(item)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = engine.Run(context.Background()); err != nil {
+		return nil, err
+	}
+	output, _, err := engine.GetOutputE("t")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"asserted": asserted,
+		"found":    found,
+		"output":   output,
+		"relation": fact.Relation,
+	}, nil
+}
+
 func reason(reason ferric.HaltReason) string {
 	switch reason {
 	case ferric.HaltAgendaEmpty:
@@ -911,6 +975,8 @@ func runCase(caseID string) (any, error) {
 		return configurationSplitAttemptLimit()
 	case "fact.lifecycle":
 		return factLifecycle()
+	case "fact.relation-modules":
+		return factRelationModules()
 	case "execution.run-limits":
 		return executionRunLimits()
 	case "execution.step":

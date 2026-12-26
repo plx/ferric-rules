@@ -1,0 +1,14 @@
+A
+B none
+C
+f-1     (initial-fact)
+f-2     (initial-fact 1 2)
+For a total of 2 facts.
+(implied)()(implied)
+B (1 2)
+B ()
+B none
+f-0     (initial-fact)
+For a total of 1 fact.
+()FALSE
+(MAIN::initial-fact B::initial-fact)

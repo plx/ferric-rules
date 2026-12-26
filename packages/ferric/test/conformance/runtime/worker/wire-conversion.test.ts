@@ -11,6 +11,8 @@ import {
   EngineHandle,
   FerricFactAddress,
   FerricInstanceName,
+  FerricModuleNotFoundError,
+  FerricRuntimeError,
   FerricSymbol,
   HaltReason,
 } from "../../../helpers/ferric";
@@ -210,6 +212,31 @@ test("B-013 EngineHandle results stringify as tagged objects and assert again", 
     );
     const id = await handle.assertFact("copy", ...JSON.parse(text));
     assert.strictEqual(JSON.stringify((await handle.getFact(id))!.fields), text);
+  } finally {
+    await handle.close();
+  }
+});
+
+test("B-014 EngineHandle relation names say which module", async () => {
+  const handle = await EngineHandle.create({
+    source: `
+      (defmodule A) (deffacts A::seed (item 0))
+      (defmodule B) (deffacts B::seed (item 0))
+    `,
+  });
+  try {
+    await assert.rejects(handle.assertFact("item", 7), (error: unknown) => {
+      assert.ok(error instanceof FerricRuntimeError);
+      assert.match(error.message, /use a qualified name such as `A::item`/);
+      return true;
+    });
+    await assert.rejects(handle.assertFact("NONE::item", 7), FerricModuleNotFoundError);
+    const id = await handle.assertFact("A::item", 7);
+    assert.strictEqual((await handle.getFact(id))!.relation, "item");
+    assert.strictEqual((await handle.findFacts("item")).length, 3);
+    assert.strictEqual((await handle.findFacts("A::item")).length, 2);
+    assert.strictEqual((await handle.findFacts("B::item")).length, 1);
+    assert.deepStrictEqual(await handle.findFacts("NONE::item"), []);
   } finally {
     await handle.close();
   }

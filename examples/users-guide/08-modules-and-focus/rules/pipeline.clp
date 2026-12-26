@@ -1,5 +1,5 @@
-;;; Two modules look at the same global facts. Focus controls which
-;;; module's rules are eligible to fire at any moment.
+;;; Two modules look at the same facts, through a template that one imports.
+;;; Focus controls which module's rules are eligible to fire at any moment.
 
 (defmodule SENSORS (export deftemplate reading))
 

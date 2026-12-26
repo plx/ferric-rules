@@ -122,34 +122,43 @@ fn save_modes_and_selectors_use_module_visibility_and_fact_order() {
 }
 
 #[test]
-fn facts_of_relations_without_a_valid_qualified_name_belong_to_main() {
-    // CLIPS has no such names, but the host can use them. No module declares the
-    // relation.
+fn save_reaches_the_relations_of_the_module() {
+    // A, B and C each have a relation `p`, and B imports that of A. CLIPS 6.30 returns and
+    // saves the same.
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("facts.fct");
-    let mut engine = Engine::with_rules("(defmodule A) (defmodule MAIN)").unwrap();
-    engine.assert_ordered("a::b::c", vec![1_i64]).unwrap();
-    engine.assert_ordered("::x", vec![2_i64]).unwrap();
-    engine.assert_ordered("y::", vec![3_i64]).unwrap();
-    let mut listed = |module: &str| {
+    let mut engine = Engine::with_rules(
+        "(defmodule A (export ?ALL)) (deffacts A::d (p a) (only-a 1))
+         (defmodule B (import A deftemplate p)) (deffacts B::d (p b) (only-b 1))
+         (defmodule C) (deffacts C::d (p c) (only-c 1))",
+    )
+    .unwrap();
+    for (module, arguments, result, saved) in [
+        ("A", "", "TRUE", "(p a)\n(only-a 1)\n(p b)\n"),
+        ("B", "", "TRUE", "(only-b 1)\n"),
+        ("B", "local", "TRUE", "(only-b 1)\n"),
+        ("B", "visible", "TRUE", "(p a)\n(p b)\n(only-b 1)\n"),
+        ("B", "visible p", "TRUE", "(p a)\n(p b)\n"),
+        ("B", "local p", "FALSE", ""),
+        ("B", "visible only-a", "FALSE", ""),
+        ("B", "visible A::p", "FALSE", ""),
+        ("B", "local A::p", "TRUE", ""),
+        ("B", "local C::p", "TRUE", ""),
+        ("B", "local B::p", "FALSE", ""),
+        ("B", "local NONE::p", "FALSE", ""),
+        ("B", "local B::only-b C::p", "TRUE", "(only-b 1)\n"),
+        ("C", "", "TRUE", "(p c)\n(only-c 1)\n"),
+        ("C", "visible p", "TRUE", "(p c)\n"),
+        ("MAIN", "visible", "TRUE", "(initial-fact)\n"),
+    ] {
         engine
             .eval_str(&format!("(set-current-module {module})"))
             .unwrap();
-        engine.clear_output_channel("t");
-        engine.eval_str("(facts)").unwrap();
-        assert_eq!(
-            boolean(&mut engine, &format!("(save-facts {})", quoted(&path))),
-            "TRUE"
-        );
-        (
-            engine.get_output("t").unwrap_or_default().to_owned(),
-            std::fs::read_to_string(&path).unwrap(),
-        )
-    };
-    let (output, saved) = listed("MAIN");
-    assert!(output.contains("For a total of 4 facts."), "{output}");
-    assert_eq!(saved, "(initial-fact)\n(a::b::c 1)\n(::x 2)\n(y:: 3)\n");
-    assert_eq!(listed("A"), (String::new(), String::new()));
+        let call = format!("(save-facts {} {arguments})", quoted(&path));
+        assert_eq!(boolean(&mut engine, &call), result, "{module} {arguments}");
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(file, saved, "{module} {arguments}");
+    }
 }
 
 #[test]

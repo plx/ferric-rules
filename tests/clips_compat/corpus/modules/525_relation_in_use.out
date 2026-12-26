@@ -1,0 +1,12 @@
+C c
+
+[CSTRCPSR4] Cannot redefine deftemplate p while it is in use.
+
+ERROR:
+(deftemplate A::p
+B 2
+(MAIN::initial-fact A::p C::p)
+f-0     (initial-fact)
+f-1     (p c)
+f-2     (p (x 2))
+For a total of 3 facts.

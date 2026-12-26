@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use ferric_rules_core::{Fact, FactAddress, FactId, OrderedFact, TemplateFact, Value};
+use ferric_rules_core::{Fact, FactAddress, FactId, OrderedFact, Relation, TemplateFact, Value};
 use ferric_rules_parser::{ActionExpr, FunctionCall, SlotType};
 
 use crate::engine::{Engine, EngineError, FactAssertionResult, FactIdentity};
@@ -701,11 +701,17 @@ fn eval_assert(
                 assert_result(ctx, name, fact, span)
             })?,
             Ok(None) => {
-                let relation = ctx
-                    .engine
-                    .symbol_table
-                    .intern_symbol(&pattern.name, ctx.engine.config.string_encoding)
-                    .map_err(|error| failure(name, error.to_string(), span))?;
+                let relation = Relation {
+                    name: ctx
+                        .engine
+                        .symbol_table
+                        .intern_symbol(&pattern.name, ctx.engine.config.string_encoding)
+                        .map_err(|error| failure(name, error.to_string(), span))?,
+                    module: ctx
+                        .engine
+                        .declare_implicit_template(&pattern.name, ctx.current_module)
+                        .map_err(|error| failure(name, error, span))?,
+                };
                 with_active_fact(ctx, FactIdentity::Ordered(relation), |ctx| {
                     let fact = Fact::Ordered(OrderedFact {
                         relation,

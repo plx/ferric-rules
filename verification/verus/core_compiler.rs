@@ -44,7 +44,7 @@
 //!   cannot partially fail (`compile_conditions`).
 //! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1562, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
-//!   alpha.rs:793/818/994): from `ReteCompiler::new()` /
+//!   alpha.rs:792/817/993): from `ReteCompiler::new()` /
 //!   `AlphaNetwork::new()` every call preserves `state_wf`, which states that
 //!   the cache maps distinct keys to distinct memories, has one entry per
 //!   memory, and every cached memory's owner node walks back through its
@@ -57,7 +57,7 @@
 //!     the same memory and leaves the alpha network and the cache unchanged.
 //! * Snapshot acceptance (`theorem_snapshot_accepts_compiled_alpha_paths`):
 //!   the model of the alpha-cache part of
-//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:3266-3320:
+//!   `ReteCompiler::validate_snapshot_checked` (snapshot.rs:3246-3300:
 //!   cache size, `parents`/`owners` reconstruction, duplicate cached memory,
 //!   owner lookup, test-by-test walk, entry match) returns `Ok` on every state
 //!   produced by any sequence of `ensure_alpha_path` calls.
@@ -70,7 +70,7 @@
 //!   - `theorem_sharing_exact`: two conditions get the same node if and only if
 //!     their keys, which include the sequence plan here, are equal;
 //!   - `theorem_snapshot_accepts_compiled_nodes`: the model of
-//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3427) returns `Ok` after
+//!     `ReteCompiler::validate_shared_nodes` (snapshot.rs:3407) returns `Ok` after
 //!     any sequence of such steps.
 //!
 //! # Abstractions and simplifications (each also noted at its site)
@@ -131,8 +131,8 @@
 //!   only one rule can have belongs to that rule (`validate_test_key`).
 //! * Unsigned counters: `create_entry_node`/`create_constant_test_node`
 //!   require `next_node_id < u32::MAX` and `create_memory` requires
-//!   `memory_count < u32::MAX` (production uses unchecked `+= 1`, alpha.rs:799,
-//!   823, 999); callers carry these as preconditions.
+//!   `memory_count < u32::MAX` (production uses unchecked `+= 1`, alpha.rs:798,
+//!   819, 995); callers carry these as preconditions.
 //!
 //! # Trusted base
 //!
@@ -1296,7 +1296,7 @@ fn compile_conditions(beta: &mut BetaM, conditions: &Vec<CondM>, hits: &Vec<bool
 // Alpha path sharing (`ensure_alpha_path`) and the snapshot cache check
 // ---------------------------------------------------------------------------
 
-/// Models `AlphaNode` (alpha.rs:178): an entry node for a fact type, or a
+/// Models `AlphaNode` (alpha.rs:177): an entry node for a fact type, or a
 /// constant-test node. Entry types and tests are abstracted to `u64` codes
 /// compared by equality (the production keys derive `Eq`/`Hash`).
 pub enum AlphaKindM {
@@ -1310,7 +1310,7 @@ pub struct AlphaNodeM {
     pub memory: Option<u32>,
 }
 
-/// Models `AlphaNetwork` (alpha.rs:646): `nodes`, the number of memories
+/// Models `AlphaNetwork` (alpha.rs:645): `nodes`, the number of memories
 /// (`memories.len()` = `next_memory_id`), `entry_nodes`, `next_node_id`.
 pub struct AlphaM {
     pub nodes: Vec<AlphaNodeM>,
@@ -1343,7 +1343,7 @@ pub open spec fn kind_of(nodes: Seq<AlphaNodeM>, i: int) -> AlphaKindM {
 /// Walking from node `o` through the (ghost) parent links spells `tests`
 /// backwards and ends at an entry node for `entry`: exactly what
 /// `ReteCompiler::validate_snapshot_checked` checks for each cached key
-/// (snapshot.rs:3297-3320: "cached alpha test mismatch", "cached alpha path
+/// (snapshot.rs:3277-3300: "cached alpha test mismatch", "cached alpha path
 /// lacks ancestor", "cached alpha entry mismatch").
 pub open spec fn spells(
     nodes: Seq<AlphaNodeM>,
@@ -1388,7 +1388,7 @@ pub open spec fn alpha_wf_parts(
 
 /// Structural invariant of the alpha network built by the compiler. `par`
 /// is a ghost record of the node whose `children` list received each node;
-/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:3267).
+/// it is what the snapshot check reconstructs as `parents` (snapshot.rs:3247).
 pub open spec fn alpha_wf(a: AlphaM, par: Seq<Option<u32>>) -> bool {
     alpha_wf_parts(a.nodes@, a.entry_nodes@, a.memory_count, a.next_node_id as int, par)
 }
@@ -1405,7 +1405,7 @@ pub open spec fn cache_wf(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u
 }
 
 /// Cached memory `j` has an owner node whose walk spells its key
-/// ("cached alpha memory lacks owner", snapshot.rs:3291-3295).
+/// ("cached alpha memory lacks owner", snapshot.rs:3271-3275).
 pub open spec fn has_owner(c: Seq<(AlphaKeyM, u32)>, a: AlphaM, par: Seq<Option<u32>>, j: int) -> bool {
     exists|o: int|
         0 <= o < a.nodes@.len() && (#[trigger] a.nodes@[o]).memory == Some(c[j].1)
@@ -1486,7 +1486,7 @@ proof fn lemma_spells_frame(
     }
 }
 
-/// Models `AlphaNetwork::create_entry_node` (alpha.rs:793).
+/// Models `AlphaNetwork::create_entry_node` (alpha.rs:792).
 fn create_entry_node(a: &mut AlphaM, entry_type: u64, Ghost(par): Ghost<Seq<Option<u32>>>) -> (r: (
     u32,
     Ghost<Seq<Option<u32>>>,
@@ -1630,7 +1630,7 @@ proof fn lemma_add_test_node(
     }
 }
 
-/// Models `AlphaNetwork::create_constant_test_node` (alpha.rs:818). The
+/// Models `AlphaNetwork::create_constant_test_node` (alpha.rs:817). The
 /// parent's `children.push` is done by taking the node out and putting it
 /// back (`Vec::remove`/`insert`), which has the same effect on the vector as
 /// production's in-place `node_mut(parent)` update.
@@ -1685,7 +1685,7 @@ fn create_constant_test_node(a: &mut AlphaM, parent: u32, test: u64, Ghost(par):
     (node_id, Ghost(par.push(Some(parent))))
 }
 
-/// Models `AlphaNetwork::create_memory` (alpha.rs:994) on a node that has no
+/// Models `AlphaNetwork::create_memory` (alpha.rs:993) on a node that has no
 /// memory yet (the only way `ensure_alpha_path` calls it, proved there).
 fn create_memory(a: &mut AlphaM, node_id: u32, Ghost(par): Ghost<Seq<Option<u32>>>) -> (memory_id: u32)
     requires
@@ -2048,7 +2048,7 @@ proof fn lemma_cache_after_insert(
 }
 
 /// The empty network and cache satisfy the invariants
-/// (`AlphaNetwork::new`, alpha.rs:681; `ReteCompiler::new`, compiler.rs:916).
+/// (`AlphaNetwork::new`, alpha.rs:680; `ReteCompiler::new`, compiler.rs:916).
 fn new_alpha_state() -> (r: (CompilerM, AlphaM, Ghost<Seq<Option<u32>>>))
     ensures
         state_wf(r.0, r.1, r.2@),
@@ -2238,7 +2238,7 @@ pub open spec fn owners_upto(nodes: Seq<AlphaNodeM>, owners: Seq<Option<u32>>, i
 }
 
 /// Models the alpha-cache part of `ReteCompiler::validate_snapshot_checked`
-/// (snapshot.rs:3266-3320): the cache size check, the `parents`/`owners`
+/// (snapshot.rs:3246-3300): the cache size check, the `parents`/`owners`
 /// reconstruction from children lists and memory fields, and, for every
 /// cached key, the duplicate-memory check and the walk that matches the
 /// key's tests backwards and ends at the key's entry node. The work budget
@@ -2963,7 +2963,7 @@ fn theorem_sharing_exact(
     (id1, id2)
 }
 
-/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3427), "duplicate
+/// Models `ReteCompiler::validate_shared_nodes` (snapshot.rs:3407), "duplicate
 /// cached beta node", "cached node of another kind", "beta node is not cached",
 /// "cached beta node mismatch" and "dangling cached beta node", with one node for
 /// each key. Returns `true` for `Ok`.

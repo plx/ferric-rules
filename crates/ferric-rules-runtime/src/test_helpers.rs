@@ -3,7 +3,9 @@
 //! queries, fixture loading, and output capture.
 
 use ferric_rules_core::beta::{RuleId, Salience};
-use ferric_rules_core::{AlphaEntryType, ConstantTest, ReteNetwork, StringEncoding};
+use ferric_rules_core::{
+    AlphaEntryType, ConstantTest, ModuleId, Relation, ReteNetwork, StringEncoding,
+};
 
 use crate::config::EngineConfig;
 use crate::engine::Engine;
@@ -24,6 +26,14 @@ pub fn intern(engine: &mut Engine, name: &str) -> ferric_rules_core::Symbol {
         .symbol_table
         .intern_symbol(name, StringEncoding::Utf8)
         .expect("symbol interning should succeed in test helper")
+}
+
+/// The relation `name` of `MAIN`.
+pub fn main_relation(engine: &mut Engine, name: &str) -> Relation {
+    Relation {
+        name: engine.intern_symbol(name).unwrap().symbol,
+        module: ModuleId::MAIN,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -65,11 +75,11 @@ pub fn build_single_pattern_rete(
     rule_id: RuleId,
 ) -> ReteNetwork {
     let mut rete = ReteNetwork::new();
-    let relation_sym = intern(engine, relation);
+    let relation = main_relation(engine, relation);
 
     let entry_node = rete
         .alpha
-        .create_entry_node(AlphaEntryType::OrderedRelation(relation_sym));
+        .create_entry_node(AlphaEntryType::OrderedRelation(relation));
     let alpha_mem_id = rete.alpha.create_memory(entry_node);
 
     let root_id = rete.beta.root_id();
@@ -93,11 +103,11 @@ pub fn build_constant_test_rete(
     rule_id: RuleId,
 ) -> ReteNetwork {
     let mut rete = ReteNetwork::new();
-    let relation_sym = intern(engine, relation);
+    let relation = main_relation(engine, relation);
 
     let entry_node = rete
         .alpha
-        .create_entry_node(AlphaEntryType::OrderedRelation(relation_sym));
+        .create_entry_node(AlphaEntryType::OrderedRelation(relation));
     let test_node = rete.alpha.create_constant_test_node(entry_node, test);
     let alpha_mem_id = rete.alpha.create_memory(test_node);
 
@@ -243,7 +253,7 @@ pub fn find_facts_by_relation(engine: &Engine, relation: &str) -> Vec<crate::Fac
         .unwrap()
         .filter_map(|(fid, fact)| {
             if let ferric_rules_core::Fact::Ordered(ordered) = fact {
-                if engine.symbol_table.resolve_symbol(ordered.relation) == relation_bytes {
+                if engine.symbol_table.resolve_symbol(ordered.relation.name) == relation_bytes {
                     return Some(fid);
                 }
             }

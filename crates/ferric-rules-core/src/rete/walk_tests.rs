@@ -11,7 +11,7 @@ use crate::{
     AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
     ConflictResolutionStrategy, ConstantTest, ConstantTestType, ExpressionKey, ExpressionToken,
     FactId, JoinTest, JoinTestType, MatchCondition, PatternExpression, PatternTest, PatternWalk,
-    RuleId, SlotIndex, StringEncoding, Value,
+    Relation, RuleId, SlotIndex, StringEncoding, Value,
 };
 
 const GREATER: Comparison = Comparison::new(ComparisonOp::GreaterThan, 0, 0);
@@ -146,7 +146,10 @@ fn assert_symbol_and(network: &mut Network, relation: &str, others: &[i64]) -> F
     });
     let others = others.iter().copied().map(Value::Integer);
     let fact = [Value::Symbol(value)].into_iter().chain(others).collect();
-    let id = network.host.facts.assert_ordered(relation, fact);
+    let id = network
+        .host
+        .facts
+        .assert_ordered(Relation::of_main(relation), fact);
     network.host.assert(id);
     id
 }
@@ -307,7 +310,10 @@ fn a_match_enters_all_layouts_of_its_pattern_in_one_turn() {
     let symbol = network.symbols.intern_symbol("a", StringEncoding::Ascii);
     let fields = [Value::Symbol(symbol.unwrap()), Value::Integer(1)];
     let facts = &mut network.host.facts;
-    let id = facts.assert_ordered(relation.unwrap(), fields.into_iter().collect());
+    let id = facts.assert_ordered(
+        Relation::of_main(relation.unwrap()),
+        fields.into_iter().collect(),
+    );
     network.host.assert(id);
     let [(_, rules)] = &mut network.host.errors[..] else {
         panic!("one test is one error");

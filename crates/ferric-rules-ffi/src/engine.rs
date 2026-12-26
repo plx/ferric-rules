@@ -1389,7 +1389,11 @@ pub unsafe extern "C" fn ferric_engine_fact_ids(
     }
 }
 
-/// Find fact IDs by relation name.
+/// Find the IDs of ordered facts by relation name.
+///
+/// `relation` covers the relations of that name in all modules, and `A::name` only that of
+/// module `A`. The order is unspecified. No IDs are returned if there is no such module or
+/// relation.
 ///
 /// Same size-query pattern as `ferric_engine_fact_ids`.
 ///
@@ -1489,7 +1493,7 @@ pub unsafe extern "C" fn ferric_engine_get_fact_type(
     }
 }
 
-/// Get the relation name for an ordered fact.
+/// Get the relation name for an ordered fact, without its module.
 ///
 /// Standard buffer copy pattern.
 ///
@@ -1528,7 +1532,7 @@ pub unsafe extern "C" fn ferric_engine_get_fact_relation(
                 Fact::Ordered(o) => {
                     let name = handle
                         .engine
-                        .resolve_core_symbol(o.relation)
+                        .resolve_core_symbol(o.relation.name)
                         .unwrap_or("<unknown>");
                     copy_str_to_buffer(name, buf, buf_len, out_len, handle.diagnostics)
                 }
@@ -1618,6 +1622,17 @@ pub unsafe extern "C" fn ferric_engine_get_fact_template_name(
 /// engine-owned runtime data and never retains or frees caller storage. The
 /// complete input tree must remain readable and unchanged until the call
 /// returns.
+///
+/// `relation` is the relation of that name which the current module has or imports, or a new
+/// one of the current module. `A::name` is the relation of module `A`, whichever module is
+/// current. A reset makes `MAIN` current; a load, a focus change, a run and an assertion or
+/// retraction that activates a rule with auto-focus can change that.
+///
+/// `FERRIC_ERROR_INVALID_ARGUMENT` is returned if the name is malformed or that of a
+/// deftemplate that the module sees, if the current module sees no relation of a plain name
+/// while another module has one, if module `A` only imports the relation, and if a new
+/// relation would conflict with an import. An unknown module is `FERRIC_ERROR_NOT_FOUND`. The
+/// engine is unchanged after these errors.
 ///
 /// # Safety
 ///

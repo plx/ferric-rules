@@ -88,7 +88,8 @@ extension Engine {
     }
   }
 
-  /// Return owned ordered facts with this relation name. This does not select templates.
+  /// Return owned ordered facts with this relation name in all modules, or for `A::name` in
+  /// module `A`. The order is unspecified. This does not select templates.
   public func findFacts(relation: String) async throws -> [Fact] {
     let owner = storage.identity
     return try await storage.perform { state in

@@ -103,7 +103,7 @@ pub fn fact_to_python(
     match fact {
         CoreFact::Ordered(ordered) => {
             let relation = engine
-                .resolve_core_symbol(ordered.relation)
+                .resolve_core_symbol(ordered.relation.name)
                 .unwrap_or("<unknown>")
                 .to_string();
             let fields: Vec<Py<PyAny>> = ordered

@@ -90,6 +90,7 @@
 //! on production code nor on the model).
 
 use super::*;
+use crate::fact::Relation;
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
 use crate::symbol::SymbolId;
 
@@ -132,7 +133,7 @@ fn is_e0005_list(result: &Result<(), CompileError>, count: usize) -> bool {
 }
 
 fn relation() -> AlphaEntryType {
-    AlphaEntryType::OrderedRelation(Symbol(SymbolId::Ascii(0)))
+    AlphaEntryType::OrderedRelation(Relation::of_main(Symbol(SymbolId::Ascii(0))))
 }
 
 fn plain_pattern(negated: bool, exists: bool) -> CompilablePattern {

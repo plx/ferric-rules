@@ -5,8 +5,13 @@ use crate::actions::CompiledTestCondition;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::PreparedFact;
 use crate::variable_validation::{check_actions, variable_name, variables_read};
-use ferric_rules_core::{Fact, RuleId, SequenceSource, SnapshotValidationError, Value, VarId};
+use ferric_rules_core::{
+    AlphaEntryType, Fact, RuleId, SequenceSource, SnapshotValidationError, Value, VarId,
+};
 use ferric_rules_parser::{ActionExpr, SlotType};
+
+/// Steps through the imports of modules, which can lead to all others from each.
+const MAX_IMPORT_WORK: usize = 10_000_000;
 
 fn ensure(condition: bool, message: &str) -> Result<(), SnapshotValidationError> {
     if condition {
@@ -102,6 +107,10 @@ impl Engine {
             "zero-based fact chronology starts with the initial fact",
         )?;
         self.symbol_table.validate_snapshot_checked()?;
+        ensure(
+            self.symbol_table.finds_all(self.config.string_encoding),
+            "symbol of another encoding",
+        )?;
         self.globals.random.validate_snapshot()?;
         self.fact_base
             .validate_snapshot_checked(&self.symbol_table)?;
@@ -287,13 +296,16 @@ impl Engine {
                 }
             }
         }
-        let queried = self.compiler.snapshot_template_ids();
-        for id in self.rete.snapshot_template_ids().chain(queried) {
-            ensure(
-                self.template_defs.contains_key(id),
-                "network has dangling template",
-            )?;
+        let queried = self.compiler.snapshot_entry_types();
+        for entry in self.rete.snapshot_entry_types().chain(queried) {
+            if let AlphaEntryType::Template(id) = entry {
+                ensure(
+                    self.template_defs.contains_key(id),
+                    "network has dangling template",
+                )?;
+            }
         }
+        self.validate_relations(MAX_IMPORT_WORK)?;
         for (template_id, plan) in self.rete.snapshot_template_sequence_patterns_checked()? {
             let template = self
                 .template_defs
@@ -337,9 +349,6 @@ impl Engine {
             for fact in &definition.facts {
                 self.validate_snapshot_initializer(fact, definition.module)?;
             }
-        }
-        if let Some(id) = self.initial_fact_id {
-            ensure(self.fact_base.get(id).is_some_and(|entry| matches!(&entry.fact, Fact::Ordered(fact) if fact.fields.is_empty() && self.symbol_table.resolve_symbol_str(fact.relation) == Some("initial-fact"))), "invalid initial-fact identity")?;
         }
         ensure(
             self.reported_diagnostics <= self.action_diagnostics.len(),
@@ -573,15 +582,7 @@ impl Engine {
 
     fn validate_snapshot_fact(&self, fact: &Fact) -> Result<(), SnapshotValidationError> {
         let values = match fact {
-            Fact::Ordered(fact) => {
-                ensure(
-                    self.symbol_table
-                        .resolve_symbol_str(fact.relation)
-                        .is_some(),
-                    "dangling deffacts relation",
-                )?;
-                fact.fields.as_slice()
-            }
+            Fact::Ordered(fact) => fact.fields.as_slice(),
             Fact::Template(fact) => {
                 let template = self
                     .template_defs
@@ -613,9 +614,7 @@ impl Engine {
         module: crate::modules::ModuleId,
     ) -> Result<(), SnapshotValidationError> {
         match fact {
-            PreparedFact::Ordered { relation, .. } => {
-                self.validate_snapshot_value(&Value::Symbol(*relation))?;
-            }
+            PreparedFact::Ordered { .. } => {}
             PreparedFact::Template { template_id, slots } => {
                 let template = self
                     .template_defs

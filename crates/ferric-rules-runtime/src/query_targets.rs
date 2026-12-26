@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use ferric_rules_core::{Symbol, TemplateId, Value};
+use ferric_rules_core::{Relation, TemplateId, Value};
 
 use crate::evaluator::{query_error, EvalError, RuntimeExpr, RuntimeQueryBinding, SourceSpan};
 use crate::loader::TemplateLookupError;
@@ -10,10 +10,18 @@ use crate::modules::ModuleId;
 use crate::sequence_expansion::{is_expansion, Operand, Sequence, SequenceExpansion};
 use crate::Engine;
 
+/// What the source of a query names: a deftemplate, or the ordered relation of that name
+/// that belongs to a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QueryReference {
+    Template(TemplateId),
+    Ordered(ModuleId),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QueryTarget {
     Template(TemplateId),
-    Ordered(Symbol),
+    Ordered(Relation),
 }
 
 pub(crate) struct ResolvedQueryMember {
@@ -26,24 +34,23 @@ impl Engine {
         &self,
         name: &str,
         module: ModuleId,
-    ) -> Result<Option<TemplateId>, String> {
+    ) -> Result<QueryReference, String> {
         if name.contains("::") {
             return Err(format!(
                 "qualified template `{name}` is unsupported in fact queries"
             ));
         }
-        match self.template_resolver().resolve_id(name, module) {
-            Ok(id) => Ok(Some(id)),
-            Err(TemplateLookupError::Unknown | TemplateLookupError::NotVisible)
-                if self.has_implicit_template(name, module) =>
-            {
-                Ok(None)
-            }
-            Err(_) => self
-                .template_resolver()
-                .resolve_reference(name, module)
-                .map(Some),
+        let relation = match self.resolve_template_id(name, module) {
+            Ok(id) => return Ok(QueryReference::Template(id)),
+            Err(TemplateLookupError::Ambiguous(_)) => None,
+            // What the module sees is no deftemplate, but it can be a relation.
+            Err(_) => self.relation_owner(name, module),
+        };
+        if let Some(owner) = relation {
+            return Ok(QueryReference::Ordered(owner));
         }
+        self.resolve_template_reference(name, module)
+            .map(QueryReference::Template)
     }
 
     /// The module in which a query of `module` looks up what a restriction names: a
@@ -91,8 +98,11 @@ impl Engine {
                 .query_reference(&name, module)
                 .map_err(|message| error(format!("[PRNTUTIL1] {message}")))?
             {
-                Some(id) => QueryTarget::Template(id),
-                None => QueryTarget::Ordered(*symbol),
+                QueryReference::Template(id) => QueryTarget::Template(id),
+                QueryReference::Ordered(module) => QueryTarget::Ordered(Relation {
+                    name: *symbol,
+                    module,
+                }),
             };
             self.active_query_targets.push(target);
             targets.push(target);

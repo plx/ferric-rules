@@ -60,8 +60,10 @@ try await restored.close()
 ```
 
 `assertTemplate(_:slots:)` asserts declared templates, applying native defaults
-for omitted slots. `reset()` reinstalls named deffacts. `output(channel:)`
-returns a copied string, or `nil` when the channel has no output. Loads are
+for omitted slots. In a program with several modules, `assertFact("A::item")` names
+the relation `item` of module `A`; a plain name depends on the current module (see
+[host-api.md](../../docs/host-api.md)). `reset()` reinstalls named deffacts.
+`output(channel:)` returns a copied string, or `nil` when the channel has no output. Loads are
 incremental according to the engine's supported CLIPS contract. A run that
 stops with `.actionError` includes owned messages in `RunResult.diagnostics`;
 inspect them when handling a failed rule action. They also hold the errors in
@@ -85,7 +87,7 @@ The wrapper also exposes these native operations:
 | `global(_:)` | An owned `Value`, or `nil` for the ABI's missing/ambiguous lookup result |
 | `pushInput(_:)` | Queue a complete line for `read` or `readline` |
 | `clearOutput(channel:)` | Clear one output channel, defaulting to `t` |
-| `findFacts(relation:)` | Owned ordered facts for a relation; use `facts()` to include templates |
+| `findFacts(relation:)` | Owned ordered facts for a relation name in all modules, or for `A::name` in module `A`; use `facts()` to include templates |
 | `slotValue(_:of:)` | An owned template slot value; foreign, stale, or invalid IDs/slots throw |
 | `currentModule`, `focus` | Async throwing properties; focus is `nil` when its stack is empty |
 | `focusStack()` | Module names from bottom to top |

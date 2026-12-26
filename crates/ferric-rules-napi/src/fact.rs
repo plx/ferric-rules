@@ -53,7 +53,7 @@ pub fn fact_to_js(
         CoreFact::Ordered(ordered) => {
             obj.set("type", FactType::Ordered as u32)?;
             let relation = engine
-                .resolve_core_symbol(ordered.relation)
+                .resolve_core_symbol(ordered.relation.name)
                 .unwrap_or("<unknown>");
             obj.set("relation", env.create_string(relation)?)?;
 

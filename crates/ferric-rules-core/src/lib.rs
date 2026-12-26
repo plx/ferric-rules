@@ -75,8 +75,8 @@ pub use compiler::{
 };
 pub use encoding::{EncodingError, StringEncoding};
 pub use fact::{
-    Fact, FactBase, FactEntry, FactId, FactInsertionResult, FactTimestampExhausted, OrderedFact,
-    TemplateFact, TemplateId, Timestamp,
+    Fact, FactBase, FactEntry, FactId, FactInsertionResult, FactTimestampExhausted, ModuleId,
+    OrderedFact, Relation, TemplateFact, TemplateId, Timestamp,
 };
 pub use match_memory::{Decision, MatchMemory, MatchMemoryId};
 pub use ncc::{NccGroupKey, NccMemory, NccMemoryId};

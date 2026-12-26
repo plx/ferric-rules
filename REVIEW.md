@@ -151,8 +151,9 @@ feature CI does not enable, or a workflow trigger that skips the job.
     program output, not Ferric's error text, except where gap entries pin
     Ferric's diagnostics or `recoverable_*` cases require CLIPS's exact notices;
     `cargo test` checks those.
-- **Modules.** Facts are global across modules, and template spellings must be
-  distinct across modules.
+- **Modules.** Template spellings must be distinct across modules. A host
+  assertion by plain name fails if only a module that the current one does not
+  see has the relation; `find_facts` by plain name reads all modules.
 - **`initial-fact`.** It is hidden from host queries and protected from retract
   (except by `(retract *)`), modify and duplicate.
 - **Restore.** It does not re-evaluate stored expressions, install callbacks or

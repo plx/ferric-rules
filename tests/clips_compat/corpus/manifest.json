@@ -21695,7 +21695,7 @@
       "error": "run"
     },
     {
-      "path": "modules/525_gap_fact_of_another_module.clp",
+      "path": "modules/525_fact_of_another_module.clp",
       "level": "basic",
       "covers": [
         "defmodule",
@@ -21707,21 +21707,10 @@
         "(run)",
         "(facts A)",
         "(printout t \"end\" crlf)"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/525"
-        ],
-        "summary": "Known difference ([reason](../../../docs/compatibility.md#facts-are-global)): in CLIPS an ordered relation belongs to the module that names it first, and a module that does not import it has another one, without this fact. In Ferric all modules share the relation.",
-        "observed": {
-          "phase": "complete",
-          "output": "A fires\nf-1     (go)\nFor a total of 1 fact.\nend\n",
-          "diagnostics": []
-        }
-      }
+      ]
     },
     {
-      "path": "modules/525_gap_one_name_in_two_modules.clp",
+      "path": "modules/525_one_name_in_two_modules.clp",
       "level": "basic",
       "covers": [
         "defmodule",
@@ -21738,38 +21727,16 @@
         "(set-current-module A)",
         "(assert (p b))",
         "(facts *)"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/525"
-        ],
-        "summary": "Known difference ([reason](../../../docs/compatibility.md#facts-are-global)): in CLIPS two modules that do not import a relation from each other each have their own. In Ferric they share its facts, so that both rules fire for both and a fact that one module asserted is a duplicate in the other.",
-        "observed": {
-          "phase": "complete",
-          "output": "A sees b\nA sees a\nB sees b\nB sees a\nf-1     (p a)\nf-2     (p b)\nFor a total of 2 facts.\nf-1     (p a)\nf-2     (p b)\nFor a total of 2 facts.\nf-0     (initial-fact)\nf-1     (p a)\nf-2     (p b)\nFor a total of 3 facts.\n",
-          "diagnostics": []
-        }
-      }
+      ]
     },
     {
-      "path": "modules/525_gap_initial_fact_is_not_imported.clp",
+      "path": "modules/525_initial_fact_is_not_imported.clp",
       "level": "boundary",
       "covers": [
         "defmodule",
         "initial-fact",
         "import"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/525"
-        ],
-        "summary": "Known difference ([reason](../../../docs/compatibility.md#facts-are-global)): in CLIPS a module that does not import `initial-fact` from MAIN has a relation of that name without a fact. In Ferric its pattern matches the initial fact.",
-        "observed": {
-          "phase": "complete",
-          "output": "A pattern\nA none\nB pattern\n",
-          "diagnostics": []
-        }
-      }
+      ]
     },
     {
       "path": "modules/525_relations_shared_by_import.clp",
@@ -22071,6 +22038,340 @@
         "(printout t \"--\" crlf)",
         "(shrink 10 60)",
         "(agenda)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "modules/525_bound_when_written.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "deffunction",
+        "default-dynamic",
+        "assert-string",
+        "focus"
+      ],
+      "commands": [
+        "(facts A)",
+        "(facts B)"
+      ]
+    },
+    {
+      "path": "modules/525_tests_that_name_a_relation.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "any-factp",
+        "test",
+        "not",
+        "predicate-constraint"
+      ]
+    },
+    {
+      "path": "modules/525_quantifiers_count_own_facts.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "not",
+        "exists",
+        "forall"
+      ]
+    },
+    {
+      "path": "modules/525_queries_and_modules.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "do-for-all-facts",
+        "deffunction",
+        "focus"
+      ]
+    },
+    {
+      "path": "modules/525_import_reaches_one_relation.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "import",
+        "export"
+      ],
+      "commands": [
+        "(printout t (get-deftemplate-list *) crlf)",
+        "(facts A)",
+        "(facts B)",
+        "(facts C)"
+      ]
+    },
+    {
+      "path": "modules/525_importers_of_one_module.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "import",
+        "export",
+        "focus"
+      ],
+      "commands": [
+        "(printout t (get-deftemplate-list *) crlf)",
+        "(printout t (deftemplate-slot-names MAIN::phase) (deftemplate-slot-names B::found) crlf)",
+        "(printout t (deftemplate-slot-names A::phase) crlf)",
+        "(printout t (deftemplate-slot-names MAIN::found) crlf)"
+      ],
+      "recoverable_introspection_notices": true
+    },
+    {
+      "path": "modules/525_template_beside_a_relation.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "deftemplate",
+        "initial-fact",
+        "do-for-all-facts"
+      ],
+      "commands": [
+        "(facts A)",
+        "(facts B)"
+      ]
+    },
+    {
+      "path": "modules/525_relation_in_use.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "deftemplate",
+        "import",
+        "build",
+        "undefrule"
+      ],
+      "commands": [
+        "(undefrule A::first)",
+        "(set-current-module A)",
+        "(build \"(deftemplate p (slot x))\")",
+        "(undefrule B::use)",
+        "(build \"(deftemplate p (slot x))\")",
+        "(assert (p (x 2)))",
+        "(build \"(defrule B::use (p (x ?x)) => (printout t \\\"B \\\" ?x crlf))\")",
+        "(focus B)",
+        "(run)",
+        "(printout t (get-deftemplate-list *) crlf)",
+        "(facts *)"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/525_main_keeps_its_relation.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "deftemplate",
+        "import",
+        "deffunction"
+      ],
+      "commands": [
+        "(add-p 2)",
+        "(add-q 3)",
+        "(printout t (count) crlf)",
+        "(run)",
+        "(facts)"
+      ]
+    },
+    {
+      "path": "modules/525_initial_fact_of_a_module.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "initial-fact",
+        "import",
+        "retract"
+      ],
+      "commands": [
+        "(set-current-module B)",
+        "(assert (initial-fact))",
+        "(assert (initial-fact 1 2))",
+        "(facts B)",
+        "(printout t (deftemplate-slot-names initial-fact) (deftemplate-slot-names MAIN::initial-fact) (deftemplate-slot-names B::initial-fact) crlf)",
+        "(focus B)",
+        "(run)",
+        "(facts *)",
+        "(set-current-module C)",
+        "(printout t (deftemplate-slot-names initial-fact) (assert (initial-fact)) crlf)",
+        "(printout t (get-deftemplate-list *) crlf)"
+      ]
+    },
+    {
+      "path": "modules/525_equal_facts_of_two_relations.clp",
+      "level": "boundary",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "duplicate-suppression",
+        "retract"
+      ],
+      "commands": [
+        "(facts *)",
+        "(set-current-module B)",
+        "(printout t (assert (p 1)) crlf)",
+        "(set-current-module C)",
+        "(printout t (assert (p 2)) crlf)",
+        "(set-current-module MAIN)",
+        "(printout t (assert (p 1)) crlf)",
+        "(retract 1)",
+        "(facts *)",
+        "(focus B)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "modules/525_current_module_of_a_command.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "focus",
+        "auto-focus",
+        "assert"
+      ],
+      "commands": [
+        "(assert (n 1))",
+        "(focus A)",
+        "(assert (n 2))",
+        "(run)",
+        "(printout t (get-current-module) crlf)",
+        "(focus MAIN)",
+        "(assert (n 3))",
+        "(assert (go))",
+        "(printout t (get-current-module) crlf)",
+        "(assert (n 4))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "modules/525_rule_over_facts_of_two_modules.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "build",
+        "defrule"
+      ],
+      "commands": [
+        "(build \"(defrule B::late (p ?x) => (printout t \\\"B \\\" ?x crlf))\")",
+        "(build \"(defrule C::late (p ?x) => (printout t \\\"C \\\" ?x crlf))\")",
+        "(build \"(defrule A::late (p ?x) (not (p b)) => (printout t \\\"A \\\" ?x crlf))\")",
+        "(focus A B C)",
+        "(run)",
+        "(build \"(defmodule D (import C ?ALL))\")",
+        "(build \"(defrule D::late (p ?x) => (printout t \\\"D \\\" ?x crlf))\")",
+        "(assert (p d))",
+        "(focus C D)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "modules/525_initializers_of_two_modules.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "defglobal",
+        "deffunction",
+        "reset"
+      ],
+      "commands": [
+        "(facts A)",
+        "(facts B)"
+      ]
+    },
+    {
+      "path": "modules/525_relations_declared_by_a_function.clp",
+      "level": "basic",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "import",
+        "export",
+        "auto-focus"
+      ],
+      "commands": [
+        "(printout t (get-deftemplate-list *) crlf)"
+      ]
+    },
+    {
+      "path": "modules/525_source_that_names_a_relation.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "deftemplate",
+        "import",
+        "build",
+        "deffunction",
+        "defmethod",
+        "defglobal",
+        "default-dynamic",
+        "deffacts",
+        "initial-fact"
+      ],
+      "resets": 0,
+      "commands": [
+        "(undeffacts A::names)",
+        "(reset)",
+        "(set-current-module A)",
+        "(replace u1 u2 u3 u4 u5 u6 u7 u8 u9)",
+        "(replace v1 v2 v3 initial-fact)",
+        "(facts *)"
+      ],
+      "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/525_initial_fact_is_asserted_in_main.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "initial-fact",
+        "auto-focus",
+        "deffacts",
+        "ordered-facts",
+        "reset"
+      ]
+    },
+    {
+      "path": "modules/525_module_while_main_seeds_its_facts.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "initial-fact",
+        "auto-focus",
+        "deffacts",
+        "assert-string",
+        "reset"
+      ]
+    },
+    {
+      "path": "modules/525_salience_that_selects_a_module.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "salience",
+        "set-current-module",
+        "focus"
+      ],
+      "commands": [
+        "(printout t (get-defrule-list *) (get-deftemplate-list *) crlf)",
+        "(assert (p 1))",
+        "(set-current-module A)",
+        "(assert (q 2))",
+        "(focus A MAIN)",
         "(run)"
       ]
     }

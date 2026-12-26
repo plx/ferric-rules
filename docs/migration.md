@@ -279,8 +279,9 @@ These used to load, and such rules could fire. CLIPS rejects them too:
   multislot (`[RULECSTR1]`). It never matched.
 - A module qualifier on the relation of an ordered fact or pattern (`[MODULDEF1]`).
   `(assert (MAIN::item 9))` used to assert a fact that was named `MAIN::item` and that
-  a pattern `(item ?)` did not match. Drop the qualifier; ordered facts are
-  [global](compatibility.md#facts-are-global).
+  a pattern `(item ?)` did not match. Drop the qualifier, and name the module of the
+  construct if needed, as in `(deffacts MAIN::start (item 9))`; see
+  [Facts and Modules](compatibility.md#facts-and-modules).
 
 A construct or command with a syntax error used to have no effect. As in CLIPS, the
 relations that it names before the error now stay declared, the globals before it
@@ -667,9 +668,47 @@ grows with its partial matches, and not with their product with the facts.
   `get_match_memory`, `get_match_memory_mut` and `match_memory_ids` replace the
   accessors of the two memories, and `ReteCardinality::match_memories` their two counts.
 
+## Pre-1.0 ordered relations of modules
+
+An ordered relation now belongs to a module, as in CLIPS, and other modules see it only
+through an import (see [Facts and Modules](compatibility.md#facts-and-modules)). All
+modules used to share ordered facts by name. A rule that matched a fact of a relation that
+its module does not see no longer fires, and nothing reports that.
+
+- To find such programs, evaluate `(get-deftemplate-list *)` after a run. A relation in two
+  modules, such as `MAIN::go A::go`, is now two.
+- To share a relation, export it from the module that names it first and import it in the
+  others. Check each `deffacts` and `assert` that follows a `defmodule`: without a module
+  in its name it uses the relations of that module.
+- A pattern `(initial-fact)` outside `MAIN` needs an import of `initial-fact`. A rule
+  without patterns does not.
+- A module may define a deftemplate with the name of a relation that it does not see. This
+  was rejected.
+- With `visible`, `save-facts` no longer accepts a name with a module, such as `A::p`; write
+  `p`. With `local` it accepts the name of a relation or deftemplate that belongs to any
+  module, but saves facts only if that module is current.
+- `assert_ordered("p", ...)` and its counterparts in the bindings use the relation that the
+  current module sees; `reset` makes `MAIN` current. They fail if it sees none while
+  another module has one. `A::p` names the relation of module A. Such a name used to be a
+  label that no rule matched. The relation name of the fact is now `p`, without the module,
+  and a label like `"ns::event"` fails unless there is a module `ns`. An empty name fails as
+  well. See [host-api.md](host-api.md).
+- `find_facts("p")` still returns the facts of all modules, and `find_facts("A::p")` those
+  of A.
+- In Rust, `OrderedFact::relation`, `AlphaEntryType::OrderedRelation` and the methods of
+  `FactBase` that take a relation use `Relation`, a name with its module, instead of
+  `Symbol`. Read the name with `resolve_core_symbol(fact.relation.name)` and the module with
+  `relation_module_name(fact.relation)`. The new `ExpressionToken::Relation` stands for one
+  that a query in a condition names.
+
+## Pre-1.0 snapshot schema 26
+
+Snapshots are written with schema 26. Schema 25 snapshots are rejected with
+`UnsupportedVersion(25)` because they store the name of a relation without its module.
+
 ## Pre-1.0 snapshot schema 25
 
-Snapshots are written with schema 25. Schema 24 snapshots are rejected with
+Schema 24 snapshots are rejected with
 `UnsupportedVersion(24)` because a `not` or `exists` now stores the one match that
 decides about each partial match, and because the indexes of facts are no longer stored
 but made again. An engine whose indexes can need more than 64 MiB of estimated storage
@@ -1103,7 +1142,7 @@ silent before and still return the same values:
   with a test or a `~` may now name a `$?` variable; it used to be rejected.
 - An ordered fact may have the name of a deftemplate that its module does not see,
   also one that the host asserts, for which the current module counts. It used to be
-  rejected.
+  rejected. It belongs to a relation of that module.
 - `delete$` and `replace$` with a range that is not within the multifield, and
   `insert$` at a position below 1, are errors that stop the rule (`[MULTIFUN1]`).
   They used to change the fields that exist, or none: `(delete$ (create$ a b) 1 5)`
@@ -1602,12 +1641,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 25); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 26); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
   schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20,
-  schema-21, schema-22, schema-23 and schema-24 snapshots are rejected explicitly.
+  schema-21, schema-22, schema-23, schema-24 and schema-25 snapshots are rejected
+  explicitly.
   Export durable application data through the producing version before upgrading; see
   [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.

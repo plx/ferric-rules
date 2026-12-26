@@ -600,9 +600,15 @@ impl PyEngine {
 
     /// Assert a structured ordered fact.
     ///
+    /// Raises `FerricRuntimeError` for the name of a deftemplate that the module sees, and
+    /// for a plain name of which the current module sees no relation while another module has
+    /// one. Raises `FerricModuleNotFoundError` for an unknown module. `reset()` makes `MAIN`
+    /// current.
+    ///
     /// # Arguments
     ///
-    /// * `relation` -- The fact relation name.
+    /// * `relation` -- The relation of that name which the current module has or imports, or
+    ///   a new one of the current module. `A::name` is the relation of module `A`.
     /// * `args` -- The field values.
     #[pyo3(signature = (relation, *args))]
     fn assert_fact(
@@ -701,7 +707,8 @@ impl PyEngine {
         })
     }
 
-    /// Find facts by relation name.
+    /// Find the ordered facts with a relation name in all modules, or for `A::name` in module
+    /// `A`. The order is unspecified.
     fn find_facts(&self, py: Python<'_>, relation: &str) -> PyResult<Vec<Fact>> {
         let eid = self.engine_id;
         self.with_engine(|engine| {

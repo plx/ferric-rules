@@ -1,0 +1,10 @@
+B phase 2
+B phase 1
+A found 2
+A found 1
+(MAIN::initial-fact MAIN::phase A::found B::found)
+(implied)(implied)
+[PRNTUTIL1] Unable to find deftemplate A::phase.
+FALSE
+[PRNTUTIL1] Unable to find deftemplate MAIN::found.
+FALSE

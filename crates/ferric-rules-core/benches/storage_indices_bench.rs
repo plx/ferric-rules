@@ -12,9 +12,9 @@ use ferric_rules_core::{
     Activation, ActivationId, ActivationSeq, Agenda, AlphaEntryType, AlphaMemory, AlphaMemoryId,
     AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BoundValues, CompilableCondition,
     CompilablePattern, ConstantTest, ConstantTestType, Decision, Fact, FactBase, FactId,
-    MatchMemory, MatchMemoryId, NccGroupKey, NccMemory, NccMemoryId, NodeId, ReteCompiler,
-    ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable, TemplateId,
-    Timestamp, Token, TokenId, TokenStore, Value, VarMap,
+    MatchMemory, MatchMemoryId, ModuleId, NccGroupKey, NccMemory, NccMemoryId, NodeId, Relation,
+    ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable,
+    TemplateId, Timestamp, Token, TokenId, TokenStore, Value, VarMap,
 };
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -27,6 +27,18 @@ fn ascii_symbols(table: &mut SymbolTable, count: usize) -> Vec<Symbol> {
                 .expect("ASCII symbol")
         })
         .collect()
+}
+
+fn main_relation(name: Symbol) -> Relation {
+    Relation {
+        name,
+        module: ModuleId::MAIN,
+    }
+}
+
+fn ascii_relations(table: &mut SymbolTable, count: usize) -> Vec<Relation> {
+    let names = ascii_symbols(table, count);
+    names.into_iter().map(main_relation).collect()
 }
 
 fn fact_ids(count: usize) -> Vec<FactId> {
@@ -142,7 +154,7 @@ fn bench_var_map_symbol_lookup_cycle(c: &mut Criterion) {
 
 fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
-    let relations = ascii_symbols(&mut symbols, 8);
+    let relations = ascii_relations(&mut symbols, 8);
     let mut variables = Vec::with_capacity(32);
 
     for idx in 0..512 {
@@ -307,9 +319,11 @@ fn bench_compiler_bound_var_cycle(c: &mut Criterion) {
 
 fn bench_compiler_validation_symbol_slot_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
-    let relation = symbols
-        .intern_symbol("validation-relation", StringEncoding::Ascii)
-        .expect("ASCII symbol");
+    let relation = main_relation(
+        symbols
+            .intern_symbol("validation-relation", StringEncoding::Ascii)
+            .expect("ASCII symbol"),
+    );
     let mut variables = Vec::with_capacity(32);
 
     for idx in 0..512 {
@@ -384,7 +398,7 @@ fn bench_compiler_validation_symbol_slot_cycle(c: &mut Criterion) {
 
 fn bench_fact_base_relation_index_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
-    let relations = ascii_symbols(&mut symbols, 32);
+    let relations = ascii_relations(&mut symbols, 32);
 
     c.bench_function("fact_base_relation_index_cycle", |b| {
         b.iter_batched(
@@ -424,11 +438,11 @@ fn bench_fact_base_relation_symbol_index_cycle(c: &mut Criterion) {
     }
 
     for idx in 0..16 {
-        relations.push(
+        relations.push(main_relation(
             symbols
                 .intern_symbol(&format!("rel_ascii_{idx}"), StringEncoding::Ascii)
                 .expect("ASCII symbol"),
-        );
+        ));
     }
 
     for idx in 0..512 {
@@ -440,11 +454,11 @@ fn bench_fact_base_relation_symbol_index_cycle(c: &mut Criterion) {
     }
 
     for idx in 0..16 {
-        relations.push(
+        relations.push(main_relation(
             symbols
                 .intern_symbol(&format!("rel_utf8_{idx}"), StringEncoding::Utf8)
                 .expect("UTF-8 symbol"),
-        );
+        ));
     }
 
     c.bench_function("fact_base_relation_symbol_index_cycle", |b| {
@@ -546,9 +560,11 @@ fn bench_token_store_reverse_index_cycle(c: &mut Criterion) {
 
 fn bench_alpha_network_reverse_index_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
-    let relation = symbols
-        .intern_symbol("alpha-item", StringEncoding::Ascii)
-        .expect("ASCII symbol");
+    let relation = main_relation(
+        symbols
+            .intern_symbol("alpha-item", StringEncoding::Ascii)
+            .expect("ASCII symbol"),
+    );
 
     c.bench_function("alpha_network_reverse_index_cycle", |b| {
         b.iter_batched(
@@ -587,9 +603,11 @@ fn bench_alpha_network_reverse_index_cycle(c: &mut Criterion) {
 
 fn bench_alpha_node_store_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
-    let relation = symbols
-        .intern_symbol("alpha-node-item", StringEncoding::Ascii)
-        .expect("ASCII symbol");
+    let relation = main_relation(
+        symbols
+            .intern_symbol("alpha-node-item", StringEncoding::Ascii)
+            .expect("ASCII symbol"),
+    );
 
     c.bench_function("alpha_node_store_cycle", |b| {
         b.iter_batched(
@@ -642,9 +660,11 @@ fn bench_alpha_node_store_cycle(c: &mut Criterion) {
 
 fn bench_alpha_memory_indexed_slots_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
-    let relation = symbols
-        .intern_symbol("alpha-memory-item", StringEncoding::Ascii)
-        .expect("ASCII symbol");
+    let relation = main_relation(
+        symbols
+            .intern_symbol("alpha-memory-item", StringEncoding::Ascii)
+            .expect("ASCII symbol"),
+    );
 
     c.bench_function("alpha_memory_indexed_slots_cycle", |b| {
         b.iter_batched(

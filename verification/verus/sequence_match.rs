@@ -542,7 +542,7 @@ fn values_eq(xs: &[Val], ys: &[Val]) -> (r: bool)
 }
 
 // Models the `slot_value.structural_eq(other_value)` comparison of the
-// `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:1375 (in fn
+// `EqualSlot` arm, crates/ferric-rules-core/src/alpha.rs:1374 (in fn
 // check_field_test), on the values crates/ferric-rules-core/src/
 // sequence.rs:846 fn get returns: a capture reads as the multifield of its
 // values (sequence.rs:859 fn capture).
@@ -559,7 +559,7 @@ fn field_eq(a: FieldRef, b: FieldRef) -> (r: bool)
     }
 }
 
-// Models crates/ferric-rules-core/src/alpha.rs:1344 fn check_field_test
+// Models crates/ferric-rules-core/src/alpha.rs:1343 fn check_field_test
 // for the modelled test types, with `field` = `split.get`.
 fn evaluate_field_test(test: &Test, split: &SplitView) -> (r: bool)
     ensures
@@ -1649,7 +1649,7 @@ impl Visitor {
     }
 
     // Models the `SplitEvent::Step` arm of a caller's `visit` closure, e.g.
-    // the work budget of crates/ferric-rules-core/src/snapshot.rs:625.
+    // the work budget of crates/ferric-rules-core/src/snapshot.rs:605.
     pub fn on_step(&mut self) -> (stop: bool)
         ensures
             final(self).matches@ == old(self).matches@,

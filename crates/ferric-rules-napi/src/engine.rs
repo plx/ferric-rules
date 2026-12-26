@@ -250,6 +250,12 @@ impl Engine {
 
     /// Assert an ordered fact with the given relation name and field values.
     ///
+    /// It uses the relation of that name which the current module has or imports, or else a
+    /// new one of the current module; `A::name` is the relation of module `A`. The name of a
+    /// deftemplate that the module sees, and a plain name of which the current module sees no
+    /// relation while another module has one, throw `FerricRuntimeError`, and an unknown
+    /// module `FerricModuleNotFoundError`. `reset` makes `MAIN` current.
+    ///
     /// Field values may be `null`, `boolean`, `number`, `bigint`, `string`,
     /// `FerricSymbol`, or `Array`.
     #[napi(ts_args_type = "relation: string, ...fields: unknown[]")]
@@ -357,7 +363,8 @@ impl Engine {
         Ok(arr)
     }
 
-    /// Find facts by relation name. Returns a JS array of fact objects.
+    /// Find the ordered facts with a relation name in all modules, or for `A::name` in module
+    /// `A`, in no particular order. Returns a JS array of fact objects.
     #[napi]
     pub fn find_facts(&self, env: Env, relation: String) -> Result<JsObject> {
         let engine = self.engine()?;

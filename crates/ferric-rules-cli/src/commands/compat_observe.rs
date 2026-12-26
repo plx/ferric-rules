@@ -4,11 +4,10 @@
 //! of `ferric run`. It captures the engine's known router channels and emits one
 //! versioned JSON document on process stdout.
 //!
-//! The public runtime APIs do not currently expose the owning module for an
-//! ordered fact, an enumeration of router channels or globals, or the names of
-//! rules fired by `Engine::run`. Version 1 reports template ownership from the
-//! registered template and uses the sole registered module for ordered facts;
-//! unresolved ownership remains `null` and is advertised in `capabilities`.
+//! The public runtime APIs do not currently expose an enumeration of router
+//! channels or globals, or the names of rules fired by `Engine::run`. Version 1
+//! advertises what it lacks in `capabilities`. The module of a fact is that of its
+//! deftemplate or ordered relation.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -863,23 +862,14 @@ fn lowercase_sha256(bytes: &[u8]) -> String {
 }
 
 fn capture_state(engine: &Engine, run_result: Option<RunResult>) -> Result<CapturedState, String> {
-    let module_names = engine.modules();
-    let ordered_fact_module = (module_names.len() == 1).then_some(module_names[0]);
     let facts = engine
         .facts()
         .map_err(|error| format!("failed to enumerate facts: {error}"))?
         .enumerate()
         .map(|(ordinal, (fact_id, fact))| {
-            observe_fact(
-                engine,
-                ordinal,
-                fact_id.as_raw().to_string(),
-                ordered_fact_module,
-                fact,
-            )
+            observe_fact(engine, ordinal, fact_id.as_raw().to_string(), fact)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let fact_modules = !facts.is_empty() && facts.iter().all(FactObservation::has_module);
 
     let channels = KNOWN_CHANNELS
         .iter()
@@ -917,7 +907,6 @@ fn capture_state(engine: &Engine, run_result: Option<RunResult>) -> Result<Captu
     Ok(CapturedState {
         run,
         facts,
-        fact_modules,
         channels,
         action_diagnostics,
         modules: ModuleObservation {
@@ -936,16 +925,18 @@ fn observe_fact(
     engine: &Engine,
     ordinal: usize,
     fact_id: String,
-    module: Option<&str>,
     fact: &Fact,
 ) -> Result<FactObservation, String> {
     match fact {
         Fact::Ordered(ordered) => {
             let relation = engine
-                .resolve_core_symbol(ordered.relation)
+                .resolve_core_symbol(ordered.relation.name)
                 .ok_or_else(|| {
                     format!("ordered fact {fact_id} has an unresolved relation symbol")
                 })?;
+            let module = engine
+                .relation_module_name(ordered.relation)
+                .ok_or_else(|| format!("ordered fact {fact_id} has no owning module"))?;
             let fields = ordered
                 .fields
                 .iter()
@@ -954,7 +945,7 @@ fn observe_fact(
             Ok(FactObservation::Ordered {
                 ordinal,
                 fact_id,
-                module: module.map(str::to_string),
+                module: module.to_string(),
                 relation: relation.to_string(),
                 fields,
             })
@@ -965,7 +956,6 @@ fn observe_fact(
                 .ok_or_else(|| format!("template fact {fact_id} has an unknown template id"))?;
             let owning_module = engine
                 .template_module_name_by_id(template.template_id)
-                .or(module)
                 .ok_or_else(|| format!("template fact {fact_id} has no owning module"))?;
             let parsed_name = parse_qualified_name(registered_name).map_err(|error| {
                 format!("template fact {fact_id} has an invalid registered name: {error}")
@@ -1003,7 +993,7 @@ fn observe_fact(
             Ok(FactObservation::Template {
                 ordinal,
                 fact_id,
-                module: Some(owning_module.to_string()),
+                module: owning_module.to_string(),
                 name: local_name.clone(),
                 slots,
             })
@@ -1154,8 +1144,8 @@ impl Observation {
 
     fn apply_capture(&mut self, capture: CapturedState) {
         self.run = capture.run;
+        self.capabilities.fact_modules = !capture.facts.is_empty();
         self.facts = capture.facts;
-        self.capabilities.fact_modules = capture.fact_modules;
         self.channels = capture.channels;
         self.diagnostics.extend(capture.action_diagnostics);
         self.modules = capture.modules;
@@ -1165,7 +1155,6 @@ impl Observation {
 struct CapturedState {
     run: Option<RunObservation>,
     facts: Vec<FactObservation>,
-    fact_modules: bool,
     channels: Vec<ChannelObservation>,
     action_diagnostics: Vec<Diagnostic>,
     modules: ModuleObservation,
@@ -1259,25 +1248,17 @@ enum FactObservation {
     Ordered {
         ordinal: usize,
         fact_id: String,
-        module: Option<String>,
+        module: String,
         relation: String,
         fields: Vec<ValueObservation>,
     },
     Template {
         ordinal: usize,
         fact_id: String,
-        module: Option<String>,
+        module: String,
         name: String,
         slots: Vec<SlotObservation>,
     },
-}
-
-impl FactObservation {
-    fn has_module(&self) -> bool {
-        match self {
-            Self::Ordered { module, .. } | Self::Template { module, .. } => module.is_some(),
-        }
-    }
 }
 
 #[derive(Serialize)]

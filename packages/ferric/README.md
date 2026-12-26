@@ -38,6 +38,12 @@ are safe-integer numbers. Raw fact IDs are opaque bigint handles belonging
 to their engine; persist application keys and query fresh IDs after restore.
 Stored null/void values, including nested ones, are rejected. Use a `FerricSymbol("nil")` for the CLIPS symbol. Multifields allow at most 32 nested levels and one million values per assertion. External addresses are rejected instead of silently becoming null. A fact address that a rule stored (`?f <- (...)`, or the `<Dummy Fact>` slot default) is returned as an opaque `FerricFactAddress` whose `index` is the printed `<Fact-N>` number or null. It is output only: asserting one is rejected, and the index is not a fact ID. Use fact IDs and application keys to look up facts.
 
+In a program with several modules, `assertFact("A::item")` names the relation `item` of
+module `A`; a plain name depends on the current module (see
+[host-api.md](https://github.com/plx/ferric-rules/blob/main/docs/host-api.md)).
+`findFacts("item")` reads the relations of that name in all modules,
+`findFacts("A::item")` that of `A`.
+
 `JSON.stringify` writes the value classes as tagged objects, so symbols stay
 distinct from strings: `{"__type":"FerricSymbol","value":"red"}`,
 `{"__type":"FerricInstanceName","value":"widget"}` and

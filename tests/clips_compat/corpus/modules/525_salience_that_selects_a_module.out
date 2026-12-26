@@ -1,0 +1,3 @@
+(MAIN::set A::focus)(MAIN::initial-fact MAIN::p A::q)
+focus 2 A
+set 1 MAIN

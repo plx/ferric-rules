@@ -252,7 +252,7 @@ export type FactIdInput = FactId | number;
 export interface Fact {
   readonly id: FactId;
   readonly type: FactType;
-  /** Relation name (ordered facts only). */
+  /** Relation name without its module (ordered facts only). */
   readonly relation?: string;
   /** Template name (template facts only). */
   readonly templateName?: string;
@@ -389,9 +389,12 @@ export declare const Engine: NativeEngineConstructor;
 restore the saved state; omitted snapshot formats use CBOR. `assertString`
 accepts one or more source facts, and all assertion methods return opaque fact
 handles. `getGlobal` takes the name without the `?*` / `*` delimiters and returns
-`null` if the global is not found or visible in the current module. `findFacts`
-selects ordered facts by relation; use `facts()` and filter `templateName` for
-template facts. This applies to the async wrappers as well.
+`null` if the global is not found or visible in the current module. `assertFact`
+uses the relation that the current module sees, or for `A::p` that of module `A`;
+see [host-api.md](host-api.md) for the names that it rejects. `findFacts` selects
+ordered facts by relation in all modules, or for `A::p` in module `A`; use `facts()`
+and filter `templateName` for template facts. This applies to the async wrappers as
+well.
 
 `run()` starts a fresh logical run, clearing prior halt requests and action
 diagnostics. Omitting `limit` runs without a firing limit; zero fires no rules

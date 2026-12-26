@@ -191,6 +191,24 @@ class TestFindFacts:
         found = engine.find_facts("nonexistent")
         assert found == []
 
+    def test_relation_names_say_which_module(self):
+        source = """
+            (defmodule A) (deffacts A::seed (item 0))
+            (defmodule B) (deffacts B::seed (item 0))
+        """
+        with ferric.Engine.from_source(source) as engine:
+            with pytest.raises(ferric.FerricRuntimeError, match="such as `A::item`"):
+                engine.assert_fact("item", 7)
+            with pytest.raises(ferric.FerricModuleNotFoundError, match="NONE"):
+                engine.assert_fact("NONE::item", 7)
+            fact = engine.get_fact(engine.assert_fact("A::item", 7))
+            assert fact.relation == "item"
+            assert len(engine.find_facts("item")) == 3
+            in_a = engine.find_facts("A::item")
+            assert sorted(found.fields for found in in_a) == [[0], [7]]
+            assert [found.fields for found in engine.find_facts("B::item")] == [[0]]
+            assert engine.find_facts("NONE::item") == []
+
 
 class TestHostProvenance:
     def test_foreign_fact_id_cannot_alias_a_local_fact(self):

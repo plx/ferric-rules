@@ -195,7 +195,7 @@ export interface RuleInfo {
 export interface Fact {
   readonly id: FactId;
   readonly type: FactType;
-  /** Relation name (ordered facts only). */
+  /** Relation name without its module (ordered facts only). */
   readonly relation?: string;
   /** Template name (template facts only). */
   readonly templateName?: string;
@@ -257,7 +257,11 @@ export interface EngineSpec {
 
 /** Request for EnginePool.evaluate(). */
 export interface EvaluateRequest {
-  /** Facts to assert after reset. */
+  /**
+   * Facts to assert after reset. `relation` is a name in the current module, which is
+   * `MAIN` unless an earlier fact activates a rule with auto-focus, or `A::name` for the
+   * relation of module `A`.
+   */
   facts?: Array<
     | { kind: "ordered"; relation: string; fields: ClipsValue[] }
     | { kind: "template"; templateName: string; slots: Record<string, ClipsValue> }

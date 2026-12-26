@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1900
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1919
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -53,10 +53,9 @@ fifteen record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
 [expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
 [evaluation error](#rhs-evaluation-errors) leaves behind, one records an order of
-activations (see [Activation Ordering Contract](#activation-ordering-contract)), one a
-focus change during a reset (see
-[Clearing working memory](#clearing-working-memory)), and three record that modules
-share ordered facts (see [Facts Are Global](#facts-are-global)):
+activations (see [Activation Ordering Contract](#activation-ordering-contract)), and
+one a focus change during a reset (see
+[Clearing working memory](#clearing-working-memory)):
 
 | Area | Difference from CLIPS 6.30 | Cases |
 |------|----------------------------|-------|
@@ -65,7 +64,6 @@ share ordered facts (see [Facts Are Global](#facts-are-global)):
 | Actions with an evaluation error | CLIPS completes the `assert`, `modify`, `duplicate` or `bind` of one value around the error with `FALSE` or no fields; Ferric leaves the facts and globals as they were. | `procedural/546_gap_action_with_an_error` |
 | Nested `expand$` and `$?*name*` | If an operand of a call or fact query is expanded, CLIPS expands those nested in its other operands, condition and actions once, before it runs; Ferric expands them each time their own call runs. | `stdlib/546_gap_nested_sequence` |
 | Fact queries with an empty expansion | CLIPS takes a template for a condition that expands to nothing, and drops a member whose templates do; Ferric finds no fact. | `queries/546_gap_empty_sequence_in_a_query` |
-| Ordered facts in several modules | In CLIPS each module that names an ordered relation without importing it has one of its own; Ferric has one relation for all modules. | `modules/525_gap_fact_of_another_module`, `modules/525_gap_one_name_in_two_modules`, `modules/525_gap_initial_fact_is_not_imported` |
 
 One CLIPS-valid form is rejected at load instead of running differently: more
 than four nested quantifiers (see
@@ -184,11 +182,12 @@ is not, because it is in a module whose constructs are not imported, a fact of
 that name is an ordered one.
 
 As in CLIPS, neither a relation nor a deftemplate can be named `and`, `or`, `not`,
-`test`, `exists`, `forall`, `logical` or `object` (`[PATTERN1]`), and an ordered
-relation has no module: `(assert (MAIN::item 9))` is refused in facts and patterns
-(`[MODULDEF1]`). Both errors reject the construct and stop `load-facts`, while
-[`assert-string`](#dynamic-source-randomness-and-time) prints the notice and
-returns `FALSE`. The same goes for the qualified name of a deftemplate that the
+`test`, `exists`, `forall`, `logical` or `object` (`[PATTERN1]`), and the relation of
+an ordered fact takes no module qualifier: `(assert (MAIN::item 9))` is refused in
+facts and patterns (`[MODULDEF1]`). Which module's relation is meant follows from
+[Facts and Modules](#facts-and-modules). Both errors reject the construct and stop
+`load-facts`, while [`assert-string`](#dynamic-source-randomness-and-time) prints the
+notice and returns `FALSE`. The same goes for the qualified name of a deftemplate that the
 module cannot see, except that the error for a construct or a fact file says so
 instead of `[MODULDEF1]`.
 
@@ -266,7 +265,8 @@ creates no new fact ID, RETE token, activation, or existential support.
 
 Structural equality is defined as follows:
 
-- Ordered facts compare their relation and every positional field.
+- Ordered facts compare their relation and every positional field. Relations of one
+  name in two modules are different.
 - Template facts compare their template identity and every slot value in the
   template's canonical slot order.
 - Nested multifields compare recursively. Floats compare by IEEE-754 bit
@@ -322,16 +322,18 @@ later.
 
 On `(reset)`, Ferric evaluates the [defglobal initializers](#reset-behavior),
 then asserts the protected `(initial-fact)` and then the registered `deffacts`,
-the same order as CLIPS. The fact supports explicit `(initial-fact)` patterns;
-rules with no patterns or a leading negation match without it. Host fact queries
-do not return it, and it cannot be retracted, modified, or duplicated, except
-that `(retract *)` removes it with every other fact until the next reset, as in
-CLIPS. Its fact index is 0, or higher after facts that defglobal initializers
-assert, and, as for CLIPS's slotless `initial-fact` deftemplate, `fact-slot-names` and
-`deftemplate-slot-names` of it are `()`. A pattern or fact that gives it a field,
-such as `(initial-fact 1)`, is therefore rejected. An `initial-fact` the host
-asserts through the engine API is an ordinary user fact with an ordinary index;
-CLIPS gives it index 0.
+the same order as CLIPS. The fact supports explicit `(initial-fact)` patterns in
+`MAIN` and in modules that import `initial-fact` from it; rules with no patterns or a
+leading negation match without it. Host fact queries do not return it, and it cannot
+be retracted, modified, or duplicated, except that `(retract *)` removes it with every
+other fact until the next reset, as in CLIPS. Its fact index is 0, or higher after
+facts that defglobal initializers assert, and, as for CLIPS's slotless `initial-fact`
+deftemplate, `fact-slot-names` and `deftemplate-slot-names` of it are `()`. A pattern
+or fact that gives it a field, such as `(initial-fact 1)`, is therefore rejected. In a
+module that does not import it, the name is free for an
+[ordered relation or deftemplate](#facts-and-modules) of that module, without these
+rules. An `initial-fact` the host asserts through the engine API as a relation of
+`MAIN` is an ordinary user fact with an ordinary index; CLIPS gives it index 0.
 
 ### Behavioral Notes
 
@@ -704,10 +706,10 @@ reject the construct; they never silently become salience zero.
 
 `do-for-fact`, `do-for-all-facts` and `delayed-do-for-all-facts` work in RHS
 actions, expressions, deffunctions, and methods. Each member accepts one or
-more restriction expressions naming visible, unqualified deftemplates or
-previously declared ordered relations. A symbol literal resolves at load time;
-other expressions evaluate once when the query starts and must return a symbol
-or a nonempty multifield of symbols. Restrictions evaluate in source order
+more restriction expressions naming unqualified deftemplates or ordered relations
+that the module sees. A symbol literal resolves at load time; other expressions
+evaluate once when the query starts and must return a symbol or a nonempty
+multifield of symbols. Restrictions evaluate in source order
 before traversal, including for an empty query or an early `any-factp` result.
 Alternatives retain their order and duplicates. Each alternative visits live
 facts in assertion order, with the last member varying fastest. An immediate
@@ -1218,14 +1220,10 @@ introspection functions remain unsupported.
 ### Behavioral Notes
 
 - Templates must be defined before use in patterns or assertions. A new
-  explicit template is rejected while existing facts, seed definitions, or
-  constructs depend on an ordered relation with the same local name. Earlier
-  ordered uses in the same load are protected as well. Ordered relations have
-  global identities in Ferric, unlike in CLIPS (see
-  [Facts Are Global](#facts-are-global)), so this guard also applies across modules
-  and to module-qualified spellings, where CLIPS accepts the template if its module
-  does not see the relation; separate already-explicit template identities
-  remain module-scoped. The internal `initial-fact` identity cannot be shadowed.
+  explicit template is rejected while facts, seed definitions or constructs use the
+  ordered relation of that name of the same module, in that module or through an import.
+  Earlier ordered uses in the same load count as well. A relation that the module does
+  not see does not matter, as in CLIPS. `initial-fact` of `MAIN` cannot be replaced.
 - Template names are module-scoped and follow import/export visibility rules.
 - Asserting a template fact with missing slots uses declared defaults.
 - Template facts can be matched with partial slot patterns (unmentioned
@@ -2105,7 +2103,7 @@ nothing behind:
   cannot extend an imported one.
 - A `defmodule` whose imports reach two definitions of a name is rejected as a
   whole. If there are several such names, Ferric may report another one than CLIPS.
-- An ordered relation counts as a deftemplate of each module that uses it in a
+- An ordered relation is a deftemplate of the module that first uses it in a
   pattern or fact without seeing one of that name. After a fact `(p 1)` in the
   importing module B, a pattern `(p ?x)` in A is rejected. Let one module declare
   such relations, by using them before the modules that import them do. A rejected
@@ -2113,7 +2111,8 @@ nothing behind:
   unbound variable is an error only once all is read.
 - Only defining `MAIN` again can import a name that `MAIN` itself has. Neither
   definition can then be replaced. In `MAIN`, the plain name goes on meaning its
-  own one; CLIPS rejects it as ambiguous.
+  own one; CLIPS rejects it as ambiguous, and takes the imported one if a query
+  computes the name.
 - A module cannot define a deffunction named after a defgeneric that it imports
   (`[DFFNXPSR5]`), nor a defgeneric named after a deffunction (`[GENRCPSR4]`). It
   may come to see both in other ways. A call then runs the defgeneric, while
@@ -2174,7 +2173,16 @@ its defglobals included, stays bound to the module that defines it.
 - A rule, deffunction or method body starts in its own module and restores its
   caller's when it ends, whatever it focused, built, loaded or reset.
 - `reset` makes each module current while it evaluates that module's defglobal
-  initializers, and again while it asserts that module's `deffacts`.
+  initializers, and again while it asserts that module's `deffacts`, until something in them
+  selects another one. The initial fact is the first of the `deffacts` of `MAIN`.
+- The salience of a rule can leave another module current. The rule and the relations that
+  it names then belong to that module. Two things differ after such a salience. CLIPS removes
+  a rule of that name from the module in which the definition began and keeps one in the new
+  module; Ferric does the reverse. And to find out whether a construct is in use, Ferric looks
+  up the names in the salience in the new module, CLIPS in the first one.
+- A static default of a deftemplate can do the same. CLIPS then defines the deftemplate, and
+  the relations that later defaults name, in the new module. Ferric defines them where the
+  definition began.
 - A condition does not change the current module. While it is matched, that is
   the module of the rule, callable or `deffacts` that changed the fact.
 
@@ -2190,15 +2198,11 @@ public name index and make snapshots invalid. This is an explicit module support
 limitation, not a claim of CLIPS equivalence. Existing qualified identities and
 same-module unused-template replacement retain their behavior.
 
-### Facts Are Global
+### Facts and Modules
 
-All facts are in one working memory. A template fact belongs to its deftemplate, so
-that only modules that see the deftemplate can match it. An ordered fact belongs to
-the name of its relation alone, whichever modules use it, and there Ferric differs
-from CLIPS.
-
-In CLIPS 6.30 an ordered relation is an implied deftemplate of the module that first
-names it in a pattern or fact. Another module sees it only through an import, and
+All facts are in one working memory, but a module sees only those whose deftemplate or
+ordered relation it sees. As in CLIPS, an ordered relation belongs to the module that
+first names it in a pattern or fact. Another module sees it only through an import, and
 otherwise gets a relation of its own with that name, which has other facts:
 
 ```clp
@@ -2210,21 +2214,20 @@ otherwise gets a relation of its own with that name, which has other facts:
 (defrule B::rb (p ?x) => (printout t "B sees " ?x crlf))
 ```
 
-After `(reset) (focus A B) (run)`, CLIPS prints `A sees a` and `B sees b`. In Ferric
-the modules share the facts, so that each rule fires for both. Likewise, a fact that
-one module has asserted is a duplicate for the other, and queries, `(facts A)` and
-`save-facts` include the facts of both. `initial-fact` belongs to `MAIN`: a pattern
-`(initial-fact)` in a module that does not import it matches the initial fact in
-Ferric, but not in CLIPS. A rule without patterns fires in both.
+After `(reset) (focus A B) (run)`, this prints `A sees a` and `B sees b`. A fact of one
+relation is no duplicate of the same fact of the other, and queries, `(facts A)` and
+`save-facts` find only facts of deftemplates and relations that the module sees.
 
-A `deffacts` without a module in its name and a top-level `assert` use the relations of
-the [current module](#current-module): after `(defmodule A)` those of A, even if the
-facts are meant for rules of `MAIN`, which CLIPS then does not fire.
-
-The difference does not matter if no two modules have an ordered relation of one name:
-
-- To share a relation, name it first in one module that exports it, and import it in
-  the others. That module can be `MAIN`:
+- A name in a rule, function or `deffacts` means what the module of that construct sees,
+  whichever module is current. A `deffacts` without a module in its name and a top-level
+  `assert` belong to the [current module](#current-module): after `(defmodule A)`, that is
+  A, even if the facts are meant for rules of `MAIN`. Write `(deffacts MAIN::start ...)`
+  for those.
+- `initial-fact` belongs to `MAIN`. A pattern `(initial-fact)` matches the initial fact
+  only in `MAIN` and in modules that import it. A rule without patterns fires in any
+  module.
+- To share a relation, name it first in a module that exports it, and import it in the
+  others:
 
   ```clp
   (defmodule MAIN (export deftemplate ?ALL))
@@ -2233,13 +2236,12 @@ The difference does not matter if no two modules have an ordered relation of one
   (defrule WORK::run (task ?x) => (printout t "task " ?x crlf))
   ```
 
-- To keep relations apart, give them different names, such as `a-p` and `b-p`.
+  An import by name, such as `(import MAIN deftemplate task)`, needs the relation to exist
+  by then. A function that is never called can declare several:
+  `(deffunction MAIN::relations () (assert (task) (done)))`.
 
-Ferric notes the modules that use a relation as CLIPS does, and rejects the same
-conflicts with an import (see [Export/Import](#exportimport)).
-`(get-deftemplate-list *)` after a run therefore shows whether a program is affected: it
-then lists an ordered relation for two modules, as `A::p` and `B::p` for the first one
-above.
+`(get-deftemplate-list *)` lists each relation with its module. One that two modules have
+by mistake appears twice, as `A::p` and `B::p`.
 
 ---
 
@@ -2610,7 +2612,7 @@ notices, and the call returns FALSE.
 Ordered relation declarations remain available to introspection after their
 last fact is retracted and across reset. Parsing an assertion in `eval` or
 `assert-string` source declares its relation even when the assertion does not
-run, as loading source does. The built-in `initial-fact` is a deftemplate
+run, as loading source does. The built-in `initial-fact` of `MAIN` is a deftemplate
 without slots, not an ordered relation. Querying a dynamic default evaluates
 its expression, including side effects, and returns its value without checking
 the slot's constraints or shape: a void or multifield result of a single-field
@@ -2824,6 +2826,9 @@ identity; use an engine snapshot when identity must survive persistence.
 including at the REPL. Fact files contain literal facts with real template and
 slot names, without an `assert` wrapper. Saving defaults to `local`; use
 `(save-facts "facts.fct" visible template-name ...)` to select visible templates.
+`local` saves the facts of deftemplates and relations that belong to the current
+module, `visible` also those that it imports. With `local`, a name may have a module,
+`A::p`, but selects facts only if A is current.
 The templates must already exist when loading their facts. A file that cannot
 be opened, a symbol `save-facts` mode other than `local` or `visible`, and a
 template selector that is not a symbol or names no matching template return

@@ -19,7 +19,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 
 use crate::alpha::{AlphaEntryType, AlphaMemoryId};
-use crate::fact::{TemplateId, Timestamp};
+use crate::fact::{Relation, TemplateId, Timestamp};
 use crate::sequence::SequencePattern;
 use crate::symbol::Symbol;
 use crate::token::NodeId;
@@ -77,6 +77,8 @@ pub enum ExpressionToken {
     List(usize),
     /// A template that a query names.
     Template(TemplateId),
+    /// A relation that a query names.
+    Relation(Relation),
     /// The constraint `1` or `~1` on a field with a fixed position.
     FieldConstant {
         field: FieldAccess,
@@ -104,7 +106,7 @@ mod stored {
     use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
     use serde::ser::{Serialize, Serializer};
 
-    use super::{AtomKey, ExpressionToken, FieldAccess};
+    use super::{AtomKey, ExpressionToken, FieldAccess, Relation};
 
     impl Serialize for FieldAccess {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -134,6 +136,9 @@ mod stored {
                 } => (7, function, arguments).serialize(serializer),
                 Self::List(items) => (8, items).serialize(serializer),
                 Self::Template(template) => (9, template).serialize(serializer),
+                Self::Relation(Relation { name, module }) => {
+                    (14, name, module).serialize(serializer)
+                }
                 Self::FieldConstant {
                     field,
                     constant,
@@ -235,6 +240,10 @@ mod stored {
                         },
                         8 => ExpressionToken::List(parts.next()?),
                         9 => ExpressionToken::Template(parts.next()?),
+                        14 => ExpressionToken::Relation(Relation {
+                            name: parts.next()?,
+                            module: parts.next()?,
+                        }),
                         10 => ExpressionToken::FieldConstant {
                             field: parts.next()?,
                             constant: parts.next()?,
@@ -437,10 +446,11 @@ impl ExpressionKey {
         })
     }
 
-    /// The templates that queries in the expression name.
-    pub(crate) fn templates(&self) -> impl Iterator<Item = TemplateId> + '_ {
+    /// The templates and relations that queries in the expression name.
+    pub(crate) fn queried(&self) -> impl Iterator<Item = AlphaEntryType> + '_ {
         self.0.iter().filter_map(|token| match token {
-            ExpressionToken::Template(template) => Some(*template),
+            ExpressionToken::Template(template) => Some(AlphaEntryType::Template(*template)),
+            ExpressionToken::Relation(relation) => Some(AlphaEntryType::OrderedRelation(*relation)),
             _ => None,
         })
     }
@@ -725,7 +735,7 @@ impl PatternNetwork {
             nodes => nodes,
         };
         let last = &nodes[nodes.len() - 1];
-        let mut parent = TreeParent::Relation(relation.clone());
+        let mut parent = TreeParent::Relation(*relation);
         let mut steps = Vec::with_capacity(nodes.len());
         for key in nodes {
             let mut key = key.clone();
@@ -911,10 +921,12 @@ impl PatternNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::ModuleId;
     use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
+    use crate::symbol::SymbolId;
 
     const RELATION: AlphaEntryType =
-        AlphaEntryType::OrderedRelation(Symbol(crate::symbol::SymbolId::Ascii(0)));
+        AlphaEntryType::OrderedRelation(Relation::of_main(Symbol(SymbolId::Ascii(0))));
 
     fn constant(value: i64) -> ExpressionKey {
         ExpressionKey::new(ExpressionToken::Constant(AtomKey::Integer(value)))
@@ -977,6 +989,36 @@ mod tests {
 
         let template = AlphaEntryType::Template(TemplateId::default());
         assert_ne!(network.place_pattern(&template, &any, &[]), plain);
+    }
+
+    #[test]
+    fn a_relation_differs_from_one_of_its_name_in_another_module() {
+        let name = Symbol(SymbolId::Ascii(1));
+        let main = Relation::of_main(name);
+        let other = Relation {
+            module: ModuleId(1),
+            ..main
+        };
+        let test = |token| path(vec![key(1, vec![ExpressionKey::new(token)])]);
+        let queries = |relation| test(ExpressionToken::Relation(relation));
+        let mut network = PatternNetwork::default();
+        let mut place = |entry, path| network.place_pattern(&entry, &path, &[]);
+        let node = place(RELATION, queries(main));
+        assert_eq!(place(RELATION, queries(main)), node);
+        assert_ne!(place(RELATION, queries(other)), node);
+        let symbol = AtomKey::Symbol(name);
+        assert_ne!(
+            place(RELATION, test(ExpressionToken::Constant(symbol))),
+            node
+        );
+
+        let entries = [main, other].map(AlphaEntryType::OrderedRelation);
+        let nodes = entries.map(|entry| place(entry, path(vec![key(1, vec![])])));
+        assert_ne!(nodes[0], nodes[1]);
+
+        let query = [main, other].map(ExpressionToken::Relation);
+        let query = ExpressionKey::list(query.map(ExpressionKey::new).into());
+        assert_eq!(query.queried().collect::<Vec<_>>(), entries);
     }
 
     #[test]

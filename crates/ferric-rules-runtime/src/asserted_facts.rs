@@ -1,8 +1,8 @@
 //! What CLIPS checks of the facts that the expressions of a construct assert.
 //!
 //! **Relations.** CLIPS refuses every module qualifier there. Ferric accepts one
-//! that names a deftemplate. An ordered relation has no module, so that no rule
-//! could match a fact named `M::r`.
+//! that names a deftemplate, but none for an ordered relation, which is always the
+//! one that the module of the construct sees.
 //!
 //! The relation `initial-fact` of MAIN is a deftemplate without slots in CLIPS.
 //! Ferric keeps it as an ordered relation, but accepts no field either.

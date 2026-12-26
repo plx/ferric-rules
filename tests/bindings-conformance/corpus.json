@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "suite_version": "1.9.0",
+  "suite_version": "1.10.0",
   "bindings": ["rust", "c", "go", "node", "python", "swift"],
   "cases": [
     {
@@ -241,6 +241,34 @@
         "count_after_retract": 0,
         "ordered_snapshot_retained": true,
         "template_snapshot_retained": true
+      }
+    },
+    {
+      "id": "fact.relation-modules",
+      "semantic": "fact.relation_modules",
+      "canonical": {
+        "asserted": {
+          "item": "invalid",
+          "A::item": "accepted",
+          "fresh": "accepted",
+          "B::fresh": "accepted",
+          "A::shared": "invalid",
+          "MAIN::shared": "accepted",
+          "MAIN::record": "invalid",
+          "NONE::item": "not_found"
+        },
+        "found": {
+          "item": 3,
+          "A::item": 2,
+          "B::item": 1,
+          "MAIN::item": 0,
+          "A::shared": 0,
+          "fresh": 2,
+          "MAIN::fresh": 1,
+          "NONE::item": 0
+        },
+        "output": "A 7\nA a\nB b\n",
+        "relation": "item"
       }
     },
     {

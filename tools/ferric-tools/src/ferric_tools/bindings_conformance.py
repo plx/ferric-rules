@@ -40,6 +40,7 @@ REQUIRED_SEMANTICS = (
     "error.compile",
     "error.runtime",
     "fact.lifecycle",
+    "fact.relation_modules",
     "execution.run",
     "execution.halt",
     "execution.host_halt",

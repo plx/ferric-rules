@@ -13,12 +13,11 @@ use smallvec::SmallVec;
 use crate::beta::RuleId;
 use crate::binding::ValueRef;
 use crate::comparison::{non_number, Comparison, ComparisonError, TestOutcome};
-use crate::fact::{fields_hash, value_hash, Fact, FactBase, FactId, TemplateId};
+use crate::fact::{fields_hash, value_hash, Fact, FactBase, FactId, Relation, TemplateId};
 use crate::pattern_walk::{WalkOwner, WalkPlan, WalkTree};
 use crate::rete::INDEX_SCAN_THRESHOLD;
 use crate::sequence::SequenceSource;
 use crate::split_attempts::{SplitAttempts, UNLIMITED};
-use crate::symbol::Symbol;
 use crate::token::NodeId;
 use crate::tracing_support::ferric_span;
 use crate::value::{AtomKey, Value};
@@ -69,11 +68,11 @@ impl From<SlotIndex> for IndexedField {
 }
 
 /// Alpha entry type: identifies facts by their type (template or ordered relation).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlphaEntryType {
     Template(TemplateId),
-    OrderedRelation(Symbol),
+    OrderedRelation(Relation),
 }
 
 impl AlphaEntryType {
@@ -799,7 +798,7 @@ impl AlphaNetwork {
         self.next_node_id += 1;
 
         let node = AlphaNode::Entry {
-            entry_type: entry_type.clone(),
+            entry_type,
             children: Vec::new(),
             memory: None,
         };
@@ -906,7 +905,7 @@ impl AlphaNetwork {
         }
         let tree = Arc::new(tree);
         if among.is_none() {
-            self.walks.insert(entry_type.clone(), Arc::clone(&tree));
+            self.walks.insert(*entry_type, Arc::clone(&tree));
         }
         tree
     }
@@ -1441,7 +1440,7 @@ where
 mod tests {
     use super::*;
     use crate::comparison::ComparisonOp;
-    use crate::fact::OrderedFact;
+    use crate::fact::{ModuleId, OrderedFact};
     use crate::string::FerricString;
     use crate::symbol::SymbolTable;
     use crate::StringEncoding;
@@ -1471,7 +1470,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let fact_id = fact_base.assert_ordered(rel, smallvec![Value::Integer(42)]);
         let fact = fact_base.get(fact_id).unwrap();
 
@@ -1487,7 +1486,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let fact_id = fact_base.assert_ordered(rel, smallvec![Value::Integer(42)]);
         let fact = fact_base.get(fact_id).unwrap();
 
@@ -1505,7 +1504,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let fact_id = fact_base.assert_ordered(rel, smallvec![Value::Integer(42)]);
         let fact = fact_base.get(fact_id).unwrap();
 
@@ -1529,7 +1528,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let fact_id1 = fact_base.assert_ordered(rel, smallvec![Value::Integer(42)]);
         let fact_id2 = fact_base.assert_ordered(rel, smallvec![Value::Integer(99)]);
 
@@ -1557,7 +1556,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         // Request index first
         mem.request_index(SlotIndex::Ordered(0), &fact_base);
@@ -1599,10 +1598,10 @@ mod tests {
     fn alpha_network_create_entry_node() {
         let mut network = AlphaNetwork::new();
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         let entry_type = AlphaEntryType::OrderedRelation(rel);
-        let node_id = network.create_entry_node(entry_type.clone());
+        let node_id = network.create_entry_node(entry_type);
 
         assert!(network.get_node(node_id).is_some());
         assert_eq!(network.entry_nodes.get(&entry_type), Some(&node_id));
@@ -1612,20 +1611,41 @@ mod tests {
     fn alpha_network_create_entry_node_is_idempotent() {
         let mut network = AlphaNetwork::new();
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         let entry_type = AlphaEntryType::OrderedRelation(rel);
-        let node_id1 = network.create_entry_node(entry_type.clone());
+        let node_id1 = network.create_entry_node(entry_type);
         let node_id2 = network.create_entry_node(entry_type);
 
         assert_eq!(node_id1, node_id2);
     }
 
     #[test]
+    fn relations_of_one_name_in_two_modules_have_separate_entries() {
+        let main = Relation::intern(&mut SymbolTable::new(), "test");
+        let other = Relation {
+            module: ModuleId(1),
+            ..main
+        };
+        let mut network = AlphaNetwork::new();
+        let memories = [main, other].map(|relation| {
+            let entry = network.create_entry_node(AlphaEntryType::OrderedRelation(relation));
+            network.create_memory(entry)
+        });
+        assert_ne!(memories[0], memories[1]);
+        let mut facts = FactBase::new();
+        for (relation, memory) in [main, other].into_iter().zip(memories) {
+            let id = facts.assert_ordered(relation, smallvec![]);
+            let accepted = network.assert_fact(id, &facts.get(id).unwrap().fact);
+            assert_eq!(accepted.as_slice(), [memory]);
+        }
+    }
+
+    #[test]
     fn alpha_network_create_constant_test() {
         let mut network = AlphaNetwork::new();
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         let entry_type = AlphaEntryType::OrderedRelation(rel);
         let entry_node = network.create_entry_node(entry_type);
@@ -1654,9 +1674,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table
-            .intern_symbol("person", StringEncoding::Ascii)
-            .unwrap();
+        let rel = Relation::intern(&mut table, "person");
         let entry_type = AlphaEntryType::OrderedRelation(rel);
 
         let entry_node = network.create_entry_node(entry_type);
@@ -1680,9 +1698,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table
-            .intern_symbol("person", StringEncoding::Ascii)
-            .unwrap();
+        let rel = Relation::intern(&mut table, "person");
         let entry_type = AlphaEntryType::OrderedRelation(rel);
 
         let entry_node = network.create_entry_node(entry_type);
@@ -1721,9 +1737,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table
-            .intern_symbol("person", StringEncoding::Ascii)
-            .unwrap();
+        let rel = Relation::intern(&mut table, "person");
         let fact_id = fact_base.assert_ordered(rel, smallvec![Value::Integer(42)]);
         let fact = fact_base.get(fact_id).unwrap();
 
@@ -1738,9 +1752,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table
-            .intern_symbol("person", StringEncoding::Ascii)
-            .unwrap();
+        let rel = Relation::intern(&mut table, "person");
         let entry_type = AlphaEntryType::OrderedRelation(rel);
 
         let entry_node = network.create_entry_node(entry_type);
@@ -1766,9 +1778,7 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = SymbolTable::new();
 
-        let rel = table
-            .intern_symbol("person", StringEncoding::Ascii)
-            .unwrap();
+        let rel = Relation::intern(&mut table, "person");
         let entry_type = AlphaEntryType::OrderedRelation(rel);
 
         let entry_node = network.create_entry_node(entry_type);
@@ -1811,7 +1821,7 @@ mod tests {
     #[test]
     fn get_slot_value_ordered_fact() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(42), Value::Integer(99)],
@@ -1854,7 +1864,7 @@ mod tests {
     #[test]
     fn get_slot_value_mismatched_slot_type_returns_none() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(42)],
@@ -1870,7 +1880,7 @@ mod tests {
     #[test]
     fn ordered_field_count_tests_enforce_exact_and_minimum_cardinality() {
         let mut table = SymbolTable::new();
-        let relation = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let relation = Relation::intern(&mut table, "test");
         for field_count in 0..=3 {
             let fact = Fact::Ordered(OrderedFact {
                 relation,
@@ -1914,7 +1924,7 @@ mod tests {
     #[test]
     fn field_disjunction_preserves_conjunctions_and_requires_existing_fields() {
         let mut table = SymbolTable::new();
-        let relation = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let relation = Relation::intern(&mut table, "test");
         let field = |test_type| ConstantTest {
             slot: SlotIndex::Ordered(0),
             test_type,
@@ -1955,7 +1965,7 @@ mod tests {
     #[test]
     fn constant_test_equal_passes() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(42)],
@@ -1973,7 +1983,7 @@ mod tests {
     #[test]
     fn constant_test_equal_fails() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(99)],
@@ -1991,7 +2001,7 @@ mod tests {
     #[test]
     fn constant_test_not_equal_passes() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(99)],
@@ -2009,7 +2019,7 @@ mod tests {
     #[test]
     fn constant_test_not_equal_fails() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(42)],
@@ -2027,7 +2037,7 @@ mod tests {
     #[test]
     fn constant_test_on_void_fails() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Void],
@@ -2046,7 +2056,7 @@ mod tests {
     #[test]
     fn constant_test_on_string() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let s = FerricString::new("hello", StringEncoding::Ascii).unwrap();
         let ordered = OrderedFact {
             relation: rel,
@@ -2065,7 +2075,7 @@ mod tests {
     #[test]
     fn constant_test_equal_slot_passes() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("pair", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "pair");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(7), Value::Integer(7)],
@@ -2083,7 +2093,7 @@ mod tests {
     #[test]
     fn constant_test_not_equal_slot_passes() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("pair", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "pair");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(7), Value::Integer(8)],
@@ -2101,7 +2111,7 @@ mod tests {
     #[test]
     fn constant_test_equal_slot_offset_passes() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("pair", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "pair");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(7), Value::Integer(8)],
@@ -2119,7 +2129,7 @@ mod tests {
     #[test]
     fn constant_test_greater_than_slot_offset_passes() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("pair", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "pair");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(10), Value::Integer(8)],
@@ -2139,7 +2149,7 @@ mod tests {
     #[test]
     fn constant_test_not_equal_slot_offset_follows_neq_and_plus() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("pair", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "pair");
         let word = table.intern_symbol("abc", StringEncoding::Ascii).unwrap();
         let passes = |first: Value, second: Value| {
             let fact = Fact::Ordered(OrderedFact {
@@ -2166,7 +2176,7 @@ mod tests {
     #[test]
     fn constant_test_greater_than_numeric_passes() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let ordered = OrderedFact {
             relation: rel,
             fields: smallvec![Value::Integer(7)],
@@ -2184,7 +2194,7 @@ mod tests {
     #[test]
     fn constant_test_less_or_equal_numeric_fails_on_non_numeric() {
         let mut table = SymbolTable::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let sym = table.intern_symbol("alpha", StringEncoding::Ascii).unwrap();
         let ordered = OrderedFact {
             relation: rel,
@@ -2205,7 +2215,6 @@ mod tests {
 mod proptests {
     use super::*;
     use crate::symbol::SymbolTable;
-    use crate::StringEncoding;
     use proptest::prelude::*;
     use smallvec::smallvec;
 
@@ -2216,7 +2225,7 @@ mod proptests {
             let mut fact_base = FactBase::new();
             let mut table = SymbolTable::new();
 
-            let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+            let rel = Relation::intern(&mut table, "test");
             let mut fact_ids = Vec::new();
 
             // Insert N facts
@@ -2245,7 +2254,7 @@ mod proptests {
             let mut fact_base = FactBase::new();
             let mut table = SymbolTable::new();
 
-            let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+            let rel = Relation::intern(&mut table, "test");
             let entry_type = AlphaEntryType::OrderedRelation(rel);
 
             let entry_node = network.create_entry_node(entry_type);

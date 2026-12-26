@@ -83,6 +83,7 @@ Must include:
   (`B-010`, `B-011`), including every sync ID-taking API.
 - Opaque fact-address output and its rejection as input (`B-012`).
 - The JSON form of the value classes (`B-013`).
+- Relation names in programs with several modules (`B-014`).
 - Run semantics including `limit` behavior (`D-006` sync side, `N-01`).
 - Fresh-run state semantics for `run(0)`, including clearing a prior halt
   request and action diagnostics (`D-006`, `N-08`).
@@ -108,6 +109,7 @@ Must include:
   fresh. D-005 covers cancellation between chunks without a synthetic native
   halt.
 - Error payload and reconstruction correctness (`C-001` to `C-005`).
+- Relation names in programs with several modules (`B-014`).
 - `FactId` structured-clone response/request round-trip (`D-008`).
 - Failed `EngineHandle.create()` ownership (`D-010`), including:
   - a timeout-guarded real invalid-source subprocess that catches the

@@ -1,7 +1,7 @@
 //! Definitions that make a module see one name twice (CSTRCPSR3). Which programs
 //! CLIPS 6.30 rejects is covered by the `528_*` corpus cases.
 
-use ferric_rules_runtime::{Engine, EngineConfig, RunLimit};
+use ferric_rules_runtime::{Engine, EngineConfig, EngineError, RunLimit};
 
 fn engine(source: &str) -> Engine {
     let mut engine = Engine::new(EngineConfig::default());
@@ -184,7 +184,7 @@ fn a_function_that_waits_for_another_can_be_imported_by_name() {
 }
 
 #[test]
-fn modules_that_do_not_see_each_other_share_the_facts_of_a_relation() {
+fn modules_that_do_not_see_each_other_have_a_relation_each() {
     let mut engine = engine(
         "(defmodule A) (deffacts A::d (p 1))
          (defmodule B) (defrule B::r (declare (auto-focus TRUE)) (p ?x) => (printout t ?x))",
@@ -196,15 +196,18 @@ fn modules_that_do_not_see_each_other_share_the_facts_of_a_relation() {
     engine.clear_output_channel("t");
     engine.reset().unwrap();
     engine.run(RunLimit::Unlimited).unwrap();
-    assert_eq!(engine.get_output("t"), Some("1"));
-    for module in ["A", "B"] {
+    assert_eq!(engine.get_output("t"), None);
+    for (module, facts) in [("A", "f-1     (p 1)\nFor a total of 1 fact.\n"), ("B", "")] {
         engine
             .eval_str(&format!("(set-current-module {module})"))
             .unwrap();
         engine.clear_output_channel("t");
         engine.eval_str("(facts)").unwrap();
-        let listed = engine.get_output("t").unwrap_or_default();
-        assert!(listed.contains("(p 1)"), "{module}: {listed}");
+        assert_eq!(
+            engine.get_output("t").unwrap_or_default(),
+            facts,
+            "{module}"
+        );
     }
 }
 
@@ -215,9 +218,25 @@ fn a_host_assertion_declares_only_a_new_relation() {
          (defmodule B (import A ?ALL)) (deffacts B::d (p 1))",
     );
     engine.load_str("(deffunction A::here () 1)").unwrap();
-    // `p` has a declaration, so a fact from the host needs none in A.
-    engine.assert_ordered("p", vec![2_i64]).unwrap();
-    engine.assert_ordered("q", vec![2_i64]).unwrap();
+    // `p` belongs to B, which A does not see. B would see one of A beside it.
+    for (relation, expected) in [
+        (
+            "p",
+            "relation `p` belongs to module `B` and is not visible from module `A`; use `B::p`",
+        ),
+        (
+            "A::p",
+            "[CSTRCPSR3] Cannot define implied deftemplate p because of an import/export conflict.",
+        ),
+    ] {
+        let error = engine.assert_ordered(relation, 2_i64).unwrap_err();
+        assert!(
+            matches!(&error, EngineError::InvalidHostValue(message) if message == expected),
+            "{error}"
+        );
+    }
+    engine.assert_ordered("B::p", 2_i64).unwrap();
+    engine.assert_ordered("q", 2_i64).unwrap();
     assert_eq!(
         print(&mut engine, "(get-deftemplate-list *)"),
         "(MAIN::initial-fact A::q B::p)"
@@ -477,6 +496,7 @@ fn a_construct_with_a_syntax_error_declares_the_relations_before_it() {
         ("(defrule r (test (or (assert (a 1)) (switch 1 x (assert (b 1))))) (c 1) =>)", "a"),
         ("(defrule r (declare (salience (progn (assert (a 1)) ()))) (b 1) =>)", "a"),
         ("(defrule r (declare (salience (nofun))) (a 1) => (if))", ""),
+        ("(defrule HID::r (declare (salience (progn (set-current-module MAIN) 1))) (a 1) => (if))", "a"),
         ("(deffunction f () (if (assert (a 1)) (assert (b 1))))", "a"),
         ("(deffunction f () (if (assert (a 1)) then (assert (b 1)) () (assert (c 1))))", "a b"),
         ("(deffunction f () (while (assert (a 1))))", "a"),

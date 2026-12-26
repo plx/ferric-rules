@@ -145,7 +145,7 @@ broadcast use {
     vstd::iset::group_iset_lemmas,
 };
 
-/// `FactId` (crates/ferric-rules-core/src/fact.rs:174, a SlotMap key).
+/// `FactId` (crates/ferric-rules-core/src/fact.rs:81, a SlotMap key).
 pub type FactId = nat;
 
 /// `TokenId` (crates/ferric-rules-core/src/token.rs:22, a SlotMap key).
@@ -164,7 +164,7 @@ pub struct Net<V> {
     pub alpha_of: spec_fn(nat) -> nat,
     /// Whether the constant-test path into the alpha memory of pattern node `a`
     /// accepts a fact with this id and data (`AlphaNetwork::assert_fact`,
-    /// crates/ferric-rules-core/src/alpha.rs:1074). Production tests the data only;
+    /// crates/ferric-rules-core/src/alpha.rs:1073). Production tests the data only;
     /// the proofs use the id for a fact that a node does not see yet.
     pub alpha: spec_fn(nat, FactId, V) -> bool,
     /// `evaluate_join(fact, Some(parent), tests)` of join `k`
@@ -502,7 +502,7 @@ pub open spec fn enter_patterns<V>(
 }
 
 /// The pattern nodes whose alpha memory accepts fact `f` with data `v`
-/// (`AlphaNetwork::assert_fact`, crates/ferric-rules-core/src/alpha.rs:1074, then
+/// (`AlphaNetwork::assert_fact`, crates/ferric-rules-core/src/alpha.rs:1073, then
 /// `ReteNetwork::pattern_nodes`, crates/ferric-rules-core/src/rete.rs:830).
 pub open spec fn accepting<V>(net: Net<V>, f: FactId, v: V) -> Set<nat> {
     net.alphas.filter(|a: nat| (net.alpha)(a, f, v))
@@ -511,7 +511,7 @@ pub open spec fn accepting<V>(net: Net<V>, f: FactId, v: V) -> Set<nat> {
 /// Models `NetworkDrive::assert_fact` (crates/ferric-rules-core/src/rete.rs:1130)
 /// for a chain of joins without sequence patterns. `s.wm` already holds `f` (the
 /// engine inserts the fact into the `FactBase` first:
-/// crates/ferric-rules-runtime/src/engine.rs:686). The order among the pattern
+/// crates/ferric-rules-runtime/src/engine.rs:677). The order among the pattern
 /// nodes is a scheduler choice (any order is covered, including production's).
 pub open spec fn assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) -> St<V> {
     let ps = (sc.ord)(s.clock, accepting(net, f, s.wm[f]));
@@ -607,7 +607,7 @@ pub open spec fn blocked_after<V>(
 /// drive receives the removed fact): steps 1-3 (tokens
 /// containing the fact, retraction roots, cascades), removal of each removed
 /// token from its owner's beta memory (`remove_indexed`, rete/retract.rs:334), and
-/// `AlphaNetwork::retract_fact` (alpha.rs:1100; removing `f` from a memory
+/// `AlphaNetwork::retract_fact` (alpha.rs:1099; removing `f` from a memory
 /// that does not hold it is a no-op).
 ///
 /// With a negative node: the cascades also remove the pass-throughs of
@@ -3029,7 +3029,7 @@ pub enum Op<V> {
 /// One engine operation. An assertion carries a fresh fact id (`FactBase`
 /// issues SlotMap keys; an id already present is treated as a no-op, which
 /// the engine never issues); retracting an absent id is rejected by the
-/// engine (`EngineError::FactNotFound`, engine.rs:1161-1183), modelled as a
+/// engine (`EngineError::FactNotFound`, engine.rs:1234-1256), modelled as a
 /// no-op.
 pub open spec fn step<V>(net: Net<V>, sc: Sched, s: St<V>, op: Op<V>) -> St<V> {
     match op {

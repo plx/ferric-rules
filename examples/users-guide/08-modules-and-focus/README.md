@@ -15,8 +15,8 @@ What it shows:
 - The host pre-asserts one `(reading ...)` fact and uses
   `push_focus` to put ALERTS on the bottom of the stack and SENSORS on
   top. Run drains SENSORS first, then continues with ALERTS.
-- Facts are global — both modules see the same fact — but rule eligibility
-  is module-scoped.
+- Both modules see the same fact, because `ALERTS` imports the template from
+  `SENSORS`, but only rules of the focused module fire.
 
 > **Note:** a later module also sees the facts that an earlier one asserts or
 > modifies while it has the focus, so phases can be chained this way.

@@ -61,9 +61,9 @@
 
 use super::*;
 use crate::comparison::ComparisonOp;
-use crate::fact::{OrderedFact, TemplateFact};
+use crate::fact::{ModuleId, OrderedFact, TemplateFact};
 use crate::string::FerricString;
-use crate::symbol::{InstanceName, SymbolId};
+use crate::symbol::{InstanceName, Symbol, SymbolId};
 use crate::value::{ExternalAddress, ExternalTypeId, FactAddress, Multifield};
 
 // ---------------------------------------------------------------------------
@@ -210,8 +210,8 @@ fn template_id(index: u32) -> TemplateId {
     TemplateId::from(slotmap::KeyData::from_ffi(u64::from(index)))
 }
 
-fn relation(index: u32) -> Symbol {
-    Symbol(SymbolId::Ascii(index))
+fn relation(index: u32) -> Relation {
+    Relation::of_main(Symbol(SymbolId::Ascii(index)))
 }
 
 fn ordered_fact(fields: SmallVec<[Value; 8]>) -> Fact {
@@ -925,16 +925,22 @@ fn get_slot_value_is_exact() {
 }
 
 /// Entry-type discrimination: a fact matches an entry type iff the entry type
-/// names the fact's own relation (ordered) or template (template). Ordered
-/// relations and templates never cross-match.
+/// names the fact's own relation (ordered) or template (template). A relation
+/// is its name and its module. Ordered relations and templates never
+/// cross-match.
 #[kani::proof]
 #[kani::unwind(3)]
 fn entry_type_discrimination_is_exact() {
+    let in_module = |module: u32, index: u32| Relation {
+        module: ModuleId(module),
+        ..relation(index)
+    };
     let relation_id: u32 = kani::any_where(|id: &u32| *id <= 1);
+    let module: u32 = kani::any_where(|id: &u32| *id <= 1);
     let template: u32 = kani::any_where(|id: &u32| *id <= 1);
     let fact = if kani::any() {
         Fact::Ordered(OrderedFact {
-            relation: relation(relation_id),
+            relation: in_module(module, relation_id),
             fields: SmallVec::new(),
         })
     } else {
@@ -944,19 +950,30 @@ fn entry_type_discrimination_is_exact() {
         })
     };
     let probe: u32 = kani::any_where(|id: &u32| *id <= 1);
+    let probe_module: u32 = kani::any_where(|id: &u32| *id <= 1);
     let entry = if kani::any() {
-        AlphaEntryType::OrderedRelation(relation(probe))
+        AlphaEntryType::OrderedRelation(in_module(probe_module, probe))
     } else {
         AlphaEntryType::Template(template_id(probe))
     };
     let expected = match (&fact, &entry) {
-        (Fact::Ordered(_), AlphaEntryType::OrderedRelation(rel)) => *rel == relation(relation_id),
+        (Fact::Ordered(_), AlphaEntryType::OrderedRelation(_)) => {
+            relation_id == probe && module == probe_module
+        }
         (Fact::Template(_), AlphaEntryType::Template(id)) => *id == template_id(template),
         _ => false,
     };
     assert_eq!(fact_matches_entry_type(&fact, &entry), expected);
+    let both_ordered = matches!(
+        (&fact, &entry),
+        (Fact::Ordered(_), AlphaEntryType::OrderedRelation(_))
+    );
     std::mem::forget(fact);
     kani::cover!(expected, "match");
+    kani::cover!(
+        both_ordered && relation_id == probe && !expected,
+        "same name, different module"
+    );
     kani::cover!(
         !expected && relation_id == probe && template == probe,
         "same numeric id, different kind"

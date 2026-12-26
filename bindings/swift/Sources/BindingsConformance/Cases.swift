@@ -43,6 +43,7 @@ func observe(_ caseID: String) async throws -> JSON {
   case "error.unsupported-construct": return try await loadError("(defclass Probe (is-a USER))")
   case "error.runtime": return try await staleRetract()
   case "fact.lifecycle": return try await factLifecycle()
+  case "fact.relation-modules": return try await factRelationModules()
   case "execution.run-limits":
     return .object([
       "zero": try await run("run-limits.clp", limit: 0),
@@ -292,6 +293,45 @@ private func factLifecycle() async throws -> JSON {
       "template_snapshot_retained": .bool(
         template == .template(id: templateID, name: "person", slots: ["name": .string("Ada")])
       ),
+    ])
+  }
+}
+
+/// Assert and look up relations by name in a program with several modules.
+private func factRelationModules() async throws -> JSON {
+  try await withEngine(fixture: "relation-modules.clp") { engine in
+    var relation: JSON = .null
+    var asserted: [String: JSON] = [:]
+    for name in [
+      "item", "A::item", "fresh", "B::fresh",
+      "A::shared", "MAIN::shared", "MAIN::record", "NONE::item",
+    ] {
+      do {
+        let id = try await engine.assertFact(name, fields: [.integer(7)])
+        asserted[name] = .string("accepted")
+        let fact = try await engine.facts().first { $0.id == id }
+        if name == "A::item", case .ordered(_, let factRelation, _) = fact {
+          relation = .string(factRelation)
+        }
+      } catch EngineError.native(let code, _) {
+        let outcomes: [Int32: String] = [3: "not_found", 9: "invalid"]
+        asserted[name] = .string(outcomes[code] ?? "other_error")
+      }
+    }
+    var found: [String: JSON] = [:]
+    for name in [
+      "item", "A::item", "B::item", "MAIN::item",
+      "A::shared", "fresh", "MAIN::fresh", "NONE::item",
+    ] {
+      found[name] = .int(try await engine.findFacts(relation: name).count)
+    }
+    _ = try await engine.run()
+    let output = try await engine.output(channel: "t")
+    return .object([
+      "asserted": .object(asserted),
+      "found": .object(found),
+      "output": output.map(JSON.string) ?? .null,
+      "relation": relation,
     ])
   }
 }

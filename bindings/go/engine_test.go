@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/plx/ferric-rules/bindings/go/internal/ffi"
@@ -225,6 +226,42 @@ func TestRetract(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("expected 0 facts after retract, got %d", count)
+	}
+}
+
+func TestRelationNamesSayWhichModule(t *testing.T) {
+	lockThread(t)
+
+	e, err := NewEngine(WithSource(`
+		(defmodule A) (deffacts A::seed (item 0))
+		(defmodule B) (deffacts B::seed (item 0))`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mustClose(t, e)
+
+	if _, err = e.AssertFact("item", 7); !errors.Is(err, ErrInvalidArgument) ||
+		!strings.Contains(err.Error(), "use a qualified name such as `A::item`") {
+		t.Fatalf("AssertFact(item) = %v, want ErrInvalidArgument", err)
+	}
+	if _, err = e.AssertFact("NONE::item", 7); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("AssertFact(NONE::item) = %v, want ErrNotFound", err)
+	}
+	id, err := e.AssertFact("A::item", 7)
+	mustNoError(t, err)
+	fact, err := e.GetFact(id)
+	mustNoError(t, err)
+	if fact.Relation != "item" {
+		t.Fatalf("Relation = %q, want item", fact.Relation)
+	}
+	for name, want := range map[string]int{
+		"item": 3, "A::item": 2, "B::item": 1, "MAIN::item": 0, "NONE::item": 0,
+	} {
+		facts, findErr := e.FindFacts(name)
+		mustNoError(t, findErr)
+		if len(facts) != want {
+			t.Fatalf("FindFacts(%s) found %d facts, want %d", name, len(facts), want)
+		}
 	}
 }
 

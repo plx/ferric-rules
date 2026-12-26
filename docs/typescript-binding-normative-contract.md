@@ -159,6 +159,14 @@ and is removed from the `Engine` prototype before addon initialization completes
 3. `Engine.close()` `MUST` be idempotent.
 4. After `close()`, all operational methods/getters `MUST` throw deterministic errors.
 5. `Engine` `MUST` support `[Symbol.dispose](): void`, equivalent to `close()`.
+6. A relation name `p` given to `assertFact` `MUST` mean the ordered relation that the
+   current module sees, or a new one of it, and `A::p` that of module `A`.
+   `findFacts("p")` `MUST` return the facts of the relations `p` of all modules, and
+   `findFacts("A::p")` those of module `A`. `assertFact` `MUST` fail with
+   `FerricModuleNotFoundError` for an unknown module, and with `FerricRuntimeError` for a
+   plain name of which the current module sees no relation while another module has one, and
+   for the other names that [host-api.md](host-api.md) says are rejected.
+   `EngineHandle` and `EnginePool` follow the same rules.
 
 ### 4.2 EngineHandle
 1. `EngineHandle.create({ source })` `MUST` load and reset source before resolve.

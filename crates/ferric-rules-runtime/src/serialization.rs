@@ -117,7 +117,7 @@ pub enum SnapshotFileError {
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8; 8] = b"FERRIC\0S";
 const HEADER_LEN: usize = 52;
-const SCHEMA_VERSION: u16 = 25;
+const SCHEMA_VERSION: u16 = 26;
 
 /// Envelope codec byte. IDs 0 (bincode), 3 (`MessagePack`) and 4 (Postcard)
 /// belonged to removed codecs and must not be reused.
@@ -647,6 +647,7 @@ mod tests {
     use super::*;
     use crate::config::EngineConfig;
     use crate::execution::RunLimit;
+    use crate::test_helpers::main_relation;
     use ferric_rules_core::{FerricString, StringEncoding};
     use std::num::NonZeroUsize;
 
@@ -1215,6 +1216,7 @@ mod tests {
         ));
         assert!(failure.to_string().contains("reset the engine"));
         assert!(restored.find_facts("overflow").unwrap().is_empty());
+        assert!(!restored.declares_relation("overflow", ModuleId::MAIN));
         assert!(restored.get_fact(last).unwrap().is_some());
         // Existing duplicates require no new timestamp.
         restored.set_fact_duplication(false);
@@ -1509,18 +1511,20 @@ mod tests {
     fn legacy_raw_fixture_has_an_explicit_rejection_path() {
         #[derive(serde::Deserialize)]
         struct LegacyData {
-            fact_base: FactBase,
+            fact_base: serde_json::Value,
             symbol_table: SymbolTable,
         }
         let raw = include_bytes!("../tests/fixtures/snapshots/legacy-raw.cbor");
         // Verify this is a meaningful old payload, not arbitrary garbage.
         let legacy: LegacyData = decode(raw, SerializationFormat::Cbor).unwrap();
+        // The relation of a fact was only a symbol.
+        let slots = legacy.fact_base["facts"].as_array().unwrap().iter();
+        let relations = slots
+            .filter_map(|slot| slot.pointer("/value/fact/Ordered/relation"))
+            .map(|relation| serde_json::from_value(relation.clone()).unwrap());
         assert_eq!(
-            legacy
-                .fact_base
-                .iter()
-                .filter(|(_, entry)| matches!(&entry.fact, Fact::Ordered(fact)
-                if legacy.symbol_table.resolve_symbol_str(fact.relation) == Some("durable")))
+            relations
+                .filter(|&name| legacy.symbol_table.resolve_symbol_str(name) == Some("durable"))
                 .count(),
             1
         );
@@ -1574,7 +1578,7 @@ mod tests {
             .load_str("(assert (item 7) (block 7 a) (block 7 b))")
             .unwrap();
         for pointer in [
-            "/fact_base/by_relation/utf8",
+            "/fact_base/by_relation",
             "/rete/alpha/fact_to_memories",
             "/rete/token_store/fact_to_tokens",
         ] {
@@ -1887,9 +1891,9 @@ mod tests {
         let mut engine = Engine::new(EngineConfig::default());
         // Deliberately corrupt internal state: the public host boundary now
         // rejects this value before assertion, independently of persistence.
-        let relation = engine
-            .symbol_table
-            .intern_symbol("broken", engine.config.string_encoding)
+        let relation = main_relation(&mut engine, "broken");
+        engine
+            .declare_implicit_template("broken", ModuleId::MAIN)
             .unwrap();
         engine
             .assert_fact_internal(Fact::Ordered(ferric_rules_core::OrderedFact {
@@ -1907,9 +1911,9 @@ mod tests {
         for _ in 0..33 {
             value = Value::Multifield(Box::new(vec![value].into_iter().collect()));
         }
-        let relation = engine
-            .symbol_table
-            .intern_symbol("deep", engine.config.string_encoding)
+        let relation = main_relation(&mut engine, "deep");
+        engine
+            .declare_implicit_template("deep", ModuleId::MAIN)
             .unwrap();
         engine
             .assert_fact_internal(Fact::Ordered(ferric_rules_core::OrderedFact {
@@ -2134,14 +2138,14 @@ mod tests {
         }
     }
 
-    /// Source of the committed schema-25 fixture: ordered and template splits,
+    /// Source of the committed schema-26 fixture: ordered and template splits,
     /// one fired, dormant field disjunctions, and executable seed initializers.
     /// The engine keeps the default UTF-8 encoding, like most stored snapshots.
     fn split_fixture_engine() -> Engine {
         let mut config = EngineConfig::default();
         config.max_partial_matches = NonZeroUsize::new(300);
         config.max_split_attempts = NonZeroUsize::new(400);
-        let source = include_str!("../tests/fixtures/snapshots/schema-25.clp");
+        let source = include_str!("../tests/fixtures/snapshots/schema-26.clp");
         let mut engine = Engine::with_rules_config(source, config).unwrap();
         // The limited run suspends in this module and leaves MAIN current.
         engine.load_str("(defmodule FIXTURE-SUSPENDED)").unwrap();
@@ -2166,11 +2170,11 @@ mod tests {
         engine
     }
 
-    /// Source of the second committed schema-25 fixture, for the text that only
+    /// Source of the second committed schema-26 fixture, for the text that only
     /// an ASCII-mode engine stores.
     fn ascii_fixture_engine() -> Engine {
         Engine::with_rules_config(
-            include_str!("../tests/fixtures/snapshots/schema-25-ascii.clp"),
+            include_str!("../tests/fixtures/snapshots/schema-26-ascii.clp"),
             EngineConfig::ascii(),
         )
         .unwrap()
@@ -2475,7 +2479,7 @@ mod tests {
                 )]
             )
         };
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         let live = original.rete.partial_matches();
         for &format in SerializationFormat::ALL {
@@ -2516,7 +2520,7 @@ mod tests {
 
     #[test]
     fn a_restored_engine_keeps_its_limit_on_split_attempts() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         // No field of such a fact passes the constraint of a pattern.
         let choices = |count: usize| format!("(assert (choices {}))", "x ".repeat(count));
@@ -2782,7 +2786,7 @@ mod tests {
     /// next at the turn of the split that decided about it.
     #[test]
     fn committed_snapshot_keeps_which_match_decides() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for &format in SerializationFormat::ALL {
             for (first, expected) in [
                 (0, "lost 2,denied 2,lost 1,denied 1,lost 3,denied 3,"),
@@ -2850,8 +2854,17 @@ mod tests {
     }
 
     #[test]
-    fn restored_groups_and_shared_joins_fire_in_the_order_of_clips() {
+    fn committed_schema_twenty_five_snapshot_is_explicitly_rejected() {
         let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        assert!(matches!(
+            Engine::deserialize(bytes, SerializationFormat::Cbor),
+            Err(SerializationError::UnsupportedVersion(25))
+        ));
+    }
+
+    #[test]
+    fn restored_groups_and_shared_joins_fire_in_the_order_of_clips() {
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let restored = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         let mut engines = vec![restored];
         for &format in SerializationFormat::ALL {
@@ -3000,7 +3013,7 @@ mod tests {
 
     #[test]
     fn a_run_continued_after_restore_keeps_its_module() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let mut original = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         for &format in SerializationFormat::ALL {
             let mut restored =
@@ -3026,9 +3039,9 @@ mod tests {
     }
 
     #[test]
-    fn committed_schema_twenty_five_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
+    fn committed_schema_twenty_six_snapshot_resumes_matches_initializers_methods_addresses_and_defaults(
     ) {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(integer_rows(&engine, "seed-number"), [[8]]);
         assert_eq!(integer_rows(&engine, "random-first"), [[71_876_166]]);
@@ -3135,7 +3148,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_evaluates_global_initializers_only_on_reset() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let symbol = |engine: &Engine, name: &str| match engine.get_global(name) {
             Some(Value::Symbol(symbol)) => engine.resolve_core_symbol(*symbol).unwrap().to_owned(),
             other => panic!("expected a symbol in {name}: {other:?}"),
@@ -3165,7 +3178,7 @@ mod tests {
                 let listing = engine.fact_listing();
                 assert_eq!(listing[1].0, 1);
                 assert!(matches!(listing[1].1, Fact::Ordered(fact)
-                    if engine.resolve_core_symbol(fact.relation) == Some("initial-fact")));
+                    if engine.resolve_core_symbol(fact.relation.name) == Some("initial-fact")));
             }
         }
     }
@@ -3248,7 +3261,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_preserves_blocker_migration_order() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for format in SerializationFormat::ALL {
             for (relation, prefix) in [
                 ("fixture-blocker", "negative"),
@@ -3289,7 +3302,7 @@ mod tests {
             "newest\nsplit 1\nlater split 1\nsplit 2\nlater split 2\nsplit 3\nlater split 3\n",
         ]
         .concat();
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             engine.run(RunLimit::Unlimited).unwrap();
@@ -3443,7 +3456,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_restores_auto_focus_and_resolved_salience() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         engine.run(RunLimit::Unlimited).unwrap();
         assert!(engine.get_focus_stack().is_empty());
@@ -3464,7 +3477,7 @@ mod tests {
     fn committed_snapshot_retains_specificity_and_absent_recency_positions() {
         use ferric_rules_core::{Agenda, ConflictResolutionStrategy};
 
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for (strategy, expected) in [
             (
                 ConflictResolutionStrategy::Lex,
@@ -3494,7 +3507,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_functions_and_offsets_of_native_comparisons() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3513,7 +3526,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_retains_the_addresses_that_later_patterns_join_on() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3576,7 +3589,7 @@ mod tests {
     // one would not show a changed layout.
     #[test]
     fn committed_utf8_snapshot_retains_strings_and_symbols() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(engine.config.string_encoding, StringEncoding::Utf8);
         assert!(engine.create_string("\u{e9}").is_ok());
@@ -3586,7 +3599,7 @@ mod tests {
 
     #[test]
     fn committed_ascii_snapshot_retains_strings_and_symbols() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25-ascii.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26-ascii.cbor");
         let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
         assert_eq!(engine.config.string_encoding, StringEncoding::Ascii);
         assert!(engine.create_string("\u{e9}").is_err());
@@ -3651,7 +3664,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_keeps_what_the_pattern_network_found() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for &format in SerializationFormat::ALL {
             let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             let bytes = engine.serialize(format).unwrap();
@@ -3691,6 +3704,303 @@ mod tests {
             restored.run(RunLimit::Unlimited).unwrap();
             assert_eq!(restored.get_output("t"), Some("none above 2\n"));
         }
+    }
+
+    #[test]
+    fn committed_snapshot_keeps_the_relations_of_modules_apart() {
+        // CLIPS 6.30 prints the same. The conditions of the rules differ only in the
+        // relation that `fixture-own` means in their modules.
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
+        for &format in SerializationFormat::ALL {
+            let resume = |engine: &Engine| {
+                let bytes = engine.serialize(format).unwrap();
+                let mut restored = Engine::deserialize(&bytes, format).unwrap();
+                restored.clear_output_channel("t");
+                restored
+            };
+            let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+            let mut engine = resume(&engine);
+            engine.run(RunLimit::Unlimited).unwrap();
+            let tick = "FIXTURE-OWNER::fixture-tick";
+            engine.assert_ordered(tick, 3_i64).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(engine.get_output("t"), Some("owner 3 5\nimporter 3 5\n"));
+
+            let mut engine = resume(&engine);
+            engine.assert_ordered(tick, 0_i64).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(
+                engine.get_output("t"),
+                Some("owner 0 5\nimporter 0 5\nother 0 1\n")
+            );
+
+            engine.clear_output_channel("t");
+            engine
+                .load_str(
+                    "(defrule FIXTURE-OTHER::late
+                       (fixture-tick ?n)
+                       (test (any-factp ((?own fixture-own)) (> (nth$ 1 ?own:implied) ?n)))
+                       => (printout t \"late \" ?n crlf))",
+                )
+                .unwrap();
+            engine.set_focus("FIXTURE-OTHER").unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(engine.get_output("t"), Some("late 0\n"));
+
+            assert_eq!(integer_rows(&engine, "fixture-own"), [[1], [5]]);
+            assert_eq!(integer_rows(&engine, "FIXTURE-OTHER::fixture-own"), [[1]]);
+            assert!(engine.action_diagnostics().is_empty());
+        }
+    }
+
+    /// Forge a snapshot of three modules, and expect an error that contains `expected`.
+    fn reject_forged_relation(
+        forged: &str,
+        expected: &str,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) {
+        // MAIN = 0, A = 1, B = 2 and C = 3. A and C have a relation and B a deftemplate
+        // `item`.
+        let engine = Engine::with_rules(
+            "(defmodule A) (deffacts A::seed (item 1))
+             (defrule A::see (other) (test (any-factp ((?f item)) TRUE)) =>)
+             (defrule A::walk (other ?x&:(any-factp ((?f item)) TRUE)) =>)
+             (defmodule B) (deftemplate B::item (slot x)) (deffacts B::seed (own 1))
+             (defmodule C) (deffacts C::seed (item 1))",
+        )
+        .unwrap();
+        assert!(alter_state(&engine, |_| {}).is_ok());
+        let result = alter_state(&engine, change);
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains(expected)),
+            "{forged}: {:?}",
+            result.err()
+        );
+    }
+
+    #[test]
+    fn snapshots_reject_facts_of_relations_that_their_modules_do_not_have() {
+        for (forged, module) in [
+            ("a fact of a relation that no module declares", 0),
+            (
+                "a fact of a relation that is a deftemplate in its module",
+                2,
+            ),
+            ("a fact of a relation of a missing module", 9),
+        ] {
+            // Change the module of the only fact of A.
+            reject_forged_relation(forged, "does not belong", |state| {
+                let facts = &mut state["fact_base"];
+                for slot in facts["facts"].as_array_mut().unwrap() {
+                    if let Some(owner) = slot.pointer_mut("/value/fact/Ordered/relation/1") {
+                        if *owner == 1 {
+                            *owner = module.into();
+                        }
+                    }
+                }
+                for entry in facts["by_relation"].as_array_mut().unwrap() {
+                    if entry[0][1] == 1 {
+                        entry[0][1] = module.into();
+                    }
+                }
+            });
+        }
+        for (forged, module, expected) in [
+            (
+                "a deffacts with a relation that is a deftemplate",
+                2,
+                "does not belong",
+            ),
+            (
+                "a deffacts with a relation that its module does not see",
+                3,
+                "does not see",
+            ),
+        ] {
+            reject_forged_relation(forged, expected, |state| {
+                let fact = &mut state["registered_deffacts"][0]["facts"][0];
+                fact["Ordered"]["relation"][1] = module.into();
+            });
+        }
+        reject_forged_relation("a relation without an owner", "does not belong", |state| {
+            let declared = state["template_declarations"].as_array_mut().unwrap();
+            declared.retain(|it| it[1] != "own");
+        });
+    }
+
+    fn change_each(value: &mut serde_json::Value, change: &dyn Fn(&mut serde_json::Value)) {
+        change(value);
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    change_each(item, change);
+                }
+            }
+            serde_json::Value::Object(fields) => {
+                for field in fields.values_mut() {
+                    change_each(field, change);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn snapshots_reject_patterns_and_queries_of_relations_that_their_modules_do_not_have() {
+        fn change_queries(value: &mut serde_json::Value) {
+            change_each(value, &|it| {
+                // The stored form of `ExpressionToken::Relation`.
+                if it.as_array().is_some_and(|it| it.len() == 3 && it[0] == 14) {
+                    it[2] = 0.into();
+                }
+            });
+        }
+        reject_forged_relation("a pattern", "does not belong", |state| {
+            change_each(state, &|it| {
+                if let Some(relation) = it.get_mut("OrderedRelation") {
+                    relation[1] = 0.into();
+                }
+            });
+        });
+        reject_forged_relation("a query", "does not belong", change_queries);
+        reject_forged_relation("a query of a walked pattern", "does not belong", |state| {
+            // The copy among the pattern nodes stays as it is.
+            change_queries(&mut state["rete"]["alpha"]);
+            change_queries(&mut state["compiler"]["alpha_path_cache"]);
+        });
+    }
+
+    #[test]
+    fn snapshots_limit_the_search_for_the_relations_of_deffacts() {
+        // Each of the last modules looks for `p` in the list of `HUB`.
+        let mut names = vec!["x".to_owned(); 10_000];
+        names.push("p".to_owned());
+        let hub = format!("(defmodule HUB (export deftemplate {}))", names.join(" "));
+        let source = "(deffacts HUB::seed (p 1)) (defmodule USER (import HUB ?ALL))
+             (deffacts USER::seed (p 2))";
+        let mut engine = Engine::with_rules(&format!("{hub}{source}")).unwrap();
+        assert!(engine.serialize(SerializationFormat::Cbor).is_ok());
+
+        let user = engine.module_registry.get_by_name("USER").unwrap();
+        let imports = engine.module_registry.get(user).unwrap().imports.clone();
+        let seed = engine.registered_deffacts[1].clone();
+        for number in 0..1_000 {
+            let modules = &mut engine.module_registry;
+            let module = modules.register(&format!("M{number}"), Vec::new(), imports.clone());
+            let seed = seed.clone();
+            engine
+                .registered_deffacts
+                .push(crate::engine::RegisteredDeffacts { module, ..seed });
+        }
+        engine.debug_assert_consistency();
+        assert!(matches!(
+            engine.serialize(SerializationFormat::Cbor),
+            Err(SerializationError::LimitExceeded("validation work"))
+        ));
+    }
+
+    #[test]
+    fn snapshots_reject_symbols_of_another_encoding() {
+        // Otherwise `item` could be two symbols and so two relations.
+        for (encoding, unused) in [
+            (StringEncoding::Utf8, "ascii"),
+            (StringEncoding::Ascii, "utf8"),
+            (StringEncoding::AsciiSymbolsUtf8Strings, "utf8"),
+        ] {
+            let mut config = EngineConfig::default();
+            config.string_encoding = encoding;
+            let engine = Engine::with_rules_config("(deffacts seed (item a))", config).unwrap();
+            assert!(alter_state(&engine, |_| {}).is_ok());
+            let result = alter_state(&engine, |state| {
+                let symbols = &mut state["symbol_table"];
+                symbols[format!("{unused}_strings")] = serde_json::json!(["item"]);
+                symbols[format!("{unused}_to_id")] = serde_json::json!([["item", 0]]);
+            });
+            assert!(
+                matches!(&result, Err(SerializationError::InvalidState(message))
+                    if message.contains("symbol of another encoding")),
+                "{encoding:?}: {:?}",
+                result.err()
+            );
+        }
+    }
+
+    #[test]
+    fn stored_assertions_with_an_invalid_relation_name_fail_without_a_trace() {
+        // Source text refuses such names.
+        let engine = Engine::with_rules(
+            "(defmodule A (export ?ALL)) (deffacts A::seed (p 1))
+             (deffunction MAIN::add () (assert (placeholder 1)))",
+        )
+        .unwrap();
+        for name in ["A::p", "NONE::p", "A::", ""] {
+            let mut restored = alter_state(&engine, |state| {
+                change_each(&mut state["functions"], &|it| {
+                    if *it == "placeholder" {
+                        *it = name.into();
+                    }
+                });
+            })
+            .unwrap();
+            let result = restored.eval_str("(add)");
+            assert!(result.is_err(), "`{name}`: {result:?}");
+            assert_eq!(restored.find_facts("p").unwrap().len(), 1);
+            restored.debug_assert_consistency();
+            assert!(restored.serialize(SerializationFormat::Json).is_ok());
+        }
+    }
+
+    #[test]
+    fn snapshots_reject_a_deftemplate_in_place_of_the_initial_fact() {
+        let engine = Engine::with_rules("(deftemplate own (slot x))").unwrap();
+        let empty = Engine::new(EngineConfig::default());
+        let forge = |rename: bool| {
+            alter_state(&engine, |state| {
+                // An engine that has loaded nothing does not have the fact yet.
+                state["fact_base"] = serde_json::to_value(&empty.fact_base).unwrap();
+                state["initial_fact_id"] = serde_json::Value::Null;
+                if rename {
+                    let declared = state["template_declarations"].as_array_mut().unwrap();
+                    declared.retain(|it| it[1] != "own");
+                    change_each(state, &|it| {
+                        if *it == "own" {
+                            *it = "initial-fact".into();
+                        }
+                    });
+                }
+            })
+        };
+        forge(false).unwrap().debug_assert_consistency();
+        let result = forge(true);
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains("invalid initial-fact identity")),
+            "{:?}",
+            result.err()
+        );
+    }
+
+    #[test]
+    fn snapshots_reject_an_initial_fact_of_another_module() {
+        // A has an ordinary relation `initial-fact` with a fact like the protected one.
+        let mut engine = Engine::with_rules("(defmodule A)").unwrap();
+        engine.assert_ordered("A::initial-fact", ()).unwrap();
+        let result = alter_state(&engine, |state| {
+            let facts = state["fact_base"]["facts"].as_array().unwrap();
+            let own = facts.iter().find_map(|slot| {
+                let entry = &slot["value"];
+                let of_a = entry["fact"]["Ordered"]["relation"][1] == 1;
+                of_a.then(|| entry["id"].clone())
+            });
+            state["initial_fact_id"] = own.unwrap();
+        });
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains("invalid initial-fact identity")),
+            "{:?}",
+            result.err()
+        );
     }
 
     #[test]
@@ -4250,7 +4560,8 @@ mod tests {
     #[test]
     fn every_part_of_a_test_is_read_back() {
         use ferric_rules_core::{
-            AtomKey, ExpressionToken, FieldAccess, NodeId, StringEncoding, SymbolTable, TemplateId,
+            AtomKey, ExpressionToken, FieldAccess, ModuleId, NodeId, Relation, StringEncoding,
+            SymbolTable, TemplateId,
         };
 
         let mut symbols = SymbolTable::new();
@@ -4278,6 +4589,10 @@ mod tests {
             },
             ExpressionToken::List(2),
             ExpressionToken::Template(template),
+            ExpressionToken::Relation(Relation {
+                name,
+                module: ModuleId(3),
+            }),
             ExpressionToken::SlotComparison {
                 slot: 1,
                 other: 2,
@@ -4314,6 +4629,7 @@ mod tests {
             "[]",
             "[13]",
             "[14,1]",
+            "[15,1]",
             "[4,0]",
             "[7,\"+\"]",
             "[1,[3,0]]",
@@ -4873,7 +5189,7 @@ mod tests {
 
     #[test]
     fn committed_snapshot_resumes_dynamic_queries_and_typed_lhs_without_evaluation_on_restore() {
-        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-25.cbor");
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
         for &format in SerializationFormat::ALL {
             let mut engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
             assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 8);
@@ -4997,13 +5313,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regenerates the committed schema-25 fixtures; run explicitly after a schema change"]
-    fn regenerate_schema_twenty_five_fixtures() {
+    #[ignore = "regenerates the committed schema-26 fixtures; run explicitly after a schema change"]
+    fn regenerate_schema_twenty_six_fixtures() {
         let directory =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/snapshots");
         for (name, engine) in [
-            ("schema-25.cbor", split_fixture_engine()),
-            ("schema-25-ascii.cbor", ascii_fixture_engine()),
+            ("schema-26.cbor", split_fixture_engine()),
+            ("schema-26-ascii.cbor", ascii_fixture_engine()),
         ] {
             let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
             std::fs::write(directory.join(name), bytes).unwrap();

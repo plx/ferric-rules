@@ -27,9 +27,13 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 25. Each partial match at a `not` or `exists` has one deciding
-match, if there is any: the fact, the way in which it matches a pattern with several
-multifields, and its turn when the fact goes. Restoration checks that it is a match, and
+The current schema is 26. Ordered facts and the patterns that match them name the module
+of their relation. Schema 25 stored only the name, so that all modules shared a relation,
+and is rejected with `UnsupportedVersion(25)`.
+
+Each partial match at a `not` or `exists` has one deciding match, if there is any: the
+fact, the way in which it matches a pattern with several multifields, and its turn when
+the fact goes. Restoration checks that it is a match, and
 [within limits](#envelope-and-limits) that it is the first one. The indexes by which joins
 and conditions find facts follow from the facts, so a snapshot leaves them out and they
 are made again. Schema 24 stored every fact that matches, and those indexes, and is
@@ -196,7 +200,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`25`) |
+| 8–9 | Little-endian schema version (`26`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |
@@ -271,7 +275,8 @@ within the allowance. Without one, the cost is about tokens × facts:
 `(tag ?t) (not (item (tags ?n&:(> ?n (+ ?t 100)) $?)))` fails to save at about 1,500 tags
 and 1,500 items if none blocks a tag.
 Graph validation has a 10,000,000-operation work allowance. Compiler-cache validation
-has a separate equal one, and so has the work before validation that finds what a
+has a separate equal one, and so has the search through the imports of modules for the
+relations of their `deffacts`. Another is for the work before validation that finds what a
 snapshot leaves out: the values of the partial matches and what the groups of
 conditions depend on. What that finds is also limited to 64 MiB of estimated storage,
 including the text of strings, because any number of partial matches can hold a part of
@@ -302,7 +307,8 @@ and rejected rather than changed to null.
 
 ## Validation and errors
 
-Restoration checks symbol pools and value references; fact identities,
+Restoration checks symbol pools, of which only that of the configured encoding may have
+symbols, and value references; fact identities,
 timestamps and indexes; template slot types, allowed values, ranges,
 cardinalities, defaults and indexes; module and construct ownership; runtime
 rule metadata; graph ancestry and memory ownership; exact positive joins;
@@ -312,8 +318,8 @@ no others; that the fact that decides about a partial match at a `not` or `exist
 matches it, and that none does where no fact decides; complete NCC
 ownership; the numbers, branches and subscribers of pattern nodes, and which of
 them came after some facts; token reverse indexes; activation identity,
-chronology, recency and strategy keys; and compiler-cache references, with the
-symbols and templates that the tests there name.
+chronology, recency and strategy keys; compiler-cache references; and the symbols,
+templates and relations that patterns and their tests name.
 The splits retained for a constraint must divide their fact, pass the constant
 tests and be in the order in which they were found. It rejects unfinished
 predicate work. Historical predicate outcomes are retained, since re-evaluating
