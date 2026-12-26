@@ -328,9 +328,9 @@ func (e *Engine) AssertString(source string) (uint64, error) {
 // AssertFact asserts an ordered fact with the given relation and fields.
 // It uses the relation of that name which the current module has or imports, or
 // else a new one of the current module; "A::name" is the relation of module A.
-// The name of a deftemplate, and a plain name of which the current module sees
-// no relation while another module has one, return ErrInvalidArgument, and an
-// unknown module ErrNotFound. Reset makes MAIN current.
+// The name of a deftemplate that the module sees, and a plain name of which the
+// current module sees no relation while another module has one, return
+// ErrInvalidArgument, and an unknown module ErrNotFound. Reset makes MAIN current.
 // Slice values are recursively copied into temporary Ferric-owned multifields;
 // the Go inputs remain caller-owned and are not retained by Ferric. Nested
 // slices deeper than 128 levels return ErrInvalidArgument.

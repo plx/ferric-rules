@@ -848,8 +848,8 @@ impl Engine {
     /// `relation` is the relation of that name which the current module has or imports, or a
     /// new one of the current module. `A::name` is the relation of module `A`, whichever
     /// module is current. [`Self::reset`] makes `MAIN` current. A load, a focus change, a run
-    /// and an assertion that activates a rule with auto-focus can change that, so use
-    /// qualified names in a program with several modules.
+    /// and an assertion or retraction that activates a rule with auto-focus can change that,
+    /// so use qualified names in a program with several modules.
     ///
     /// Fields can be passed as a
     /// `Vec<Value>`, a single `Value`, a primitive (`i64`, `i32`, `f64`),
@@ -1399,8 +1399,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    /// - Either name violates encoding constraints
+    /// Returns an error if the fact cannot have the relation, as [`Self::assert_ordered`]
+    /// does, or if `symbol_name` violates encoding constraints.
     pub fn assert_ordered_symbol(
         &mut self,
         relation: &str,

@@ -385,9 +385,10 @@ export class EngineHandle {
    *
    * It uses the relation of that name which the current module has or imports, or
    * else a new one of the current module; `A::name` is the relation of module `A`.
-   * The name of a deftemplate, and a plain name of which the current module sees no
-   * relation while another module has one, reject with `FerricRuntimeError`, and an
-   * unknown module with `FerricModuleNotFoundError`. `reset` makes `MAIN` current.
+   * The name of a deftemplate that the module sees, and a plain name of which the
+   * current module sees no relation while another module has one, reject with
+   * `FerricRuntimeError`, and an unknown module with `FerricModuleNotFoundError`.
+   * `reset` makes `MAIN` current.
    * @returns The fact ID.
    */
   async assertFact(relation: string, ...fields: ClipsValue[]): Promise<FactId> {

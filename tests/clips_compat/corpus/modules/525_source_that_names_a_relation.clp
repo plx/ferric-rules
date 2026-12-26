@@ -20,5 +20,6 @@
 (deffacts B::d (some (length$ (find-fact ((?f u9)) TRUE))))
 (defmodule C)
 (deffunction C::f (?x) (if ?x then (assert (u1 ?x) (v1 ?x))))
+(deftemplate C::t (slot x (default-dynamic (any-factp ((?f v1)) TRUE))))
 (defrule C::r (v2) (test (any-factp ((?f v2)) TRUE)) => (assert (v3) (initial-fact)))
 (deffacts C::d (v2) (initial-fact 1))

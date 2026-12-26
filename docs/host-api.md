@@ -96,18 +96,19 @@ the relation that this module has or imports, or a new one of this module (see
 the module sees is rejected; use the template assertion API. Unlike source text, it also
 rejects a name of which the module sees no relation while another module has one. `A::p`
 names the relation `p` of module A, whichever module is current, and gives A a new one if
-it sees none. If A only imports one, the name is rejected; use the module that has it.
-These errors, and that for a malformed or empty name, are `EngineError::InvalidHostValue`.
-An unknown module is `EngineError::ModuleNotFound`. An assertion that is rejected for its
-name changes nothing. The other bindings report the two errors as
+it sees none. If A only imports one, the name is rejected; use the module that has it. A new
+relation that would conflict with an import is rejected as well (`[CSTRCPSR3]`). These
+errors, and that for a malformed or empty name, are `EngineError::InvalidHostValue`. An
+unknown module is `EngineError::ModuleNotFound`. An assertion that is rejected for its name
+changes nothing. The other bindings report the two errors as
 `FERRIC_ERROR_INVALID_ARGUMENT` and `FERRIC_ERROR_NOT_FOUND` (C, and as their codes 9 and 3
 in Swift), `ErrInvalidArgument` and `ErrNotFound` (Go), or `FerricRuntimeError` and
 `FerricModuleNotFoundError` (Node and Python).
 
 `reset` makes `MAIN` current, a load leaves its last module current, and focus calls and
-runs change the [current module](compatibility.md#current-module). So does an assertion
-that activates a rule with auto-focus. Use qualified names in programs with several
-modules. `load_str`, `eval_str` and the string assertions of the bindings take CLIPS
+runs change the [current module](compatibility.md#current-module). So does an assertion or
+a retraction that activates a rule with auto-focus. Use qualified names in programs with
+several modules. `load_str`, `eval_str` and the string assertions of the bindings take CLIPS
 source: there, a relation has no qualifier, and a name that the current module does not see
 silently becomes a new relation.
 

@@ -22118,8 +22118,12 @@
         "focus"
       ],
       "commands": [
-        "(printout t (get-deftemplate-list *) crlf)"
-      ]
+        "(printout t (get-deftemplate-list *) crlf)",
+        "(printout t (deftemplate-slot-names MAIN::phase) (deftemplate-slot-names B::found) crlf)",
+        "(printout t (deftemplate-slot-names A::phase) crlf)",
+        "(printout t (deftemplate-slot-names MAIN::found) crlf)"
+      ],
+      "recoverable_introspection_notices": true
     },
     {
       "path": "modules/525_template_beside_a_relation.clp",

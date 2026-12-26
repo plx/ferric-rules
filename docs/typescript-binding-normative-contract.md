@@ -164,7 +164,8 @@ and is removed from the `Engine` prototype before addon initialization completes
    `findFacts("p")` `MUST` return the facts of the relations `p` of all modules, and
    `findFacts("A::p")` those of module `A`. `assertFact` `MUST` fail with
    `FerricModuleNotFoundError` for an unknown module, and with `FerricRuntimeError` for a
-   plain name of which the current module sees no relation while another module has one.
+   plain name of which the current module sees no relation while another module has one, and
+   for the other names that [host-api.md](host-api.md) says are rejected.
    `EngineHandle` and `EnginePool` follow the same rules.
 
 ### 4.2 EngineHandle

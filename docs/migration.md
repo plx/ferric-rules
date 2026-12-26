@@ -684,13 +684,15 @@ its module does not see no longer fires, and nothing reports that.
   without patterns does not.
 - A module may define a deftemplate with the name of a relation that it does not see. This
   was rejected.
-- With `visible`, `save-facts` no longer accepts a name with a module; with `local` it
-  does, whichever module that is.
+- With `visible`, `save-facts` no longer accepts a name with a module, such as `A::p`; write
+  `p`. With `local` it accepts the name of a relation or deftemplate that belongs to any
+  module, but saves facts only if that module is current.
 - `assert_ordered("p", ...)` and its counterparts in the bindings use the relation that the
   current module sees; `reset` makes `MAIN` current. They fail if it sees none while
   another module has one. `A::p` names the relation of module A. Such a name used to be a
-  label that no rule matched; a label like `"ns::event"` now fails unless there is a module
-  `ns`. An empty name fails as well. See [host-api.md](host-api.md).
+  label that no rule matched. The relation name of the fact is now `p`, without the module,
+  and a label like `"ns::event"` fails unless there is a module `ns`. An empty name fails as
+  well. See [host-api.md](host-api.md).
 - `find_facts("p")` still returns the facts of all modules, and `find_facts("A::p")` those
   of A.
 - In Rust, `OrderedFact::relation`, `AlphaEntryType::OrderedRelation` and the methods of

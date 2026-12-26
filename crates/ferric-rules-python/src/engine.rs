@@ -600,9 +600,10 @@ impl PyEngine {
 
     /// Assert a structured ordered fact.
     ///
-    /// Raises `FerricRuntimeError` for the name of a deftemplate, and for a plain name of
-    /// which the current module sees no relation while another module has one. Raises
-    /// `FerricModuleNotFoundError` for an unknown module. `reset()` makes `MAIN` current.
+    /// Raises `FerricRuntimeError` for the name of a deftemplate that the module sees, and
+    /// for a plain name of which the current module sees no relation while another module has
+    /// one. Raises `FerricModuleNotFoundError` for an unknown module. `reset()` makes `MAIN`
+    /// current.
     ///
     /// # Arguments
     ///

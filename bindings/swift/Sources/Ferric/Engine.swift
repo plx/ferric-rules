@@ -184,8 +184,9 @@ public final class Engine: Sendable {
   ///
   /// It uses the relation of that name which the current module has or imports, or else a
   /// new one of the current module; `A::name` is the relation of module `A`. The name of a
-  /// deftemplate, a plain name of which the current module sees no relation while another
-  /// module has one, and an unknown module throw. `reset()` makes `MAIN` current.
+  /// deftemplate that the module sees, a plain name of which the current module sees no
+  /// relation while another module has one, and an unknown module throw. `reset()` makes
+  /// `MAIN` current.
   @discardableResult
   public func assertFact(_ relation: String, fields: [Value] = []) async throws -> FactID {
     let owner = storage.identity
