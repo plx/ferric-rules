@@ -214,8 +214,6 @@ fn successful_observation_captures_typed_state_and_lifecycle() {
             .expect("fact id string")
             .bytes()
             .all(|byte| byte.is_ascii_digit()));
-        // With only MAIN registered, ownership is unambiguous despite the
-        // absence of a per-fact module accessor.
         assert_eq!(fact["module"], "MAIN");
     }
 
@@ -386,22 +384,48 @@ fn nonfatal_load_diagnostic_records_that_execution_continued() {
 }
 
 #[test]
-fn multiple_modules_leave_fact_ownership_explicitly_unavailable() {
+fn ordered_facts_report_the_module_of_their_relation() {
     let source = r"
-(defmodule MAIN (export ?ALL))
-(deffacts main-seed (main-fact))
-(defmodule AUX)
-(deffacts aux-seed (aux-fact))
+(defmodule MAIN (export deftemplate shared))
+(deffacts MAIN::seed (item 1) (shared 1))
+(defmodule AUX (import MAIN deftemplate shared))
+(deffacts AUX::seed (item 1) (shared 2))
 ";
     let digest = sha256(source.as_bytes());
     let output = observe(source, &digest);
     assert_exit_code(&output, 0);
 
     let observation = parse_single_observation(&output);
-    assert_eq!(observation["capabilities"]["fact_modules"], false);
+    assert_eq!(observation["capabilities"]["fact_modules"], true);
     let facts = observation["facts"].as_array().expect("facts array");
-    assert_eq!(facts.len(), 2);
-    assert!(facts.iter().all(|fact| fact["module"].is_null()));
+    let mut owners = facts
+        .iter()
+        .map(|fact| {
+            let field = &fact["fields"][0]["value"];
+            [&fact["module"], &fact["relation"], field].map(|it| it.as_str().expect("text"))
+        })
+        .collect::<Vec<_>>();
+    owners.sort_unstable();
+    assert_eq!(
+        owners,
+        [
+            ["AUX", "item", "1"],
+            ["MAIN", "item", "1"],
+            ["MAIN", "shared", "1"],
+            ["MAIN", "shared", "2"],
+        ]
+    );
+}
+
+#[test]
+fn fact_modules_are_no_evidence_without_facts() {
+    let source = "(defmodule AUX) (defrule AUX::nothing (none) =>)";
+    let output = observe(source, &sha256(source.as_bytes()));
+    assert_exit_code(&output, 0);
+
+    let observation = parse_single_observation(&output);
+    assert_eq!(observation["facts"], Value::Array(Vec::new()));
+    assert_eq!(observation["capabilities"]["fact_modules"], false);
 }
 
 #[test]
