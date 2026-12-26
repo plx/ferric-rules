@@ -11,10 +11,10 @@ use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion
 use ferric_rules_core::{
     Activation, ActivationId, ActivationSeq, Agenda, AlphaEntryType, AlphaMemory, AlphaMemoryId,
     AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BoundValues, CompilableCondition,
-    CompilablePattern, ConstantTest, ConstantTestType, ExistsMemory, ExistsMemoryId, Fact,
-    FactBase, FactId, NccGroupKey, NccMemory, NccMemoryId, NegativeMemory, NegativeMemoryId,
-    NodeId, ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol,
-    SymbolTable, TemplateId, Timestamp, Token, TokenId, TokenStore, Value, VarMap,
+    CompilablePattern, ConstantTest, ConstantTestType, Decision, Fact, FactBase, FactId,
+    MatchMemory, MatchMemoryId, NccGroupKey, NccMemory, NccMemoryId, NodeId, ReteCompiler,
+    ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable, TemplateId,
+    Timestamp, Token, TokenId, TokenStore, Value, VarMap,
 };
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -793,44 +793,48 @@ fn bench_beta_memory_store_cycle(c: &mut Criterion) {
     });
 }
 
-fn bench_beta_negative_memory_store_cycle(c: &mut Criterion) {
+fn bench_beta_match_memory_store_cycle(c: &mut Criterion) {
     let token_pool = token_ids(256);
     let fact_pool = fact_ids(128);
 
-    c.bench_function("beta_negative_memory_store_cycle", |b| {
+    c.bench_function("beta_match_memory_store_cycle", |b| {
         b.iter_batched(
             || {
                 let mut beta = BetaNetwork::new(NodeId(100_000));
                 let root_id = beta.root_id();
 
-                for idx in 0..128 {
+                for idx in 0..64 {
                     let alpha_mem = AlphaMemoryId((idx % 8) as u32);
                     let _ = beta.create_negative_node(root_id, alpha_mem, Vec::new());
+                    let _ = beta.create_exists_node(root_id, alpha_mem, Vec::new());
                 }
 
-                let neg_memory_ids: Vec<NegativeMemoryId> = beta.neg_memory_ids().collect();
-                (beta, neg_memory_ids)
+                let memory_ids: Vec<MatchMemoryId> = beta.match_memory_ids().collect();
+                (beta, memory_ids)
             },
-            |(mut beta, neg_memory_ids)| {
+            |(mut beta, memory_ids)| {
                 let mut touched = 0usize;
 
                 for round in 0..256 {
-                    let token_id = token_pool[round % token_pool.len()];
-                    let fact_id = fact_pool[round % fact_pool.len()];
+                    let parent_token_id = token_pool[round % token_pool.len()];
+                    let passthrough_token_id = token_pool[(round + 129) % token_pool.len()];
+                    let decision = Decision {
+                        fact: fact_pool[round % fact_pool.len()],
+                        split: None,
+                        order: round as u64,
+                    };
 
-                    for &neg_memory_id in &neg_memory_ids {
-                        if let Some(memory) = beta.get_neg_memory_mut(neg_memory_id) {
-                            memory.add_blocker(token_id, fact_id, 2 * round as u64);
-                            black_box(memory.remove_blocker(
-                                token_id,
-                                fact_id,
-                                2 * round as u64 + 1,
-                            ));
+                    for &memory_id in &memory_ids {
+                        if let Some(memory) = beta.get_match_memory_mut(memory_id) {
+                            memory.decide(parent_token_id, decision.clone());
+                            memory.set_passed(parent_token_id, passthrough_token_id);
+                            black_box(memory.take_passed(parent_token_id));
+                            black_box(memory.release(parent_token_id));
                         }
 
                         touched += beta
-                            .get_neg_memory(neg_memory_id)
-                            .map_or(0, |memory| memory.blocked_count());
+                            .get_match_memory(memory_id)
+                            .map_or(0, |memory| memory.decisions());
                     }
                 }
 
@@ -900,146 +904,45 @@ fn bench_beta_ncc_memory_store_cycle(c: &mut Criterion) {
     });
 }
 
-fn bench_beta_exists_memory_store_cycle(c: &mut Criterion) {
+fn bench_match_memory_outer_index_cycle(c: &mut Criterion) {
     let token_pool = token_ids(256);
     let fact_pool = fact_ids(128);
 
-    c.bench_function("beta_exists_memory_store_cycle", |b| {
+    c.bench_function("match_memory_outer_index_cycle", |b| {
         b.iter_batched(
-            || {
-                let mut beta = BetaNetwork::new(NodeId(100_000));
-                let root_id = beta.root_id();
-
-                for idx in 0..128 {
-                    let alpha_mem = AlphaMemoryId((idx % 8) as u32);
-                    let _ = beta.create_exists_node(root_id, alpha_mem, Vec::new());
-                }
-
-                let exists_memory_ids: Vec<ExistsMemoryId> = beta.exists_memory_ids().collect();
-                (beta, exists_memory_ids)
-            },
-            |(mut beta, exists_memory_ids)| {
-                let mut touched = 0usize;
-
-                for round in 0..256 {
-                    let parent_token_id = token_pool[round % token_pool.len()];
-                    let fact_id = fact_pool[round % fact_pool.len()];
-                    let passthrough_token_id = token_pool[(round + 129) % token_pool.len()];
-
-                    for &exists_memory_id in &exists_memory_ids {
-                        if let Some(memory) = beta.get_exists_memory_mut(exists_memory_id) {
-                            black_box(memory.add_support(parent_token_id, fact_id, 0));
-                            memory.set_satisfied(parent_token_id, passthrough_token_id);
-                            black_box(memory.remove_satisfied(parent_token_id));
-                            black_box(memory.remove_support(parent_token_id, fact_id, 0));
-                        }
-
-                        touched += beta
-                            .get_exists_memory(exists_memory_id)
-                            .map_or(0, |memory| {
-                                memory.support_count(parent_token_id)
-                                    + usize::from(memory.get_passthrough(parent_token_id).is_some())
-                            });
-                    }
-                }
-
-                black_box(touched);
-            },
-            BatchSize::SmallInput,
-        );
-    });
-}
-
-fn bench_negative_memory_outer_index_cycle(c: &mut Criterion) {
-    let token_pool = token_ids(256);
-    let fact_pool = fact_ids(128);
-
-    c.bench_function("negative_memory_outer_index_cycle", |b| {
-        b.iter_batched(
-            || NegativeMemory::new(NegativeMemoryId(0)),
+            || MatchMemory::new(MatchMemoryId(0)),
             |mut memory| {
                 for idx in 0..1024 {
-                    memory.add_blocker(
-                        token_pool[idx % token_pool.len()],
-                        fact_pool[idx % fact_pool.len()],
-                        idx as u64,
-                    );
+                    let decision = Decision {
+                        fact: fact_pool[(idx * 3) % fact_pool.len()],
+                        split: None,
+                        order: idx as u64,
+                    };
+                    memory.decide(token_pool[idx % token_pool.len()], decision);
                 }
 
                 for idx in 0..64 {
-                    memory.set_unblocked(
+                    memory.set_passed(
                         token_pool[(idx * 3) % token_pool.len()],
                         token_pool[(idx * 5 + 1) % token_pool.len()],
                     );
                 }
 
-                let mut blocked = 0usize;
+                let mut decided = 0usize;
                 for &fact_id in fact_pool.iter().take(16) {
-                    blocked += memory.tokens_blocked_by(fact_id).len();
+                    decided += memory.decided_by(fact_id).count();
                 }
-                black_box(blocked);
+                black_box(decided);
 
-                for idx in 0..1024 {
-                    black_box(memory.remove_blocker(
-                        token_pool[idx % token_pool.len()],
-                        fact_pool[idx % fact_pool.len()],
-                        1024 + idx as u64,
-                    ));
+                for &token_id in token_pool.iter().skip(64) {
+                    black_box(memory.release(token_id));
                 }
 
                 for &token_id in token_pool.iter().take(64) {
-                    memory.remove_parent_token(token_id);
+                    memory.remove_parent(token_id);
                 }
 
-                black_box(memory.unblocked_count());
-            },
-            BatchSize::SmallInput,
-        );
-    });
-}
-
-fn bench_exists_memory_outer_index_cycle(c: &mut Criterion) {
-    let token_pool = token_ids(256);
-    let fact_pool = fact_ids(128);
-
-    c.bench_function("exists_memory_outer_index_cycle", |b| {
-        b.iter_batched(
-            || ExistsMemory::new(ExistsMemoryId(0)),
-            |mut memory| {
-                for idx in 0..1024 {
-                    black_box(memory.add_support(
-                        token_pool[idx % token_pool.len()],
-                        fact_pool[idx % fact_pool.len()],
-                        0,
-                    ));
-                }
-
-                for idx in 0..64 {
-                    memory.set_satisfied(
-                        token_pool[(idx * 3) % token_pool.len()],
-                        token_pool[(idx * 5 + 1) % token_pool.len()],
-                    );
-                }
-
-                let mut supported = 0usize;
-                for &fact_id in fact_pool.iter().take(16) {
-                    supported += memory.parents_supported_by(fact_id).len();
-                }
-                black_box(supported);
-
-                for idx in 0..1024 {
-                    black_box(memory.remove_support(
-                        token_pool[idx % token_pool.len()],
-                        fact_pool[idx % fact_pool.len()],
-                        0,
-                    ));
-                }
-
-                for &token_id in token_pool.iter().take(64) {
-                    memory.remove_parent_token(token_id);
-                }
-
-                black_box(memory.is_empty());
+                black_box(memory.decisions());
             },
             BatchSize::SmallInput,
         );
@@ -1237,11 +1140,9 @@ criterion_group!(
     bench_beta_fanout_index_cycle,
     bench_beta_memory_store_cycle,
     bench_beta_membership_sizes,
-    bench_beta_negative_memory_store_cycle,
+    bench_beta_match_memory_store_cycle,
     bench_beta_ncc_memory_store_cycle,
-    bench_beta_exists_memory_store_cycle,
-    bench_negative_memory_outer_index_cycle,
-    bench_exists_memory_outer_index_cycle,
+    bench_match_memory_outer_index_cycle,
     bench_ncc_memory_outer_index_cycle,
     bench_agenda_token_index_cycle,
 );

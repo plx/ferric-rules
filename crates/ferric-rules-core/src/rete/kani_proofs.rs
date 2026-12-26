@@ -9,9 +9,11 @@
 //!   symbols, instance names, external addresses) and for two fact
 //!   addresses, `values_join_eq` is `Some(key_a == key_b)` of their
 //!   `AtomKey`s — the `Equal` join test passes exactly for the facts an
-//!   `AtomKey` index lookup returns. Its keyless side: a `Void` or a
-//!   multifield of at most one integer (which no index holds) is never
-//!   join-equal to a scalar atom, in either order.
+//!   `AtomKey` identifies. Its keyless side: a `Void` or a multifield of at
+//!   most one integer (which has no `AtomKey` of its own) is never
+//!   join-equal to a scalar atom, in either order. Alpha indexes file facts under
+//!   a `value_hash` and need less, that equal values have the same one: see
+//!   fact::kani_proofs.
 //! * `evaluate_join`, one test at a time and one copy per test type:
 //!   `Equal`/`NotEqual` on scalar atoms (join equality: same type and
 //!   content, cross-type values unequal), and `Compare` with each operator
@@ -55,13 +57,14 @@
 //! fast path for `Equal`/`NotEqual` when `Void`, multifields or strings are
 //! involved, strings in the index lemma (string identity of `AtomKey` is
 //! covered by alpha::kani_proofs; harnesses with symbolic strings and with
-//! nine concrete string pairs ran out of memory), the index lemma for two
-//! multifields (a keyless bound value makes candidate collection scan, so
-//! soundness does not depend on it), multi-test lists in `evaluate_join` and
-//! `evaluate_pattern` without a plan (the loop is modelled in
+//! nine concrete string pairs ran out of memory), the index lemma for longer
+//! multifields, under which keys a fact is filed (rete::search_tests, and the model in
+//! verification/verus/core_matching.rs),
+//! multi-test lists in `evaluate_join` and
+//! `check_join` without a plan (the loop is modelled in
 //! verification/verus/core_matching.rs), the soundness of sequence
 //! physical selectors on real splits (proved unboundedly for the placement
-//! model in the Verus file) and `evaluate_pattern`/`split_matches` with a
+//! model in the Verus file) and `first_split`/`split_matches` with a
 //! sequence plan against a naive split enumeration (both harnesses ran out
 //! of memory in symbolic execution, even with two-field plans and facts).
 //! Not attempted: `indexed_parent_tokens` (beta-memory index) and
@@ -366,9 +369,9 @@ fn check_index_lemma(a: &Value, b: &Value) -> Option<bool> {
 }
 
 /// Index soundness and completeness lemma, for scalar atoms: join
-/// equality holds exactly when the `AtomKey`s are equal — so an alpha-memory
-/// index keyed by `AtomKey` returns a fact iff the `Equal` join test on that
-/// slot passes. Integer/float twins, signed zeros, NaN payloads, symbols vs
+/// equality holds exactly when the `AtomKey`s are equal — so a beta-memory
+/// index keyed by `AtomKey` returns exactly the tokens for which the `Equal`
+/// join test passes. Integer/float twins, signed zeros, NaN payloads, symbols vs
 /// instance names are all distinguished.
 #[kani::proof]
 #[kani::unwind(2)]
@@ -403,8 +406,7 @@ fn split_scalar_atom(check: &impl Fn(Value)) {
     }
 }
 
-/// `keyless` has no `AtomKey` (so no index holds a fact with that field
-/// value), and join equality with any scalar atom, in either order, is the
+/// `keyless` has no `AtomKey`, and join equality with any scalar atom, in either order, is the
 /// documented `expected` (`None` for `Void`, `Some(false)` across types).
 fn check_keyless_against_atoms(keyless: &Value, expected: Option<bool>) {
     assert!(AtomKey::from_value(keyless).is_none());
@@ -416,10 +418,9 @@ fn check_keyless_against_atoms(keyless: &Value, expected: Option<bool>) {
 }
 
 /// The keyless side of the index lemma: a keyless value (`Void` or a
-/// multifield of at most one integer, which an `AtomKey` index never holds)
-/// is never join-equal to a scalar atom, in either order, so a fact whose
-/// field is keyless is rightly left out of an index lookup for a keyed
-/// bound value. `Void` is incomparable (`None`), a multifield against an
+/// multifield of at most one integer) is never join-equal to a scalar atom, in
+/// either order, so an index lookup for an atom need not return a fact whose field is
+/// keyless. `Void` is incomparable (`None`), a multifield against an
 /// atom is `Some(false)` (`values_join_eq` doc). One copy per keyless kind
 /// and atom variant (a version with symbolic variants ran out of memory).
 #[kani::proof]

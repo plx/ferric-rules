@@ -196,15 +196,21 @@ which the other one got their common match is noted.
 The resume test checks the order in which new facts and retractions activate them.
 Schema 22 bytes remain unchanged and are explicitly rejected.
 
-`schema-24.cbor` is the current format. Its source is that of schema 23, loaded by
+`schema-24.cbor` preserves the previous format. Its source is that of schema 23, loaded by
 an engine with the same limit on partial matches and one of 400 split attempts.
 The resume test checks that a restored engine counts the same attempts as the
 saved one, stops at that limit, and is usable again after a reset.
 Schema 23 bytes remain unchanged and are explicitly rejected.
 
-Regenerate the schema 24 files only after an intentional change to their
+`schema-25.cbor` is the current format. Its source adds a `not` and an `exists` that two
+facts decide about, each with one of several splits. The resume test retracts the facts
+one by one, with another save in between, and checks the order in which the rules are
+activated.
+Schema 24 bytes remain unchanged and are explicitly rejected.
+
+Regenerate the schema 25 files only after an intentional change to their
 unreleased layout:
 
 ```sh
-cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_four_fixtures -- --ignored
+cargo test -p ferric-rules-runtime --features serde regenerate_schema_twenty_five_fixtures -- --ignored
 ```

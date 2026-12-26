@@ -29,7 +29,7 @@
 //!   - returns each removed token exactly once, paired with its pre-state
 //!     value; leaves all other tokens untouched; and preserves `wf`.
 //! * Fact retraction as performed by `NetworkDrive::retract_fact`
-//!   (crates/ferric-rules-core/src/rete/retract.rs:97 fn withdraw_fact:
+//!   (crates/ferric-rules-core/src/rete/retract.rs:106 fn withdraw_fact:
 //!   `tokens_containing`, then `retraction_roots`, then the subtree of each root,
 //!   in any order, then the removal of all their tokens): the subtrees have no
 //!   token in common, `wf` is preserved, every removed token is reported once
@@ -930,7 +930,7 @@ impl<T, F> StoreModel<T, F> {
         affected.filter(|t: T| !self.has_affected_ancestor(t, affected))
     }
 
-    /// The `for root in ..` loop of crates/ferric-rules-core/src/rete/retract.rs:102
+    /// The `for root in ..` loop of crates/ferric-rules-core/src/rete/retract.rs:106
     /// fn withdraw_fact, which appends the subtree of each root to one vector.
     pub open spec fn collect_subtrees(self, roots: Seq<T>, order: spec_fn(T, Set<T>) -> Seq<T>) -> Seq<T>
         decreases roots.len(),
@@ -1779,7 +1779,7 @@ impl<T, F> StoreModel<T, F> {
         }
     }
 
-    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete/retract.rs:97
+    /// `NetworkDrive::retract_fact` (crates/ferric-rules-core/src/rete/retract.rs:106
     /// fn withdraw_fact) end to end: `tokens_containing` collected into a set,
     /// `retraction_roots` over any hash-set order of it, then the subtree of each
     /// root.

@@ -21,9 +21,8 @@ fn validate_workload(source: &str, n_sensors: usize, m_readings: usize) {
 /// Exists CE benchmark: scales the number of supporting facts per parent token.
 ///
 /// For N sensors each with M readings, the exists node sees N parent tokens
-/// each backed by M supporters. This exercises the `ExistsMemory` bidirectional
-/// hash maps (`support`, `satisfied`, `fact_to_parents`) and the
-/// `parents_supported_by()` Vec allocation.
+/// each with M facts that match it. The first of them supports the parent, and the node
+/// ignores the others, so this measures how soon it does.
 fn generate_exists_source(n_sensors: usize, m_readings: usize) -> String {
     let mut source = String::from(
         "\

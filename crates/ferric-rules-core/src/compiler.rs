@@ -17,11 +17,10 @@ use smallvec::SmallVec;
 
 use crate::alpha::{
     constant_test_count, AlphaEntryType, AlphaMemoryId, AlphaNetwork, ConstantTest,
-    ConstantTestType, SlotIndex,
+    ConstantTestType, IndexedField, SlotIndex,
 };
 use crate::beta::{
-    variable_order, BetaNode, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience,
-    TestOwner,
+    variable_order, HostTests, JoinTest, JoinTestType, RuleId, RuleVariables, Salience, TestOwner,
 };
 use crate::binding::{BoundField, VarId, VarMap};
 use crate::fact::FactBase;
@@ -30,7 +29,7 @@ use crate::pattern_network::{
     PatternPath,
 };
 use crate::pattern_walk::{OwnedExpression, PatternTest, PatternWalk, WalkOwner, WalkPlan};
-use crate::rete::{indexable_tests, ReteNetwork, RulePriming, UnmatchedFacts};
+use crate::rete::{indexable_tests, searchable_tests, ReteNetwork, RulePriming, UnmatchedFacts};
 use crate::sequence::SequencePattern;
 use crate::symbol::Symbol;
 use crate::token::NodeId;
@@ -1770,9 +1769,15 @@ impl ReteCompiler {
         pattern: &CompilablePattern,
     ) {
         let rete = &mut *build.rete;
-        for (alpha_slot, _) in indexable_tests(tests, pattern.sequence.as_ref()) {
+        // Other indexes than those of a fixed field are for nodes that look for one match.
+        // A join goes through all matches, so it gains less from the memory that they take.
+        let quantified = pattern.negated || pattern.exists;
+        for (field, _) in searchable_tests(tests, pattern.sequence.as_ref()) {
+            if !(quantified || matches!(field, IndexedField::Slot(_))) {
+                continue;
+            }
             if let Some(memory) = rete.alpha.get_memory_mut(alpha_memory) {
-                memory.request_index(alpha_slot, build.fact_base);
+                memory.request_index(field, build.fact_base);
             }
         }
         // Priming the rule fills the parent's indexes.
@@ -1839,23 +1844,15 @@ impl ReteCompiler {
         scope: &Scope,
     ) {
         let conditions: Vec<_> = pattern.conditions.iter().collect();
-        let new = match build.rete.beta.get_node(node) {
-            Some(
-                BetaNode::Negative { tests, search, .. } | BetaNode::Exists { tests, search, .. },
-            ) => {
-                // The splits of a sequence pattern are searched one by one exactly if a
-                // walk has kept them.
-                let one_by_one = if pattern.sequence.is_some() {
-                    pattern.walk.is_some()
-                } else {
-                    !conditions.is_empty() || tests.iter().any(|test| test.test_type.can_err())
-                };
-                search.is_none() && (one_by_one || !after.is_empty())
-            }
-            _ => false,
-        };
+        // Without tests of the host, a node only compares.
+        let new = (!conditions.is_empty() || !after.is_empty())
+            && build
+                .rete
+                .beta
+                .get_node(node)
+                .is_some_and(|node| node.match_tests().is_none());
         if new {
-            build.rete.beta.set_search(node);
+            build.rete.beta.set_match_tests(node);
         }
 
         // The tests read the fields of the pattern beside earlier variables. Another
@@ -1867,7 +1864,7 @@ impl ReteCompiler {
             let read: HashSet<Symbol> = read.copied().collect();
             let mut inner = scope.clone();
             for &(slot, name) in fields.iter().filter(|(_, name)| read.contains(name)) {
-                let field = build.rete.beta.bind_search(node, slot);
+                let field = build.rete.beta.bind_match(node, slot);
                 inner.variables.insert(name, field);
             }
             build.host_tests(&conditions, &inner)

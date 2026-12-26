@@ -8747,12 +8747,15 @@ mod pattern_restriction_tests {
         ] {
             let mut engine = Engine::new(crate::EngineConfig::utf8());
             engine.load_str(&format!("(defrule r {lhs} =>)")).unwrap();
-            let nodes = engine.rete.cardinality();
-            let quantified = (
-                nodes.negative_memories,
-                nodes.ncc_memories,
-                nodes.exists_memories,
-            );
+            let mut quantified = (0, 0, 0);
+            for node in engine.rete.beta.iter_nodes() {
+                match node.1 {
+                    ferric_rules_core::BetaNode::Negative { .. } => quantified.0 += 1,
+                    ferric_rules_core::BetaNode::Ncc { .. } => quantified.1 += 1,
+                    ferric_rules_core::BetaNode::Exists { .. } => quantified.2 += 1,
+                    _ => {}
+                }
+            }
             assert_eq!(quantified, expected, "{lhs}");
         }
     }

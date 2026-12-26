@@ -41,10 +41,9 @@ pub mod binding;
 pub mod comparison;
 pub mod compiler;
 pub mod encoding;
-pub mod exists;
 pub mod fact;
+pub mod match_memory;
 pub mod ncc;
-pub mod negative;
 pub mod pattern_network;
 pub mod pattern_walk;
 pub mod rete;
@@ -62,11 +61,11 @@ pub use agenda::{
 };
 pub use alpha::{
     AlphaEntryType, AlphaMemory, AlphaMemoryId, AlphaNetwork, AlphaNode, ConstantTest,
-    ConstantTestType, SlotIndex,
+    ConstantTestType, IndexedField, SlotIndex,
 };
 pub use beta::{
-    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType,
-    MatchSearch, RuleId, RuleVariables, Salience, TestOwner,
+    BetaMemory, BetaMemoryId, BetaNetwork, BetaNode, HostTests, JoinTest, JoinTestType, MatchTests,
+    RuleId, RuleVariables, Salience, TestOwner,
 };
 pub use binding::{BindingSet, BoundField, BoundSlots, VarId, VarMap};
 pub use comparison::{Comparison, ComparisonError, ComparisonOp, TestOutcome};
@@ -75,13 +74,12 @@ pub use compiler::{
     ConditionCompilationPlan, FieldKey, JoinKey, MatchCondition, ReteCompiler,
 };
 pub use encoding::{EncodingError, StringEncoding};
-pub use exists::{ExistsMemory, ExistsMemoryId};
 pub use fact::{
     Fact, FactBase, FactEntry, FactId, FactInsertionResult, FactTimestampExhausted, OrderedFact,
     TemplateFact, TemplateId, Timestamp,
 };
+pub use match_memory::{Decision, MatchMemory, MatchMemoryId};
 pub use ncc::{NccGroupKey, NccMemory, NccMemoryId};
-pub use negative::{NegativeMemory, NegativeMemoryId};
 pub use pattern_network::{
     ExpressionKey, ExpressionToken, FieldAccess, JoinedField, PathVariable, PatternEntry,
     PatternNodeId, PatternNodeKey, PatternPath,

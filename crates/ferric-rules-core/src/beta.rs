@@ -12,9 +12,8 @@ use std::sync::Arc;
 use crate::alpha::{AlphaMemoryId, SlotIndex};
 use crate::binding::{BindingSet, BoundField, BoundSlots, ValueRef, VarId};
 use crate::comparison::Comparison;
-use crate::exists::{ExistsMemory, ExistsMemoryId};
+use crate::match_memory::{MatchMemory, MatchMemoryId};
 use crate::ncc::{NccMemory, NccMemoryId};
-use crate::negative::{NegativeMemory, NegativeMemoryId};
 use crate::pattern_network::{PatternEntry, PatternNetwork, PatternNodeId};
 use crate::sequence::SequencePattern;
 use crate::token::{NodeId, TokenId, TokenStore};
@@ -591,16 +590,11 @@ impl HostTests {
     }
 }
 
-/// How a negative or exists node finds matches if a test on them can be an error
-/// or needs the host.
-///
-/// Such a node works as CLIPS does: it evaluates one match after another until
-/// one decides, keeps that one alone, and goes on from there when its fact is
-/// retracted. A test that CLIPS does not reach is not evaluated. Other nodes
-/// record every match, which gives the same result for tests that only compare.
+/// What the host evaluates at a negative or exists node, which has this exactly if
+/// there is such a test.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct MatchSearch {
+pub struct MatchTests {
     /// What the host evaluates for each match, after the join tests.
     pub matching: Option<HostTests>,
     /// What the pattern binds for these tests.
@@ -667,9 +661,9 @@ pub enum BetaNode {
         pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
-        search: Option<Arc<MatchSearch>>,
+        match_tests: Option<Arc<MatchTests>>,
         memory: BetaMemoryId,
-        neg_memory: NegativeMemoryId,
+        matches: MatchMemoryId,
         children: Arc<[NodeId]>,
     },
     /// NCC node: blocks parent tokens when a subnetwork conjunction has results.
@@ -690,7 +684,7 @@ pub enum BetaNode {
         /// The part of it that these conditions do not read, but that the rest of a group
         /// reads which starts with this one.
         tied: Arc<[BoundField]>,
-        /// The test CEs that follow the condition, see [`MatchSearch::passing`].
+        /// The test CEs that follow the condition, see [`MatchTests::passing`].
         passing: Option<Arc<HostTests>>,
         memory: BetaMemoryId,
         ncc_memory: NccMemoryId,
@@ -711,9 +705,9 @@ pub enum BetaNode {
         pattern: PatternNodeId,
         tests: Arc<[JoinTest]>,
         sequence: Option<Arc<SequencePattern>>,
-        search: Option<Arc<MatchSearch>>,
+        match_tests: Option<Arc<MatchTests>>,
         memory: BetaMemoryId,
-        exists_memory: ExistsMemoryId,
+        matches: MatchMemoryId,
         children: Arc<[NodeId]>,
     },
 }
@@ -771,11 +765,20 @@ impl BetaNode {
         }
     }
 
-    /// How a negated or existential node looks for one match at a time, if it
-    /// does.
-    pub(crate) fn search(&self) -> Option<&Arc<MatchSearch>> {
+    /// The memory of a negated or existential node.
+    pub(crate) fn match_memory_id(&self) -> Option<MatchMemoryId> {
         match self {
-            Self::Negative { search, .. } | Self::Exists { search, .. } => search.as_ref(),
+            Self::Negative { matches, .. } | Self::Exists { matches, .. } => Some(*matches),
+            _ => None,
+        }
+    }
+
+    /// What the host evaluates at a negated or existential node, if it does.
+    pub(crate) fn match_tests(&self) -> Option<&Arc<MatchTests>> {
+        match self {
+            Self::Negative { match_tests, .. } | Self::Exists { match_tests, .. } => {
+                match_tests.as_ref()
+            }
             _ => None,
         }
     }
@@ -794,14 +797,18 @@ impl BetaNode {
                 ..
             } => Some((bindings, sequence.as_deref(), host_tests.as_deref())),
             Self::Negative {
-                search, sequence, ..
+                match_tests,
+                sequence,
+                ..
             }
             | Self::Exists {
-                search, sequence, ..
+                match_tests,
+                sequence,
+                ..
             } => {
-                let search = search.as_deref()?;
-                let tests = search.matching.as_ref();
-                Some((&search.bindings, sequence.as_deref(), tests))
+                let tests = match_tests.as_deref()?;
+                let matching = tests.matching.as_ref();
+                Some((&tests.bindings, sequence.as_deref(), matching))
             }
             _ => None,
         }
@@ -816,9 +823,9 @@ impl BetaNode {
                 (host_tests.as_deref(), None)
             }
             Self::Ncc { passing, .. } => (None, passing.as_deref()),
-            Self::Negative { search, .. } | Self::Exists { search, .. } => {
-                search.as_deref().map_or((None, None), |search| {
-                    (search.matching.as_ref(), search.passing.as_ref())
+            Self::Negative { match_tests, .. } | Self::Exists { match_tests, .. } => {
+                match_tests.as_deref().map_or((None, None), |tests| {
+                    (tests.matching.as_ref(), tests.passing.as_ref())
                 })
             }
             Self::Root { .. } | Self::Terminal { .. } | Self::NccPartner { .. } => (None, None),
@@ -838,11 +845,11 @@ impl BetaNode {
                     change(Arc::make_mut(tests));
                 }
             }
-            Self::Negative { search, .. } | Self::Exists { search, .. } => {
-                if let Some(search) = search {
-                    let MatchSearch {
+            Self::Negative { match_tests, .. } | Self::Exists { match_tests, .. } => {
+                if let Some(tests) = match_tests {
+                    let MatchTests {
                         matching, passing, ..
-                    } = Arc::make_mut(search);
+                    } = Arc::make_mut(tests);
                     matching.iter_mut().chain(passing).for_each(change);
                 }
             }
@@ -863,15 +870,14 @@ pub struct BetaNetwork {
     #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
     pub(crate) terminals: HashMap<RuleId, NodeId>,
     pub(crate) memories: Vec<BetaMemory>,
-    pub(crate) neg_memories: Vec<NegativeMemory>,
+    /// Those of negative and exists nodes.
+    pub(crate) match_memories: Vec<MatchMemory>,
     pub(crate) ncc_memories: Vec<NccMemory>,
-    pub(crate) exists_memories: Vec<ExistsMemory>,
     pub(crate) root_id: NodeId,
     pub(crate) next_node_id: u32,
     pub(crate) next_memory_id: u32,
-    pub(crate) next_neg_memory_id: u32,
+    pub(crate) next_match_memory_id: u32,
     pub(crate) next_ncc_memory_id: u32,
-    pub(crate) next_exists_memory_id: u32,
     /// The nodes that each alpha memory feeds, by the pattern that enters them.
     pub(crate) patterns: PatternNetwork,
     /// The joins that a rule being installed made bind more although they have matches
@@ -912,27 +918,24 @@ impl BetaNetwork {
             nodes,
             terminals: HashMap::default(),
             memories: vec![BetaMemory::new(root_memory_id)],
-            neg_memories: Vec::new(),
+            match_memories: Vec::new(),
             ncc_memories: Vec::new(),
-            exists_memories: Vec::new(),
             root_id: root_node_id,
             next_node_id,
             next_memory_id: 1,
-            next_neg_memory_id: 0,
+            next_match_memory_id: 0,
             next_ncc_memory_id: 0,
-            next_exists_memory_id: 0,
             patterns: PatternNetwork::default(),
             late_bindings: Vec::new(),
         }
     }
 
-    pub(crate) fn structural_counts(&self) -> (usize, usize, usize, usize, usize) {
+    pub(crate) fn structural_counts(&self) -> (usize, usize, usize, usize) {
         (
             self.nodes.len(),
             self.memories.len(),
-            self.neg_memories.len(),
+            self.match_memories.len(),
             self.ncc_memories.len(),
-            self.exists_memories.len(),
         )
     }
 
@@ -1004,9 +1007,8 @@ impl BetaNetwork {
             memory.retain_orders(retained, token_store);
         }
         let mut memory_ids = vec![false; self.memories.len()];
-        let mut negative_ids = vec![false; self.neg_memories.len()];
+        let mut match_ids = vec![false; self.match_memories.len()];
         let mut ncc_ids = vec![false; self.ncc_memories.len()];
-        let mut exists_ids = vec![false; self.exists_memories.len()];
         let mut alpha_ids = HashSet::default();
         for node in self.nodes.values_mut() {
             match node {
@@ -1045,12 +1047,11 @@ impl BetaNetwork {
                 _ => {}
             }
             match node {
-                BetaNode::Negative { neg_memory, .. } => negative_ids[neg_memory.0 as usize] = true,
+                BetaNode::Negative { matches, .. } | BetaNode::Exists { matches, .. } => {
+                    match_ids[matches.0 as usize] = true;
+                }
                 BetaNode::Ncc { ncc_memory, .. } | BetaNode::NccPartner { ncc_memory, .. } => {
                     ncc_ids[ncc_memory.0 as usize] = true;
-                }
-                BetaNode::Exists { exists_memory, .. } => {
-                    exists_ids[exists_memory.0 as usize] = true;
                 }
                 _ => {}
             }
@@ -1058,14 +1059,11 @@ impl BetaNetwork {
         let memories = compact_memories(&mut self.memories, &memory_ids, |memory, id| {
             memory.id = BetaMemoryId(id);
         });
-        let negatives = compact_memories(&mut self.neg_memories, &negative_ids, |memory, id| {
-            memory.id = NegativeMemoryId(id);
+        let decided = compact_memories(&mut self.match_memories, &match_ids, |memory, id| {
+            memory.id = MatchMemoryId(id);
         });
         let nccs = compact_memories(&mut self.ncc_memories, &ncc_ids, |memory, id| {
             memory.id = NccMemoryId(id);
-        });
-        let exists = compact_memories(&mut self.exists_memories, &exists_ids, |memory, id| {
-            memory.id = ExistsMemoryId(id);
         });
         for node in self.nodes.values_mut() {
             match node {
@@ -1080,22 +1078,18 @@ impl BetaNetwork {
                 _ => {}
             }
             match node {
-                BetaNode::Negative { neg_memory, .. } => {
-                    *neg_memory = NegativeMemoryId(negatives[neg_memory.0 as usize].unwrap());
+                BetaNode::Negative { matches, .. } | BetaNode::Exists { matches, .. } => {
+                    *matches = MatchMemoryId(decided[matches.0 as usize].unwrap());
                 }
                 BetaNode::Ncc { ncc_memory, .. } | BetaNode::NccPartner { ncc_memory, .. } => {
                     *ncc_memory = NccMemoryId(nccs[ncc_memory.0 as usize].unwrap());
-                }
-                BetaNode::Exists { exists_memory, .. } => {
-                    *exists_memory = ExistsMemoryId(exists[exists_memory.0 as usize].unwrap());
                 }
                 _ => {}
             }
         }
         self.next_memory_id = u32::try_from(self.memories.len()).unwrap();
-        self.next_neg_memory_id = u32::try_from(self.neg_memories.len()).unwrap();
+        self.next_match_memory_id = u32::try_from(self.match_memories.len()).unwrap();
         self.next_ncc_memory_id = u32::try_from(self.ncc_memories.len()).unwrap();
-        self.next_exists_memory_id = u32::try_from(self.exists_memories.len()).unwrap();
         alpha_ids
     }
 
@@ -1242,35 +1236,35 @@ impl BetaNetwork {
         BoundField { node: join, index }
     }
 
-    /// Let a new negative or exists node look for one match at a time.
-    pub(crate) fn set_search(&mut self, node: NodeId) {
+    /// Prepare a new negative or exists node for tests of the host.
+    pub(crate) fn set_match_tests(&mut self, node: NodeId) {
         match self.nodes.get_mut(&node) {
-            Some(BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. }) => {
-                *search = Some(Arc::default());
+            Some(BetaNode::Negative { match_tests, .. } | BetaNode::Exists { match_tests, .. }) => {
+                *match_tests = Some(Arc::default());
             }
-            _ => panic!("only negative and exists nodes search for a match"),
+            _ => panic!("only negative and exists nodes test their matches"),
         }
     }
 
-    /// Make a node that searches bind a slot of each match for the tests on it, if it
-    /// does not do so already. No match keeps such a value.
-    pub(crate) fn bind_search(&mut self, node: NodeId, slot: SlotIndex) -> BoundField {
+    /// Make a node with tests of the host bind a slot of each match for them, if it does
+    /// not do so already. No match keeps such a value.
+    pub(crate) fn bind_match(&mut self, node: NodeId, slot: SlotIndex) -> BoundField {
         let Some(
             BetaNode::Negative {
-                search: Some(search),
+                match_tests: Some(tests),
                 ..
             }
             | BetaNode::Exists {
-                search: Some(search),
+                match_tests: Some(tests),
                 ..
             },
         ) = self.nodes.get_mut(&node)
         else {
-            panic!("only a search binds what it tests");
+            panic!("only a node with tests of the host binds a match");
         };
         let slot = Some(slot);
-        let index = search.bindings.place(slot);
-        let index = index.unwrap_or_else(|| Arc::make_mut(search).bindings.add(slot).0);
+        let index = tests.bindings.place(slot);
+        let index = index.unwrap_or_else(|| Arc::make_mut(tests).bindings.add(slot).0);
         BoundField { node, index }
     }
 
@@ -1291,10 +1285,10 @@ impl BetaNetwork {
             }
         }
         let shared = match self.nodes.get_mut(&node) {
-            Some(BetaNode::Negative { search, .. } | BetaNode::Exists { search, .. }) => {
-                if let Some(search) = search.as_mut().map(Arc::make_mut) {
-                    add(&mut search.matching, matching);
-                    add(&mut search.passing, passing);
+            Some(BetaNode::Negative { match_tests, .. } | BetaNode::Exists { match_tests, .. }) => {
+                if let Some(tests) = match_tests.as_mut().map(Arc::make_mut) {
+                    add(&mut tests.matching, matching);
+                    add(&mut tests.passing, passing);
                 }
                 return;
             }
@@ -1400,14 +1394,14 @@ impl BetaNetwork {
     ///
     /// A negative node blocks parent tokens when matching facts exist in the
     /// alpha memory. Returns the node ID, beta memory ID (for unblocked tokens),
-    /// and negative memory ID (for blocker tracking).
+    /// and match memory ID (for the fact that blocks each of the others).
     #[allow(clippy::cast_possible_truncation)]
     pub fn create_negative_node(
         &mut self,
         parent: NodeId,
         entry: impl Into<PatternEntry>,
         tests: Vec<JoinTest>,
-    ) -> (NodeId, BetaMemoryId, NegativeMemoryId) {
+    ) -> (NodeId, BetaMemoryId, MatchMemoryId) {
         let entry = entry.into();
         let node_id = self.allocate_node_id();
         let pattern = self.patterns.subscribe(entry, node_id);
@@ -1415,8 +1409,7 @@ impl BetaNetwork {
         let memory_id = BetaMemoryId(self.next_memory_id);
         self.next_memory_id += 1;
 
-        let neg_memory_id = NegativeMemoryId(self.next_neg_memory_id);
-        self.next_neg_memory_id += 1;
+        let matches = self.create_match_memory();
 
         let node = BetaNode::Negative {
             parent,
@@ -1424,21 +1417,19 @@ impl BetaNetwork {
             pattern,
             tests: tests.into(),
             sequence: None,
-            search: None,
+            match_tests: None,
             memory: memory_id,
-            neg_memory: neg_memory_id,
+            matches,
             children: Arc::from([]),
         };
 
         self.nodes.insert(node_id, node);
         debug_assert_eq!(self.memories.len(), memory_id.0 as usize);
         self.memories.push(BetaMemory::new(memory_id));
-        debug_assert_eq!(self.neg_memories.len(), neg_memory_id.0 as usize);
-        self.neg_memories.push(NegativeMemory::new(neg_memory_id));
 
         self.attach_child_to_parent(parent, node_id);
 
-        (node_id, memory_id, neg_memory_id)
+        (node_id, memory_id, matches)
     }
 
     /// Create the NCC node and its partner for a subnetwork that starts below
@@ -1516,14 +1507,14 @@ impl BetaNetwork {
     ///
     /// An exists node propagates when at least one supporting fact exists in the
     /// alpha memory. Returns the node ID, beta memory ID (for pass-through tokens),
-    /// and exists memory ID (for support tracking).
+    /// and match memory ID (for the fact that supports each of these).
     #[allow(clippy::cast_possible_truncation)]
     pub fn create_exists_node(
         &mut self,
         parent: NodeId,
         entry: impl Into<PatternEntry>,
         tests: Vec<JoinTest>,
-    ) -> (NodeId, BetaMemoryId, ExistsMemoryId) {
+    ) -> (NodeId, BetaMemoryId, MatchMemoryId) {
         let entry = entry.into();
         let node_id = self.allocate_node_id();
         let pattern = self.patterns.subscribe(entry, node_id);
@@ -1531,8 +1522,7 @@ impl BetaNetwork {
         let memory_id = BetaMemoryId(self.next_memory_id);
         self.next_memory_id += 1;
 
-        let exists_memory_id = ExistsMemoryId(self.next_exists_memory_id);
-        self.next_exists_memory_id += 1;
+        let matches = self.create_match_memory();
 
         let node = BetaNode::Exists {
             parent,
@@ -1540,22 +1530,19 @@ impl BetaNetwork {
             pattern,
             tests: tests.into(),
             sequence: None,
-            search: None,
+            match_tests: None,
             memory: memory_id,
-            exists_memory: exists_memory_id,
+            matches,
             children: Arc::from([]),
         };
 
         self.nodes.insert(node_id, node);
         debug_assert_eq!(self.memories.len(), memory_id.0 as usize);
         self.memories.push(BetaMemory::new(memory_id));
-        debug_assert_eq!(self.exists_memories.len(), exists_memory_id.0 as usize);
-        self.exists_memories
-            .push(ExistsMemory::new(exists_memory_id));
 
         self.attach_child_to_parent(parent, node_id);
 
-        (node_id, memory_id, exists_memory_id)
+        (node_id, memory_id, matches)
     }
 
     /// Get a beta node by ID.
@@ -1606,15 +1593,33 @@ impl BetaNetwork {
         }
     }
 
-    /// Get a negative memory by ID.
+    /// Get a match memory by ID.
     #[must_use]
-    pub fn get_neg_memory(&self, id: NegativeMemoryId) -> Option<&NegativeMemory> {
-        self.neg_memory(id)
+    pub fn get_match_memory(&self, id: MatchMemoryId) -> Option<&MatchMemory> {
+        self.match_memories.get(id.0 as usize)
     }
 
-    /// Get a mutable reference to a negative memory by ID.
-    pub fn get_neg_memory_mut(&mut self, id: NegativeMemoryId) -> Option<&mut NegativeMemory> {
-        self.neg_memory_mut(id)
+    /// The match memory of a negative or exists node.
+    #[must_use]
+    pub fn match_memory(&self, node: NodeId) -> Option<&MatchMemory> {
+        self.get_match_memory(self.get_node(node)?.match_memory_id()?)
+    }
+
+    /// Get a mutable reference to a match memory by ID.
+    pub fn get_match_memory_mut(&mut self, id: MatchMemoryId) -> Option<&mut MatchMemory> {
+        self.match_memories.get_mut(id.0 as usize)
+    }
+
+    pub(crate) fn match_memory_mut(&mut self, node: NodeId) -> Option<&mut MatchMemory> {
+        self.get_match_memory_mut(self.get_node(node)?.match_memory_id()?)
+    }
+
+    fn create_match_memory(&mut self) -> MatchMemoryId {
+        let id = MatchMemoryId(self.next_match_memory_id);
+        self.next_match_memory_id += 1;
+        debug_assert_eq!(self.match_memories.len(), id.0 as usize);
+        self.match_memories.push(MatchMemory::new(id));
+        id
     }
 
     /// Get an NCC memory by ID.
@@ -1626,17 +1631,6 @@ impl BetaNetwork {
     /// Get a mutable reference to an NCC memory by ID.
     pub fn get_ncc_memory_mut(&mut self, id: NccMemoryId) -> Option<&mut NccMemory> {
         self.ncc_memory_mut(id)
-    }
-
-    /// Get an exists memory by ID.
-    #[must_use]
-    pub fn get_exists_memory(&self, id: ExistsMemoryId) -> Option<&ExistsMemory> {
-        self.exists_memory(id)
-    }
-
-    /// Get a mutable reference to an exists memory by ID.
-    pub fn get_exists_memory_mut(&mut self, id: ExistsMemoryId) -> Option<&mut ExistsMemory> {
-        self.exists_memory_mut(id)
     }
 
     /// The nodes that facts in an alpha memory enter, grouped by pattern node
@@ -1689,13 +1683,12 @@ impl BetaNetwork {
         self.get_memory(memory)?.late_copy(node, birth)
     }
 
-    /// The facts that the negative and exists memories list for their tokens, and
+    /// The tokens that a fact decides about at negative and exists nodes, and
     /// the partial matches and results that the NCC memories hold.
     pub(crate) fn listed_facts(&self) -> usize {
-        let blockers = self.neg_memories.iter().map(NegativeMemory::listed_facts);
-        let supports = self.exists_memories.iter().map(ExistsMemory::listed_facts);
+        let decisions = self.match_memories.iter().map(MatchMemory::decisions);
         let grouped = self.ncc_memories.iter().map(NccMemory::listed_matches);
-        blockers.chain(supports).chain(grouped).sum()
+        decisions.chain(grouped).sum()
     }
 
     /// Those of [`Self::listed_facts`] at nodes that are not `retained`.
@@ -1704,12 +1697,9 @@ impl BetaNetwork {
             .iter()
             .filter(|(id, _)| !retained.contains(id))
             .map(|(_, node)| match node {
-                BetaNode::Negative { neg_memory, .. } => self
-                    .get_neg_memory(*neg_memory)
-                    .map_or(0, NegativeMemory::listed_facts),
-                BetaNode::Exists { exists_memory, .. } => self
-                    .get_exists_memory(*exists_memory)
-                    .map_or(0, ExistsMemory::listed_facts),
+                BetaNode::Negative { matches, .. } | BetaNode::Exists { matches, .. } => self
+                    .get_match_memory(*matches)
+                    .map_or(0, MatchMemory::decisions),
                 BetaNode::Ncc { ncc_memory, .. } => self
                     .get_ncc_memory(*ncc_memory)
                     .map_or(0, NccMemory::listed_matches),
@@ -1718,29 +1708,25 @@ impl BetaNetwork {
             .sum()
     }
 
-    /// Clear all runtime state from beta and negative memories, preserving network structure.
+    /// Clear all runtime state from the memories, preserving network structure.
     pub fn clear_all_runtime(&mut self) {
         self.patterns.forget_facts();
         for memory in &mut self.memories {
             memory.clear();
         }
-        for neg_memory in &mut self.neg_memories {
-            neg_memory.clear();
+        for memory in &mut self.match_memories {
+            memory.clear();
         }
         for ncc_memory in &mut self.ncc_memories {
             ncc_memory.clear();
-        }
-        for exists_memory in &mut self.exists_memories {
-            exists_memory.clear();
         }
     }
 
     /// Whether no memory holds a partial match, or anything about one.
     pub(crate) fn is_cleared(&self) -> bool {
         self.memories.iter().all(BetaMemory::is_empty)
-            && self.neg_memories.iter().all(NegativeMemory::is_empty)
+            && self.match_memories.iter().all(MatchMemory::is_empty)
             && self.ncc_memories.iter().all(NccMemory::is_empty)
-            && self.exists_memories.iter().all(ExistsMemory::is_empty)
     }
 
     /// Check a rule installation's conservative node demand before any graph mutation.
@@ -1780,9 +1766,9 @@ impl BetaNetwork {
         self.memories.iter().map(|memory| memory.id)
     }
 
-    /// Iterate over all negative memory IDs.
-    pub fn neg_memory_ids(&self) -> impl Iterator<Item = NegativeMemoryId> + '_ {
-        self.neg_memories.iter().map(|memory| memory.id)
+    /// Iterate over all match memory IDs.
+    pub fn match_memory_ids(&self) -> impl Iterator<Item = MatchMemoryId> + '_ {
+        self.match_memories.iter().map(|memory| memory.id)
     }
 
     /// Iterate over all NCC memory IDs.
@@ -1797,11 +1783,6 @@ impl BetaNetwork {
             BetaNode::Ncc { ncc_memory, .. } if *ncc_memory == ncc_memory_id => Some(*node_id),
             _ => None,
         })
-    }
-
-    /// Iterate over all exists memory IDs.
-    pub fn exists_memory_ids(&self) -> impl Iterator<Item = ExistsMemoryId> + '_ {
-        self.exists_memories.iter().map(|memory| memory.id)
     }
 
     fn attach_child_to_parent(&mut self, parent: NodeId, child_id: NodeId) {
@@ -1879,15 +1860,15 @@ impl BetaNetwork {
                     );
                 }
                 BetaNode::Negative {
-                    memory, neg_memory, ..
+                    memory, matches, ..
                 } => {
                     crate::snapshot::require!(
                         self.memory(*memory).is_some(),
                         "Negative node {node_id:?} references non-existent beta memory {memory:?}"
                     );
                     crate::snapshot::require!(
-                        self.neg_memory(*neg_memory).is_some(),
-                        "Negative node {node_id:?} references non-existent negative memory {neg_memory:?}"
+                        self.get_match_memory(*matches).is_some(),
+                        "Negative node {node_id:?} references non-existent match memory {matches:?}"
                     );
                 }
                 BetaNode::Ncc {
@@ -1924,17 +1905,15 @@ impl BetaNetwork {
                     );
                 }
                 BetaNode::Exists {
-                    memory,
-                    exists_memory,
-                    ..
+                    memory, matches, ..
                 } => {
                     crate::snapshot::require!(
                         self.memory(*memory).is_some(),
                         "Exists node {node_id:?} references non-existent beta memory {memory:?}"
                     );
                     crate::snapshot::require!(
-                        self.exists_memory(*exists_memory).is_some(),
-                        "Exists node {node_id:?} references non-existent exists memory {exists_memory:?}"
+                        self.get_match_memory(*matches).is_some(),
+                        "Exists node {node_id:?} references non-existent match memory {matches:?}"
                     );
                 }
                 _ => {}
@@ -1985,9 +1964,35 @@ impl BetaNetwork {
             self.root_id
         );
 
-        // Check 7: All negative memories are internally consistent
-        for neg_mem in &self.neg_memories {
-            neg_mem.validate_consistency()?;
+        // Check 7: All match memories are internally consistent, and a node passes on
+        // what a fact supports, or only what none blocks
+        for (node_id, node) in &self.nodes {
+            let Some(memory) = self.match_memory(*node_id) else {
+                continue;
+            };
+            memory.validate_consistency()?;
+            let parents = node
+                .parent_node()
+                .and_then(|parent| self.memory_id_for_node(parent))
+                .and_then(|memory| self.memory(memory))
+                .ok_or("a node that decides about matches has no parent memory")?;
+            crate::snapshot::require!(
+                memory
+                    .decided
+                    .keys()
+                    .chain(memory.passed.keys())
+                    .all(|parent| parents.contains(*parent)),
+                "{node_id:?} decides about a foreign partial match"
+            );
+            let supports = matches!(node, BetaNode::Exists { .. });
+            crate::snapshot::require!(
+                memory
+                    .passed
+                    .keys()
+                    .all(|parent| memory.is_decided(*parent) == supports)
+                    && (!supports || memory.passed.len() == memory.decided.len()),
+                "{node_id:?} passes a partial match on against the fact that decides about it"
+            );
         }
 
         // Check 8: All NCC memories are internally consistent
@@ -1995,10 +2000,6 @@ impl BetaNetwork {
             ncc_mem.validate_consistency()?;
         }
 
-        // Check 9: All exists memories are internally consistent
-        for exists_mem in &self.exists_memories {
-            exists_mem.validate_consistency()?;
-        }
         Ok(())
     }
 
@@ -2010,28 +2011,12 @@ impl BetaNetwork {
         self.memories.get_mut(id.0 as usize)
     }
 
-    fn neg_memory(&self, id: NegativeMemoryId) -> Option<&NegativeMemory> {
-        self.neg_memories.get(id.0 as usize)
-    }
-
-    fn neg_memory_mut(&mut self, id: NegativeMemoryId) -> Option<&mut NegativeMemory> {
-        self.neg_memories.get_mut(id.0 as usize)
-    }
-
     fn ncc_memory(&self, id: NccMemoryId) -> Option<&NccMemory> {
         self.ncc_memories.get(id.0 as usize)
     }
 
     fn ncc_memory_mut(&mut self, id: NccMemoryId) -> Option<&mut NccMemory> {
         self.ncc_memories.get_mut(id.0 as usize)
-    }
-
-    fn exists_memory(&self, id: ExistsMemoryId) -> Option<&ExistsMemory> {
-        self.exists_memories.get(id.0 as usize)
-    }
-
-    fn exists_memory_mut(&mut self, id: ExistsMemoryId) -> Option<&mut ExistsMemory> {
-        self.exists_memories.get_mut(id.0 as usize)
     }
 }
 

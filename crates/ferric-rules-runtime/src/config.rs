@@ -41,7 +41,7 @@ pub struct EngineConfig {
     /// no limit, like CLIPS. These count:
     ///
     /// - the tokens of the match network and the activations on the agenda;
-    /// - the facts that a `not` or `exists` lists for a token;
+    /// - the tokens that a fact blocks at a `not` or supports at an `exists`;
     /// - the tokens and the results that a `not` or `exists` over several conditions
     ///   lists;
     /// - the matches that a pattern with multifields keeps if it has a constraint
@@ -71,9 +71,8 @@ pub struct EngineConfig {
     /// than there is time for, without a single match. Each length that a
     /// multifield tries counts. So does each match that a pattern keeps, as
     /// described for [`Self::max_partial_matches`], whenever it is tried with a
-    /// partial match or copied for a rule that is added later; a negated or
-    /// existential condition counts all of those of a fact at once. The count
-    /// depends on the program and its facts alone, never on time.
+    /// partial match or copied for a rule that is added later. The count depends on
+    /// the program and its facts alone, never on time.
     ///
     /// One operation is one call of the host, such as an assertion, a
     /// retraction, a load or a reset, with everything that it does. In a run,

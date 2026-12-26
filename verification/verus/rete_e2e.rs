@@ -16,8 +16,8 @@
 //! tuple is 1 if the oracle accepts it and 0 otherwise):
 //! `theorem_run_matches_oracle`. The proof goes through a network invariant
 //! (`inv`) that also pins down the contents of every memory: alpha memories,
-//! both join memories, the negative memory's blocked/unblocked parents and
-//! blocker sets, and the exists memory's support sets and satisfied parents.
+//! both join memories, and the match memory of the `not` or `exists`: which parents
+//! a fact decides about, that it matches them, and which parents pass.
 //! Lemmas: `lemma_empty_inv` (compilation / `clear_working_memory`),
 //! `lemma_assert_a_preserves`, `lemma_assert_b_preserves`,
 //! `lemma_retract_a_preserves`, `lemma_retract_b_preserves`,
@@ -32,20 +32,15 @@
 //! a join that admits only the equal-valued partner, retraction and reset.
 //!
 //! Trusted base: Verus, Z3 and vstd. No `assume`, `admit` or external bodies.
-//! Mutation checks run during development (each made verification fail):
-//! activating every matching exists parent instead of only 0 -> 1 ones
-//! (duplicate activation), unblocking every parent that loses a blocker
-//! instead of only those left with none, keeping second-join tokens of a
-//! retracted `b` fact. Independent review mutations, each also made
-//! verification fail: not recording a new blocker on an already blocked
-//! parent; leaving freed parents in `blocked`; skipping the pass-through
-//! cascade on exists support loss and on negative blocking; skipping
-//! `cleanup_negative_memories_for_token` for a retracted `a` fact; `!=`
-//! instead of `==` in the parent join lookup; removing join activations by
-//! the wrong tuple position; swapping the exists left-activation branch;
-//! blocking on every `b` fact (missing join test); keeping the agenda across
-//! reset; keeping second-join tokens of a retracted `a` fact; skipping the
-//! alpha-memory insertion of an `a` fact.
+//! Mutation checks (each made verification fail): keeping a retracted `b` fact as the
+//! one that decides; releasing every parent that it decided about instead of only those
+//! that no other fact matches; letting a new `b` fact pass on parents that are decided
+//! already; keeping the pass-through of a parent that becomes blocked, or that loses its
+//! last support; exchanging the two polarities on arrival; deciding about every parent
+//! (missing join test); keeping the entries of a retracted `a` fact; keeping second-join
+//! tokens of a retracted `a` or `b` fact; removing join activations by the wrong tuple
+//! position; keeping the agenda across reset; skipping the alpha-memory insertion of an
+//! `a` fact.
 //!
 //! Abstractions and simplifications (fidelity gaps):
 //! - Facts are `(relation, value)` pairs keyed by `nat` fact ids; the
@@ -61,9 +56,10 @@
 //! - Loops over parents or facts in the production code act on distinct
 //!   parents independently, so each loop is modelled by its aggregate
 //!   effect (a set/map comprehension) instead of an iteration order.
-//! - Not modelled: block-order chronology (`next_block_order`, primary
-//!   blockers), reverse indices (`fact_to_blocked`, `fact_to_parents`,
-//!   `TokenStore` indices), activation ordering/recency/salience, binding
+//! - Of several facts that match, any one decides here. Production takes the oldest
+//!   and searches from there (`match_memory.rs`).
+//! - Not modelled: the order of decisions (`next_block_order`) and the lists that
+//!   follow from it, the reverse indices of `TokenStore`, activation ordering/recency/salience, binding
 //!   sets and the alpha/beta join *indices* (lookups are modelled by the
 //!   filter they implement), tests that the host evaluates, NCC, auto-focus.
 //! - One rule per network: node sharing between rules (the compiler's
@@ -128,14 +124,11 @@ pub struct Net {
     pub join1: Set<nat>,
     /// Join shape: `BetaMemory.tokens` of the second join `(b ?x)`.
     pub join2: Set<(nat, nat)>,
-    /// Not shape: `NegativeMemory.blocked` (negative.rs), parent -> blockers.
-    pub blocked: Map<nat, Set<nat>>,
-    /// Not shape: parents in `NegativeMemory.unblocked` (with a pass-through).
-    pub unblocked: Set<nat>,
-    /// Exists shape: `ExistsMemory.support` (exists.rs), parent -> supports.
-    pub support: Map<nat, Set<nat>>,
-    /// Exists shape: parents in `ExistsMemory.satisfied`.
-    pub satisfied: Set<nat>,
+    /// Not and Exists shape: `MatchMemory.decided` (match_memory.rs), the fact that blocks
+    /// or supports each parent.
+    pub decided: Map<nat, nat>,
+    /// Not and Exists shape: parents in `MatchMemory.passed` (with a pass-through).
+    pub passed: Set<nat>,
     /// Agenda activations, by fact tuple of the activation token. A
     /// multiset, so a duplicated activation would be visible.
     pub agenda: Multiset<Seq<nat>>,
@@ -167,7 +160,7 @@ pub open spec fn oracle(shape: Shape, wm: Wm, t: Seq<nat>) -> bool {
 }
 
 /// Network right after compilation, or after `clear_working_memory`
-/// (rete.rs:1487): the root token reaches the first join, whose alpha memory
+/// (rete.rs:1424): the root token reaches the first join, whose alpha memory
 /// is empty, so nothing else is populated.
 pub open spec fn empty_net() -> Net {
     Net {
@@ -175,22 +168,20 @@ pub open spec fn empty_net() -> Net {
         alpha_b: Set::empty(),
         join1: Set::empty(),
         join2: Set::empty(),
-        blocked: Map::empty(),
-        unblocked: Set::empty(),
-        support: Map::empty(),
-        satisfied: Set::empty(),
+        decided: Map::empty(),
+        passed: Set::empty(),
         agenda: Multiset::empty(),
     }
 }
 
 /// Candidate `b` facts of the alpha memory passing the join test `?x = v`
-/// (rete.rs:2691 `collect_candidate_facts` + rete.rs:2820 `evaluate_pattern`).
+/// (rete.rs:2205 `facts_to_search` + rete.rs:2291 `check_join`).
 pub open spec fn matching(net: Net, wm: Wm, v: int) -> Set<nat> {
     net.alpha_b.filter(|b: nat| wm[b].val == v)
 }
 
 /// First-join tokens passing the join test against value `v`
-/// (rete/compare.rs:390 `compare_matches`).
+/// (rete/compare.rs:436 `compare_matches`).
 pub open spec fn parents_matching(net: Net, wm: Wm, v: int) -> Set<nat> {
     net.join1.filter(|p: nat| wm[p].val == v)
 }
@@ -198,7 +189,7 @@ pub open spec fn parents_matching(net: Net, wm: Wm, v: int) -> Set<nat> {
 // ---------------------------------------------------------------------
 // Assertion
 // ---------------------------------------------------------------------
-/// Models rete.rs:1894 `left_activate` of the second join for the new
+/// Models rete.rs:1818 `left_activate` of the second join for the new
 /// first-join token `p`: one token and one activation per matching `b`.
 pub open spec fn join2_left_activate(net: Net, wm: Wm, p: nat) -> Net {
     let m = matching(net, wm, wm[p].val);
@@ -209,34 +200,34 @@ pub open spec fn join2_left_activate(net: Net, wm: Wm, p: nat) -> Net {
     }
 }
 
-/// Models rete.rs:1965 `negative_left_activate`: no blocker -> pass-through
-/// token, `set_unblocked`, activation; otherwise `add_blocker` for each.
+/// Models rete/search.rs:179 `search_left` at a `not`: without a match, a pass-through
+/// token, `set_passed` and an activation; otherwise one match decides.
 pub open spec fn negative_left_activate(net: Net, wm: Wm, p: nat) -> Net {
     let blocking = matching(net, wm, wm[p].val);
     if blocking.is_empty() {
-        Net { unblocked: net.unblocked.insert(p), agenda: net.agenda.insert(seq![p]), ..net }
+        Net { passed: net.passed.insert(p), agenda: net.agenda.insert(seq![p]), ..net }
     } else {
-        Net { blocked: net.blocked.insert(p, blocking), ..net }
+        Net { decided: net.decided.insert(p, blocking.choose()), ..net }
     }
 }
 
-/// Models rete.rs:2418 `exists_left_activate`: `add_support` for each
-/// supporting fact; with support, a pass-through, `set_satisfied`, activation.
+/// Models rete/search.rs:179 `search_left` at an `exists`: with a match, that decides, and
+/// there is a pass-through, `set_passed` and an activation.
 pub open spec fn exists_left_activate(net: Net, wm: Wm, p: nat) -> Net {
     let supporting = matching(net, wm, wm[p].val);
     if supporting.is_empty() {
         net
     } else {
         Net {
-            support: net.support.insert(p, supporting),
-            satisfied: net.satisfied.insert(p),
+            decided: net.decided.insert(p, supporting.choose()),
+            passed: net.passed.insert(p),
             agenda: net.agenda.insert(seq![p]),
             ..net
         }
     }
 }
 
-/// Models rete.rs:2546 `propagate_token` / rete.rs:2591 `propagate_to_child`
+/// Models rete.rs:2038 `propagate_token` / rete.rs:2083 `propagate_to_child`
 /// of a new first-join token `p` to the first join's only child.
 pub open spec fn propagate_from_join1(shape: Shape, net: Net, wm: Wm, p: nat) -> Net {
     match shape {
@@ -247,7 +238,7 @@ pub open spec fn propagate_from_join1(shape: Shape, net: Net, wm: Wm, p: nat) ->
     }
 }
 
-/// Models rete.rs:1572 `right_activate` of the second join for new `b` fact
+/// Models rete.rs:1509 `right_activate` of the second join for new `b` fact
 /// `g`: one token and activation per matching first-join parent.
 pub open spec fn join2_right_activate(net: Net, wm: Wm, g: nat) -> Net {
     let ps = parents_matching(net, wm, wm[g].val);
@@ -258,61 +249,52 @@ pub open spec fn join2_right_activate(net: Net, wm: Wm, g: nat) -> Net {
     }
 }
 
-/// Models rete.rs:1572 `right_activate` at a negative node (rete.rs:2075
-/// `block_parent` for each matching parent) for new `b` fact `g`:
-/// already blocked matching parents record `g` as a further blocker; matching
-/// unblocked parents become blocked by `g` and their pass-through is
-/// cascade-retracted (rete/retract.rs:195 `retract_token_cascade`), removing its
+/// The matching parents that no fact has decided about, to which rete/search.rs:297
+/// `search_right` offers a new `b` fact `g`.
+pub open spec fn undecided(net: Net, wm: Wm, g: nat) -> Set<nat> {
+    parents_matching(net, wm, wm[g].val).filter(|p: nat| !net.decided.dom().contains(p))
+}
+
+/// `g` decides about `parents` as well (rete/search.rs:662 `record_decision`).
+pub open spec fn decide_all(decided: Map<nat, nat>, parents: Set<nat>, g: nat) -> Map<nat, nat> {
+    Map::new(
+        decided.dom().union(parents),
+        |p: nat|
+            if decided.dom().contains(p) {
+                decided[p]
+            } else {
+                g
+            },
+    )
+}
+
+/// Models rete/search.rs:297 `search_right` for new `b` fact `g` at a `not`: the
+/// undecided matching parents become blocked by `g` and their pass-through is
+/// cascade-retracted (rete/retract.rs:188 `retract_token_cascade`), removing its
 /// activation.
 pub open spec fn negative_right_activate(net: Net, wm: Wm, g: nat) -> Net {
-    let v = wm[g].val;
-    let to_block = net.unblocked.filter(|p: nat| wm[p].val == v);
+    let fresh = undecided(net, wm, g);
     Net {
-        blocked: Map::new(
-            net.blocked.dom().union(to_block),
-            |p: nat|
-                if to_block.contains(p) {
-                    set![g]
-                } else if wm[p].val == v {
-                    net.blocked[p].insert(g)
-                } else {
-                    net.blocked[p]
-                },
-        ),
-        unblocked: net.unblocked.difference(to_block),
-        agenda: net.agenda.filter(|t: Seq<nat>| !(t.len() == 1 && to_block.contains(t[0]))),
+        decided: decide_all(net.decided, fresh, g),
+        passed: net.passed.difference(fresh),
+        agenda: net.agenda.filter(|t: Seq<nat>| !(t.len() == 1 && fresh.contains(t[0]))),
         ..net
     }
 }
 
-/// Models rete.rs:1572 `right_activate` at an exists node (rete.rs:2463
-/// `support_parent` for each matching parent) for new `b` fact `g`: every
-/// matching parent gains support; a parent whose count goes 0 -> 1 gets a
-/// pass-through, `set_satisfied` and an activation.
+/// Models rete/search.rs:297 `search_right` for new `b` fact `g` at an `exists`: the
+/// undecided matching parents get its support, a pass-through and an activation.
 pub open spec fn exists_right_activate(net: Net, wm: Wm, g: nat) -> Net {
-    let ps = parents_matching(net, wm, wm[g].val);
-    let fresh = ps.filter(|p: nat| !net.support.dom().contains(p));
+    let fresh = undecided(net, wm, g);
     Net {
-        support: Map::new(
-            net.support.dom().union(ps),
-            |p: nat|
-                if ps.contains(p) {
-                    if net.support.dom().contains(p) {
-                        net.support[p].insert(g)
-                    } else {
-                        set![g]
-                    }
-                } else {
-                    net.support[p]
-                },
-        ),
-        satisfied: net.satisfied.union(fresh),
+        decided: decide_all(net.decided, fresh, g),
+        passed: net.passed.union(fresh),
         agenda: net.agenda.add(Multiset::from_set(fresh.map(|p: nat| seq![p]))),
         ..net
     }
 }
 
-/// Models rete.rs:1157 `NetworkDrive::assert_fact(f)`; `wm` already holds `f`
+/// Models rete.rs:1130 `NetworkDrive::assert_fact(f)`; `wm` already holds `f`
 /// (the engine inserts into the `FactBase` first). The alpha network accepts
 /// `f` into its relation's memory. A rule of one of these shapes has one pattern
 /// per relation, so the fact enters one pattern node (`enter_pattern`), where
@@ -336,58 +318,59 @@ pub open spec fn assert_fact(shape: Shape, net: Net, wm: Wm, f: nat) -> Net {
 // ---------------------------------------------------------------------
 // Retraction
 // ---------------------------------------------------------------------
-/// Models rete.rs:2113 `collect_match_retractions` +
-/// rete.rs:2255 `apply_negative_retraction`: `f` leaves every block list it
-/// is on (`remove_blocker`); a parent left with none is unblocked with a new
-/// pass-through and activation.
-pub open spec fn negative_retraction(net: Net, f: nat) -> Net {
-    let parents = net.blocked.dom().filter(|p: nat| net.blocked[p].contains(f));
-    let freed = parents.filter(|p: nat| net.blocked[p].remove(f).is_empty());
+/// The parents that `f` decided about and that no `b` fact which is left matches. `net` is
+/// the network without `f`.
+pub open spec fn released(net: Net, wm: Wm, f: nat) -> Set<nat> {
+    net.decided.dom().filter(
+        |p: nat| net.decided[p] == f && matching(net, wm, wm[p].val).is_empty(),
+    )
+}
+
+/// Models rete.rs:1885 `collect_decisions` + rete/search.rs:483 `settle_decision`: for every
+/// parent that `f` decided about, another fact that matches takes over (`search_next`),
+/// or the parent is released.
+pub open spec fn settle(net: Net, wm: Wm, f: nat) -> Map<nat, nat> {
+    Map::new(
+        net.decided.dom().difference(released(net, wm, f)),
+        |p: nat|
+            if net.decided[p] == f {
+                matching(net, wm, wm[p].val).choose()
+            } else {
+                net.decided[p]
+            },
+    )
+}
+
+/// A parent that `not` releases gets a new pass-through and activation.
+pub open spec fn negative_retraction(net: Net, wm: Wm, f: nat) -> Net {
+    let freed = released(net, wm, f);
     Net {
-        blocked: Map::new(
-            net.blocked.dom().difference(freed),
-            |p: nat|
-                if parents.contains(p) {
-                    net.blocked[p].remove(f)
-                } else {
-                    net.blocked[p]
-                },
-        ),
-        unblocked: net.unblocked.union(freed),
+        decided: settle(net, wm, f),
+        passed: net.passed.union(freed),
         agenda: net.agenda.add(Multiset::from_set(freed.map(|p: nat| seq![p]))),
         ..net
     }
 }
 
-/// Models rete.rs:2503 `apply_exists_retraction` for every parent that
-/// `collect_match_retractions` found: `f` leaves every support set (`remove_support`); a parent left with none loses its pass-through
-/// (`remove_satisfied` + `retract_token_cascade`) and its activation.
-pub open spec fn exists_retraction(net: Net, f: nat) -> Net {
-    let parents = net.support.dom().filter(|p: nat| net.support[p].contains(f));
-    let emptied = parents.filter(|p: nat| net.support[p].remove(f).is_empty());
+/// A parent that `exists` releases loses its pass-through (`take_passed` +
+/// `retract_token_cascade`) and its activation.
+pub open spec fn exists_retraction(net: Net, wm: Wm, f: nat) -> Net {
+    let emptied = released(net, wm, f);
     Net {
-        support: Map::new(
-            net.support.dom().difference(emptied),
-            |p: nat|
-                if parents.contains(p) {
-                    net.support[p].remove(f)
-                } else {
-                    net.support[p]
-                },
-        ),
-        satisfied: net.satisfied.difference(emptied),
+        decided: settle(net, wm, f),
+        passed: net.passed.difference(emptied),
         agenda: net.agenda.filter(|t: Seq<nat>| !(t.len() == 1 && emptied.contains(t[0]))),
         ..net
     }
 }
 
-/// Models rete/retract.rs:97 `NetworkDrive::retract_fact(f)`; `wm` still holds `f`
+/// Models rete/retract.rs:101 `NetworkDrive::retract_fact(f)`; `wm` still holds `f`
 /// here only to supply the fact's data, which production passes separately
 /// after removing `f` from the `FactBase`. Tokens containing `f` and
 /// their descendants are removed with their activations; removing an `a`
-/// fact's first-join token also drops its negative/exists bookkeeping
-/// (rete.rs:2359 `cleanup_negative_memories_for_token` ->
-/// `remove_parent_token`). Then the alpha memory drops `f` and the
+/// fact's first-join token also drops its match-memory entries
+/// (rete.rs:1994 `cleanup_negative_memories_for_token` ->
+/// `remove_parent`). Then the alpha memory drops `f` and the
 /// negative/exists retraction runs.
 pub open spec fn retract_fact(shape: Shape, net: Net, wm: Wm, f: nat) -> Net {
     if wm[f].rel == Rel::A {
@@ -395,10 +378,8 @@ pub open spec fn retract_fact(shape: Shape, net: Net, wm: Wm, f: nat) -> Net {
             alpha_a: net.alpha_a.remove(f),
             join1: net.join1.remove(f),
             join2: net.join2.filter(|pb: (nat, nat)| pb.0 != f),
-            blocked: net.blocked.remove(f),
-            unblocked: net.unblocked.remove(f),
-            support: net.support.remove(f),
-            satisfied: net.satisfied.remove(f),
+            decided: net.decided.remove(f),
+            passed: net.passed.remove(f),
             agenda: net.agenda.filter(|t: Seq<nat>| !(t.len() >= 1 && t[0] == f)),
             ..net
         }
@@ -410,8 +391,8 @@ pub open spec fn retract_fact(shape: Shape, net: Net, wm: Wm, f: nat) -> Net {
             ..net
         };
         match shape {
-            Shape::Not => negative_retraction(n, f),
-            Shape::Exists => exists_retraction(n, f),
+            Shape::Not => negative_retraction(n, wm, f),
+            Shape::Exists => exists_retraction(n, wm, f),
             _ => n,
         }
     }
@@ -430,28 +411,16 @@ pub open spec fn inv(shape: Shape, net: Net, wm: Wm) -> bool {
             b,
         ) && wm[p].val == wm[b].val)
     &&& forall|p: nat|
-        #[trigger] net.unblocked.contains(p) <==> (shape == Shape::Not && is_a(wm, p) && !some_b(
+        #[trigger] net.decided.dom().contains(p) <==> ((shape == Shape::Not || shape
+            == Shape::Exists) && is_a(wm, p) && some_b(wm, wm[p].val))
+    &&& forall|p: nat| #[trigger]
+        net.decided.dom().contains(p) ==> is_b(wm, net.decided[p]) && wm[net.decided[p]].val
+            == wm[p].val
+    &&& forall|p: nat|
+        #[trigger] net.passed.contains(p) <==> (is_a(wm, p) && ((shape == Shape::Not && !some_b(
             wm,
             wm[p].val,
-        ))
-    &&& forall|p: nat|
-        #[trigger] net.blocked.dom().contains(p) <==> (shape == Shape::Not && is_a(wm, p)
-            && some_b(wm, wm[p].val))
-    &&& forall|p: nat, b: nat|
-        net.blocked.dom().contains(p) ==> (#[trigger] net.blocked[p].contains(b) <==> (is_b(
-            wm,
-            b,
-        ) && wm[b].val == wm[p].val))
-    &&& forall|p: nat|
-        #[trigger] net.support.dom().contains(p) <==> (shape == Shape::Exists && is_a(wm, p)
-            && some_b(wm, wm[p].val))
-    &&& forall|p: nat, b: nat|
-        net.support.dom().contains(p) ==> (#[trigger] net.support[p].contains(b) <==> (is_b(
-            wm,
-            b,
-        ) && wm[b].val == wm[p].val))
-    &&& forall|p: nat| #[trigger]
-        net.satisfied.contains(p) <==> net.support.dom().contains(p)
+        )) || (shape == Shape::Exists && some_b(wm, wm[p].val))))
     &&& forall|t: Seq<nat>|
         #[trigger] net.agenda.count(t) == (if oracle(shape, wm, t) {
             1nat
@@ -469,6 +438,15 @@ pub proof fn lemma_empty_inv(shape: Shape)
 // ---------------------------------------------------------------------
 // Preservation
 // ---------------------------------------------------------------------
+/// A set that is not empty has the member that is chosen.
+pub proof fn lemma_choose(s: Set<nat>)
+    requires
+        !s.is_empty(),
+    ensures
+        s.contains(s.choose()),
+{
+}
+
 pub proof fn lemma_assert_a_preserves(shape: Shape, net: Net, wm: Wm, f: nat, v: int)
     requires
         inv(shape, net, wm),
@@ -502,6 +480,19 @@ pub proof fn lemma_assert_a_preserves(shape: Shape, net: Net, wm: Wm, f: nat, v:
             assert(m.contains(b));
         } else {
             assert(m =~= Set::empty());
+        }
+    }
+    if !m.is_empty() {
+        lemma_choose(m);
+    }
+    assert forall|p: nat| #[trigger] post.decided.dom().contains(p) implies is_b(
+        wm2,
+        post.decided[p],
+    ) && wm2[post.decided[p]].val == wm2[p].val by {
+        if p == f {
+            assert(m.contains(post.decided[p]));
+        } else {
+            assert(net.decided.dom().contains(p));
         }
     }
     match shape {
@@ -600,27 +591,17 @@ pub proof fn lemma_assert_b_preserves(shape: Shape, net: Net, wm: Wm, f: nat, v:
             }
         },
         Shape::Not => {
-            let to_block = n.unblocked.filter(|p: nat| wm2[p].val == v);
-            assert forall|p: nat, b: nat|
-                post.blocked.dom().contains(p) implies (#[trigger] post.blocked[p].contains(b)
-                <==> (is_b(wm2, b) && wm2[b].val == wm2[p].val)) by {
-                if to_block.contains(p) {
-                    if is_b(wm2, b) && wm2[b].val == wm2[p].val && b != f {
-                        assert(some_b(wm, v));
-                    }
-                }
+            let fresh = undecided(n, wm2, f);
+            assert forall|p: nat| #[trigger] fresh.contains(p) <==> (is_a(wm, p) && wm[p].val == v
+                && !some_b(wm, v)) by {
+                assert(ps.contains(p) <==> (is_a(wm, p) && wm[p].val == v));
             }
         },
         Shape::Exists => {
-            let fresh = ps.filter(|p: nat| !n.support.dom().contains(p));
-            assert forall|p: nat, b: nat|
-                post.support.dom().contains(p) implies (#[trigger] post.support[p].contains(b)
-                <==> (is_b(wm2, b) && wm2[b].val == wm2[p].val)) by {
-                if ps.contains(p) && !net.support.dom().contains(p) {
-                    if is_b(wm2, b) && wm2[b].val == wm2[p].val && b != f {
-                        assert(some_b(wm, v));
-                    }
-                }
+            let fresh = undecided(n, wm2, f);
+            assert forall|p: nat| #[trigger] fresh.contains(p) <==> (is_a(wm, p) && wm[p].val == v
+                && !some_b(wm, v)) by {
+                assert(ps.contains(p) <==> (is_a(wm, p) && wm[p].val == v));
             }
             assert forall|t: Seq<nat>| #[trigger]
                 post.agenda.count(t) == (if oracle(shape, wm2, t) { 1nat } else { 0nat }) by {
@@ -663,6 +644,100 @@ pub proof fn lemma_retract_a_preserves(shape: Shape, net: Net, wm: Wm, f: nat)
     }
 }
 
+/// When a `b` fact goes, the parents that it decided about have another one that matches if
+/// there is one, and the others are released: those with no matching `b` fact left.
+pub proof fn lemma_settle(shape: Shape, net: Net, wm: Wm, f: nat)
+    requires
+        inv(shape, net, wm),
+        is_b(wm, f),
+        shape == Shape::Not || shape == Shape::Exists,
+    ensures
+        ({
+            let wm2 = wm.remove(f);
+            let post = retract_fact(shape, net, wm, f);
+            let n = Net {
+                alpha_b: net.alpha_b.remove(f),
+                join2: net.join2.filter(|pb: (nat, nat)| pb.1 != f),
+                agenda: net.agenda.filter(|t: Seq<nat>| !(t.len() == 2 && t[1] == f)),
+                ..net
+            };
+            &&& forall|p: nat| #[trigger]
+                released(n, wm, f).contains(p) <==> is_a(wm, p) && some_b(wm, wm[p].val) && !some_b(
+                    wm2,
+                    wm[p].val,
+                )
+            &&& forall|p: nat|
+                is_a(wm, p) && #[trigger] some_b(wm2, wm[p].val) ==> some_b(wm, wm[p].val)
+            &&& forall|p: nat| #[trigger]
+                post.decided.dom().contains(p) <==> is_a(wm2, p) && some_b(wm2, wm2[p].val)
+            &&& forall|p: nat| #[trigger]
+                post.decided.dom().contains(p) ==> is_b(wm2, post.decided[p])
+                    && wm2[post.decided[p]].val == wm2[p].val
+        }),
+{
+    let wm2 = wm.remove(f);
+    let post = retract_fact(shape, net, wm, f);
+    let n = Net {
+        alpha_b: net.alpha_b.remove(f),
+        join2: net.join2.filter(|pb: (nat, nat)| pb.1 != f),
+        agenda: net.agenda.filter(|t: Seq<nat>| !(t.len() == 2 && t[1] == f)),
+        ..net
+    };
+    assert(forall|b: nat| #[trigger] is_b(wm2, b) <==> (is_b(wm, b) && b != f));
+    assert(forall|p: nat| #[trigger] is_a(wm2, p) <==> is_a(wm, p));
+    assert forall|x: int| #[trigger] some_b(wm2, x) implies some_b(wm, x) by {
+        let b = choose|b: nat| #[trigger] is_b(wm2, b) && wm2[b].val == x;
+        assert(is_b(wm, b) && wm[b].val == x);
+    }
+    assert forall|x: int| (#[trigger] matching(n, wm, x)).is_empty() <==> !some_b(wm2, x) by {
+        let m = matching(n, wm, x);
+        if some_b(wm2, x) {
+            let b = choose|b: nat| #[trigger] is_b(wm2, b) && wm2[b].val == x;
+            assert(m.contains(b));
+        } else if !m.is_empty() {
+            lemma_choose(m);
+            assert(is_b(wm2, m.choose()) && wm2[m.choose()].val == x);
+        }
+    }
+    assert forall|p: nat| #[trigger]
+        released(n, wm, f).contains(p) <==> is_a(wm, p) && some_b(wm, wm[p].val) && !some_b(
+            wm2,
+            wm[p].val,
+        ) by {
+        if net.decided.dom().contains(p) && net.decided[p] != f {
+            let b = net.decided[p];
+            assert(is_b(wm2, b) && wm2[b].val == wm[p].val);
+        }
+    }
+    assert(forall|p: nat| wm2.dom().contains(p) ==> #[trigger] wm2[p] == wm[p]);
+    assert forall|p: nat| #[trigger]
+        post.decided.dom().contains(p) <==> is_a(wm2, p) && some_b(wm2, wm2[p].val) by {
+        assert(post.decided.dom().contains(p) <==> net.decided.dom().contains(p) && !released(
+            n,
+            wm,
+            f,
+        ).contains(p));
+        if is_a(wm2, p) {
+            assert(wm2[p] == wm[p]);
+            if some_b(wm2, wm[p].val) {
+                assert(some_b(wm, wm[p].val));
+            }
+        }
+    }
+    assert forall|p: nat| #[trigger] post.decided.dom().contains(p) implies is_b(
+        wm2,
+        post.decided[p],
+    ) && wm2[post.decided[p]].val == wm2[p].val by {
+        assert(net.decided.dom().contains(p));
+        assert(is_a(wm2, p));
+        if net.decided[p] == f {
+            let m = matching(n, wm, wm[p].val);
+            assert(!m.is_empty());
+            lemma_choose(m);
+        }
+    }
+}
+
 pub proof fn lemma_retract_b_preserves(shape: Shape, net: Net, wm: Wm, f: nat)
     requires
         inv(shape, net, wm),
@@ -693,91 +768,67 @@ pub proof fn lemma_retract_b_preserves(shape: Shape, net: Net, wm: Wm, f: nat)
             }
         },
         Shape::Not => {
-            let parents = n.blocked.dom().filter(|p: nat| n.blocked[p].contains(f));
-            let freed = parents.filter(|p: nat| n.blocked[p].remove(f).is_empty());
-            // A blocked parent keeps a blocker iff a `b` other than `f` matches it.
+            lemma_settle(shape, net, wm, f);
+            let freed = released(n, wm, f);
             assert forall|p: nat| #[trigger]
-                net.blocked.dom().contains(p) implies (some_b(wm2, wm[p].val) <==> !(
-                parents.contains(p) && net.blocked[p].remove(f).is_empty())) by {
-                if some_b(wm2, wm[p].val) {
-                    let b = choose|b: nat| #[trigger] is_b(wm2, b) && wm2[b].val == wm[p].val;
-                    assert(net.blocked[p].remove(f).contains(b));
-                } else {
-                    assert(some_b(wm, wm[p].val));
-                    let b = choose|b: nat| #[trigger] is_b(wm, b) && wm[b].val == wm[p].val;
-                    if b != f {
-                        assert(is_b(wm2, b) && wm2[b].val == wm[p].val);
-                    }
-                    assert(net.blocked[p].contains(f));
-                    assert forall|x: nat| !net.blocked[p].remove(f).contains(x) by {
-                        if net.blocked[p].remove(f).contains(x) {
-                            assert(is_b(wm2, x) && wm2[x].val == wm[p].val);
-                        }
-                    }
-                    assert(net.blocked[p].remove(f) =~= Set::empty());
+                post.passed.contains(p) <==> is_a(wm2, p) && !some_b(wm2, wm2[p].val) by {
+                assert(freed.contains(p) <==> is_a(wm, p) && some_b(wm, wm[p].val) && !some_b(
+                    wm2,
+                    wm[p].val,
+                ));
+                if is_a(wm, p) {
+                    assert(is_a(wm2, p) && wm2[p] == wm[p]);
                 }
             }
-            assert forall|p: nat| #[trigger]
-                is_a(wm, p) && !net.blocked.dom().contains(p) implies !some_b(wm2, wm[p].val) by {
-                if some_b(wm2, wm[p].val) {
-                    let b = choose|b: nat| #[trigger] is_b(wm2, b) && wm2[b].val == wm[p].val;
-                    assert(is_b(wm, b) && wm[b].val == wm[p].val);
-                }
-            }
-            assert(forall|p: nat| #[trigger] post.unblocked.contains(p) <==> (is_a(wm2, p)
-                && !some_b(wm2, wm2[p].val)));
-            assert(forall|p: nat| #[trigger] post.blocked.dom().contains(p) <==> (is_a(wm2, p)
-                && some_b(wm2, wm2[p].val)));
-            assert(forall|p: nat, b: nat| post.blocked.dom().contains(p) ==> (
-            #[trigger] post.blocked[p].contains(b) <==> (is_b(wm2, b) && wm2[b].val
-                == wm2[p].val)));
             assert forall|t: Seq<nat>| #[trigger]
                 post.agenda.count(t) == (if oracle(shape, wm2, t) { 1nat } else { 0nat }) by {
-                if oracle(shape, wm2, t) && net.agenda.count(t) == 0 {
-                    assert(net.blocked.dom().contains(t[0]));
-                    assert(freed.contains(t[0]));
-                    assert(t =~= (|p: nat| seq![p])(t[0]));
+                let one = |p: nat| seq![p];
+                let added = freed.map(one);
+                if t.len() == 1 {
+                    assert(t =~= one(t[0]));
+                    if added.contains(t) {
+                        let p = choose|p: nat| freed.contains(p) && one(p) == t;
+                        assert(one(p)[0] == p);
+                    }
+                    assert(added.contains(t) <==> freed.contains(t[0]));
+                    assert(post.passed.contains(t[0]) <==> oracle(shape, wm2, t));
+                    assert(net.passed.contains(t[0]) <==> oracle(shape, wm, t));
+                } else {
+                    assert(!added.contains(t)) by {
+                        if added.contains(t) {
+                            let p = choose|p: nat| freed.contains(p) && one(p) == t;
+                            assert(one(p).len() == 1);
+                        }
+                    }
                 }
             }
         },
         Shape::Exists => {
-            let parents = n.support.dom().filter(|p: nat| n.support[p].contains(f));
-            let emptied = parents.filter(|p: nat| n.support[p].remove(f).is_empty());
+            lemma_settle(shape, net, wm, f);
+            let emptied = released(n, wm, f);
             assert forall|p: nat| #[trigger]
-                net.support.dom().contains(p) implies (some_b(wm2, wm[p].val) <==> !(
-                parents.contains(p) && net.support[p].remove(f).is_empty())) by {
-                if some_b(wm2, wm[p].val) {
-                    let b = choose|b: nat| #[trigger] is_b(wm2, b) && wm2[b].val == wm[p].val;
-                    assert(net.support[p].remove(f).contains(b));
-                } else {
-                    assert(some_b(wm, wm[p].val));
-                    let b = choose|b: nat| #[trigger] is_b(wm, b) && wm[b].val == wm[p].val;
-                    if b != f {
-                        assert(is_b(wm2, b) && wm2[b].val == wm[p].val);
-                    }
-                    assert(net.support[p].contains(f));
-                    assert forall|x: nat| !net.support[p].remove(f).contains(x) by {
-                        if net.support[p].remove(f).contains(x) {
-                            assert(is_b(wm2, x) && wm2[x].val == wm[p].val);
-                        }
-                    }
-                    assert(net.support[p].remove(f) =~= Set::empty());
+                post.passed.contains(p) <==> is_a(wm2, p) && some_b(wm2, wm2[p].val) by {
+                assert(emptied.contains(p) <==> is_a(wm, p) && some_b(wm, wm[p].val) && !some_b(
+                    wm2,
+                    wm[p].val,
+                ));
+                if is_a(wm, p) {
+                    assert(is_a(wm2, p) && wm2[p] == wm[p]);
                 }
             }
-            assert forall|p: nat| #[trigger]
-                is_a(wm, p) && !net.support.dom().contains(p) implies !some_b(wm2, wm[p].val) by {
-                if some_b(wm2, wm[p].val) {
-                    let b = choose|b: nat| #[trigger] is_b(wm2, b) && wm2[b].val == wm[p].val;
-                    assert(is_b(wm, b) && wm[b].val == wm[p].val);
+            assert forall|t: Seq<nat>| #[trigger]
+                post.agenda.count(t) == (if oracle(shape, wm2, t) { 1nat } else { 0nat }) by {
+                if t.len() == 1 && is_a(wm, t[0]) {
+                    assert(wm2[t[0]] == wm[t[0]]);
+                    if some_b(wm2, wm[t[0]].val) {
+                        assert(some_b(wm, wm[t[0]].val));
+                    }
+                    assert(emptied.contains(t[0]) <==> some_b(wm, wm[t[0]].val) && !some_b(
+                        wm2,
+                        wm[t[0]].val,
+                    ));
                 }
             }
-            assert(forall|p: nat| #[trigger] post.support.dom().contains(p) <==> (is_a(wm2, p)
-                && some_b(wm2, wm2[p].val)));
-            assert(forall|p: nat, b: nat| post.support.dom().contains(p) ==> (
-            #[trigger] post.support[p].contains(b) <==> (is_b(wm2, b) && wm2[b].val
-                == wm2[p].val)));
-            assert(forall|p: nat| #[trigger] post.satisfied.contains(p) <==> post.support.dom().contains(p));
-            assert(forall|t: Seq<nat>| #[trigger] post.agenda.count(t) == (if oracle(shape, wm2, t) { 1nat } else { 0nat }));
         },
     }
 }

@@ -95,7 +95,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         let noted = self.token_store.entries_of(token).last();
         if last > noted.map_or(first, |entry| entry.1.max(first))
             && !matches!(self.beta.get_node(node), Some(BetaNode::Terminal { .. }))
-            && self.admits_listed_facts(1, |_| None)
+            && self.admits_listed_fact()
         {
             self.token_store.note_entry(token, node);
         }

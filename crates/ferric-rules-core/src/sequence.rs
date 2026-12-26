@@ -6,7 +6,8 @@ use std::ops::ControlFlow;
 use smallvec::SmallVec;
 
 use crate::alpha::{
-    evaluate_field_test, get_slot_value, AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex,
+    evaluate_field_test, get_slot_value, AlphaEntryType, ConstantTest, ConstantTestType,
+    IndexedField, SlotIndex,
 };
 use crate::fact::Fact;
 #[cfg(test)]
@@ -172,6 +173,41 @@ impl SequencePattern {
                 None
             }
         }
+    }
+
+    /// What an index files facts under so that those with a value in a logical field
+    /// can be found, along with others: the field itself, the only capture of its
+    /// segment, which is as fixed, or all that the field can be in some split.
+    pub(crate) fn indexed_field(&self, slot: SlotIndex) -> Option<IndexedField> {
+        if let Some(physical) = self.physical_selector(slot) {
+            return Some(physical.into());
+        }
+        let SlotIndex::Ordered(mut index) = slot else {
+            return None;
+        };
+        for segment in &self.segments {
+            if index < segment.fields.len() {
+                let is_single = |field: &&SequenceField| **field == SequenceField::Single;
+                let singles = segment.fields.iter().filter(is_single).count();
+                if segment.fields[index] == SequenceField::Multi
+                    && singles + 1 == segment.fields.len()
+                {
+                    return Some(IndexedField::Between {
+                        source: segment.source,
+                        before: index,
+                        after: singles - index,
+                    });
+                }
+                return Some(match segment.source {
+                    SequenceSource::Ordered => {
+                        IndexedField::From(segment.fields[..index].iter().filter(is_single).count())
+                    }
+                    source => IndexedField::Within(source.slot()),
+                });
+            }
+            index -= segment.fields.len();
+        }
+        None
     }
 
     /// Rewrite a constant test to physical selectors when every field it reads

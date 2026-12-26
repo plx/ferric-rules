@@ -622,9 +622,62 @@ changes for engines that do not use it. See
   `renew_split_attempts` starts an operation. `ReteNetwork::exceeded_limit` replaces
   `partial_match_limit_exceeded` and names the limit.
 
+## Pre-1.0 deciding facts of `not` and `exists`
+
+A `not` or `exists` of one pattern notes the one fact that decides about a partial
+match, like CLIPS, and no longer all facts that match. The memory for a condition thus
+grows with its partial matches, and not with their product with the facts.
+
+- [`max_partial_matches`](compatibility.md#limit-on-partial-matches) counts one for
+  each partial match that a fact blocks or supports, so the same limit admits more.
+- When a fact is retracted that decided about partial matches, each of them looks for
+  the next fact that matches. As in CLIPS, a single retraction can thus compare every
+  partial match that the fact decided about with every later fact, unless an equality with
+  an earlier variable narrows these down. Before, it compared nothing. Such a search makes
+  [split attempts](compatibility.md#limit-on-split-attempts) for patterns with
+  multifields. A condition compares a fact with a partial match once at most, so the
+  number of comparisons does not grow over the life of an engine. A partial match that
+  goes from one fact to the next takes more work than a fact that is struck off a list,
+  however, so it can take longer to assert many facts that all match and then to retract
+  them all.
+- If a call or a test CE decides about the partial matches of a pattern with several
+  multifields, the split that passed it counts for the order in which they are settled
+  when the fact goes. This can change the order of activations with equal salience.
+- A fact that matches a pattern in several ways no longer decides about a partial match
+  by a way that a function call in the pattern rejects. This happened if the partial match
+  came from the same fact.
+- A `not` or `exists` that compares an earlier variable with a field inside a multifield,
+  as in `(not (b $? ?x $?))`, now indexes all fields of these facts once it would have to
+  look through 16 of them. The index takes memory for each field, and time for each field
+  of a fact that comes or goes, until fewer than 8 facts are left. If the condition
+  compares all fields but a fixed number with an earlier multifield, as in
+  `(not (b ? $?x))`, the index has one entry for each fact. In exchange, neither a new
+  partial match nor a retraction looks at facts without the value.
+- The index of a slot has the facts with a multifield there as well, with one entry for
+  each. This also goes for joins such as `(p (values $?x)) (q (values $?x))`: a new match
+  of the first pattern no longer looks at all facts of the second one.
+- In `ferric-rules-core`, an index of an alpha memory is one of an `IndexedField`, into
+  which a `SlotIndex` converts. It has the facts by hashes of their values, so
+  `AlphaMemory::lookup_by_slot` can return facts with another value too. A serialized
+  `ReteNetwork` lacks these indexes, which `ReteNetwork::restore` makes again.
+- In `ferric-rules-core`, `MatchMemory` replaces `NegativeMemory` and `ExistsMemory`,
+  with `MatchMemoryId` for their two identifiers. `BetaNode::Negative` and
+  `BetaNode::Exists` have the field `matches` for it, and `match_tests` instead of
+  `search`, whose type `MatchSearch` is now `MatchTests`. `BetaNetwork::match_memory`,
+  `get_match_memory`, `get_match_memory_mut` and `match_memory_ids` replace the
+  accessors of the two memories, and `ReteCardinality::match_memories` their two counts.
+
+## Pre-1.0 snapshot schema 25
+
+Snapshots are written with schema 25. Schema 24 snapshots are rejected with
+`UnsupportedVersion(24)` because a `not` or `exists` now stores the one match that
+decides about each partial match, and because the indexes of facts are no longer stored
+but made again. An engine whose indexes can need more than 64 MiB of estimated storage
+[cannot be saved](snapshots.md#envelope-and-limits).
+
 ## Pre-1.0 snapshot schema 24
 
-Snapshots are written with schema 24. Schema 23 snapshots are rejected with
+Schema 23 snapshots are rejected with
 `UnsupportedVersion(23)` because the engine configuration now stores the limit on
 split attempts, which a restored engine keeps.
 
@@ -1549,13 +1602,13 @@ Ferric chooses a valid default; see [compatibility.md](compatibility.md).
   `()` for empty fields. Raw core symbols cannot be used as portable input.
   Re-query fact handles after reset or restore; persist application IDs in facts.
   See [host-api.md](host-api.md).
-- Snapshots use a bounded, versioned envelope (schema 24); CBOR is recommended
+- Snapshots use a bounded, versioned envelope (schema 25); CBOR is recommended
   and is the default for CLI, TypeScript, Python and Swift consumers. Legacy
   unversioned, schema-1, schema-2, schema-3, schema-4, schema-5, schema-6,
   schema-7, schema-8, schema-9, schema-10, schema-11, schema-12, schema-13,
   schema-14, schema-15, schema-16, schema-17, schema-18, schema-19, schema-20,
-  schema-21, schema-22 and schema-23 snapshots are rejected explicitly. Export
-  durable application data through the producing version before upgrading; see
+  schema-21, schema-22, schema-23 and schema-24 snapshots are rejected explicitly.
+  Export durable application data through the producing version before upgrading; see
   [snapshots.md](snapshots.md).
 - Python plain `str` now means a CLIPS string. Use `ferric.Symbol` for symbols.
   Typed strings and symbols compare distinctly from each other and plain strings.

@@ -1,0 +1,80 @@
+0      in-no-list: f-18,*
+0      in-no-list: f-17,*
+0      in-a-list-after-the-first: f-16,*
+0      in-a-list-after-the-first: f-15,*
+0      in-a-list-after-the-first: f-14,*
+0      in-a-list-after-the-first: f-13,*
+0      in-a-list-after-the-first: f-12,*
+0      in-a-list-after-the-first: f-11,*
+0      on-another-path: f-11,f-8,*
+0      on-another-path: f-10,f-7,*
+For a total of 10 activations.
+in no list 30
+in no list 20
+after the first 2
+after the first x
+after the first 9
+after the first 5
+after the first 3
+after the first 2
+only on 1: 2
+only on 0: 1
+--
+0      in-no-list: f-10,*
+For a total of 1 activation.
+in no list 1
+--
+0      in-a-list-after-the-first: f-18,*
+0      in-a-list-after-the-first: f-17,*
+0      in-a-list-after-the-first: f-11,*
+0      in-a-list-after-the-first: f-10,*
+For a total of 4 activations.
+after the first 30
+after the first 20
+after the first 2
+after the first 1
+--
+0      in-no-list: f-14,*
+For a total of 1 activation.
+in no list 9
+--
+--
+0      on-another-path: f-12,f-26,*
+0      on-another-path: f-11,f-24,*
+0      in-no-list: f-11,*
+0      in-no-list: f-18,*
+0      in-no-list: f-10,*
+0      in-no-list: f-17,*
+For a total of 6 activations.
+only on 13: 3
+only on 12: 2
+in no list 2
+in no list 30
+in no list 1
+in no list 20
+--
+0      in-a-list-after-the-first: f-113,*
+0      in-a-list-after-the-first: f-112,*
+0      in-a-list-after-the-first: f-11,*
+0      in-a-list-after-the-first: f-10,*
+For a total of 4 activations.
+after the first 6
+after the first 41
+after the first 2
+after the first 1
+--
+0      on-another-path: f-10,f-7,*
+0      in-no-list: f-12,*
+0      in-no-list: f-11,*
+0      in-no-list: f-10,*
+0      in-no-list: f-113,*
+0      in-no-list: f-13,*
+0      in-no-list: f-112,*
+For a total of 7 activations.
+only on 0: 1
+in no list 3
+in no list 2
+in no list 1
+in no list 6
+in no list 5
+in no list 41

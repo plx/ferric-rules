@@ -1790,7 +1790,7 @@ pub proof fn lemma_right_activate(
     }
 }
 
-/// Models the calls of `withdraw_result` in `withdraw_fact` (rete/retract.rs:141) for one
+/// Models the calls of `withdraw_result` in `withdraw_fact` (rete/retract.rs:137) for one
 /// node: the parent tokens that the removed results held, in the order of these.
 pub open spec fn withdraw(n: Node, m: NccMem, results: Seq<Tok>) -> (NccMem, Seq<Tok>)
     decreases results.len(),
@@ -1804,7 +1804,7 @@ pub open spec fn withdraw(n: Node, m: NccMem, results: Seq<Tok>) -> (NccMem, Seq
     }
 }
 
-/// Models the removal of parent tokens by `remove_tokens` (rete/retract.rs:331).
+/// Models the removal of parent tokens by `remove_tokens` (rete/retract.rs:324).
 pub open spec fn drop_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> NccMem
     decreases gone.len(),
 {
@@ -2652,7 +2652,7 @@ pub open spec fn released_for_results(n: Node, m: NccMem, results: Seq<Tok>) -> 
     }
 }
 
-/// What `cleanup_negative_memories_for_token` (rete.rs:2359) releases for `gone`: one
+/// What `cleanup_negative_memories_for_token` (rete.rs:1994) releases for `gone`: one
 /// for each that has entered the node and has not left it.
 pub open spec fn released_for_parents(n: Node, m: NccMem, gone: Seq<Tok>) -> nat
     decreases gone.len(),

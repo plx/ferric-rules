@@ -20866,36 +20866,6 @@
       ]
     },
     {
-      "path": "patterns/479_gap_split_that_a_call_decides_on.clp",
-      "level": "interaction",
-      "covers": [
-        "activation-order",
-        "not",
-        "multifield-split",
-        "predicate-constraint",
-        "retract"
-      ],
-      "commands": [
-        "(retract 1)",
-        "(printout t \"l is gone\" crlf)",
-        "(run)",
-        "(retract 2)",
-        "(printout t \"m is gone\" crlf)",
-        "(run)"
-      ],
-      "gap": {
-        "issues": [
-          "https://github.com/plx/ferric-rules/issues/479"
-        ],
-        "summary": "Activation order: if a fact with several `$?` blocks matches of a `not` in different ways and a function call decides which ones, CLIPS releases the matches in the order of these ways when the fact goes. Ferric takes the first way that passes the native comparisons for all of them, and then goes by when they were blocked.",
-        "observed": {
-          "phase": "complete",
-          "output": "l is gone\ncall 1\ncall 3\ncall 2\nm is gone\nnative 3\nnative 2\nnative 1\n",
-          "diagnostics": []
-        }
-      }
-    },
-    {
       "path": "patterns/530_conditions_after_action_error.clp",
       "level": "interaction",
       "covers": [
@@ -21815,6 +21785,293 @@
       "commands": [
         "(facts WORK)",
         "(facts CHECK)"
+      ]
+    },
+    {
+      "path": "patterns/531_split_rejected_after_a_partial_match.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "multifield",
+        "predicate-constraint",
+        "deffunction"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (b 1 2 3))",
+        "(run)",
+        "(assert (b 4 3 5))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/479_split_that_a_call_decides_on.clp",
+      "level": "interaction",
+      "covers": [
+        "activation-order",
+        "not",
+        "multifield-split",
+        "predicate-constraint",
+        "test-ce",
+        "retract"
+      ],
+      "commands": [
+        "(retract 1)",
+        "(printout t \"l is gone\" crlf)",
+        "(run)",
+        "(retract 2)",
+        "(printout t \"m is gone\" crlf)",
+        "(run)",
+        "(bind ?*free* TRUE)",
+        "(retract 7)",
+        "(printout t \"n is gone\" crlf)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_exists_supports_released_in_order.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "ncc",
+        "retract",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (g))",
+        "(assert (b 2))",
+        "(assert (e 2 1))",
+        "(assert (e 2 2))",
+        "(assert (e 2 3))",
+        "(retract 2)",
+        "(run)",
+        "(set-strategy breadth)",
+        "(reset)",
+        "(assert (g))",
+        "(assert (b 2))",
+        "(assert (e 2 1))",
+        "(assert (e 2 2))",
+        "(assert (e 2 3))",
+        "(retract 2)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_not_and_exists_share_a_block_list.clp",
+      "level": "interaction",
+      "covers": [
+        "exists",
+        "not",
+        "ncc",
+        "retract",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (c 1))",
+        "(assert (b))",
+        "(assert (a 1))",
+        "(assert (d 1))",
+        "(assert (e 1))",
+        "(assert (a 2))",
+        "(assert (d 2))",
+        "(retract 2)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_split_that_decides_sets_the_turn.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "multifield",
+        "predicate-constraint",
+        "deffunction",
+        "retract",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (b 2 3 1))",
+        "(assert (a 1) (a 2) (a 3))",
+        "(retract 1)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_search_goes_on_behind_the_old_match.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "predicate-constraint",
+        "deffunction",
+        "retract"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (b 1) (b 3) (b 2) (b 5))",
+        "(assert (a 2))",
+        "(assert (c 2))",
+        "(printout t crlf)",
+        "(assert (b 4))",
+        "(printout t \"idle\" crlf)",
+        "(retract 4)",
+        "(printout t \"decided\" crlf)",
+        "(retract 2)",
+        "(printout t crlf)",
+        "(retract 5)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_blockers_move_in_order.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "retract",
+        "modify",
+        "deftemplate",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (b 1) (b 2) (b 3))",
+        "(assert (a 1) (a 2) (c 1))",
+        "(retract 1)",
+        "(assert (a 3))",
+        "(assert (c 2))",
+        "(retract 2)",
+        "(assert (a 4))",
+        "(retract 3)",
+        "(run)",
+        "(printout t \"items\" crlf)",
+        "(reset)",
+        "(assert (item (key 1) (value 9)) (item (key 2) (value 5)) (item (key 1) (value 7)))",
+        "(assert (k 1) (k 2) (k 3))",
+        "(modify 1 (value 8))",
+        "(assert (k 4))",
+        "(modify 2 (key 1))",
+        "(modify 3 (key 2) (value 6))",
+        "(retract 7)",
+        "(retract 9)",
+        "(run)",
+        "(printout t \"last\" crlf)",
+        "(retract 10)",
+        "(run)"
+      ]
+    },
+    {
+      "path": "lifecycle/531_rules_change_while_facts_decide.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "undefrule",
+        "retract",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (b 1) (b 2) (a 1) (a 2) (go))",
+        "(undefrule first)",
+        "(defrule third (a ?x) (not (b ?)) => (printout t \"third \" ?x crlf))",
+        "(defrule fourth (a ?x) (exists (c ?)) => (printout t \"fourth \" ?x crlf))",
+        "(assert (c 1) (a 3) (c 2))",
+        "(retract 1)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(retract 2)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(retract 6)",
+        "(defrule fifth (a ?x) (exists (c ?)) => (printout t \"fifth \" ?x crlf))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_multifields_are_found_by_their_value.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "multifield",
+        "deftemplate",
+        "retract",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(assert (a 1 2 3 4 5 6 7 8 9) (a 1 2 3 4 5 6 7 8 9.0) (a 1 2 3 4 5 6 7 8) (a 9) (a) (a 9.0))",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(do-for-all-facts ((?b b)) TRUE (retract ?b))",
+        "(do-for-all-facts ((?s s)) (> (length$ ?s:v) 1) (retract ?s))",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(assert (b 0 9) (s (v 0 9 0)) (b))",
+        "(assert (a 9 9))",
+        "(run)"
+      ]
+    },
+    {
+      "path": "patterns/531_member_tests_while_lists_come_and_go.clp",
+      "level": "interaction",
+      "covers": [
+        "not",
+        "exists",
+        "multifield",
+        "deftemplate",
+        "retract",
+        "modify",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(reset)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 1 1)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(grow 10 32)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 2 9)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(walk 20 1 2 3 9 x)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 15 32)",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(grow 40 60)",
+        "(assert (value 41) (value 6))",
+        "(agenda)",
+        "(run)",
+        "(printout t \"--\" crlf)",
+        "(shrink 10 60)",
+        "(agenda)",
+        "(run)"
       ]
     }
   ]

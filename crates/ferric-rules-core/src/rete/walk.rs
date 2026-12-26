@@ -194,7 +194,7 @@ impl<H: MatchHost> NetworkDrive<H> {
             if !outcome.passed() {
                 continue;
             }
-            if end.checks.sequence.is_some() && !self.admits_listed_facts(1, |_| None) {
+            if end.checks.sequence.is_some() && !self.admits_listed_fact() {
                 return;
             }
             let (rete, facts) = self.host.split();

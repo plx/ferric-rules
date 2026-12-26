@@ -932,7 +932,7 @@ impl OrderedSet {
 }
 
 /// `set.iter().copied().collect::<Vec<_>>()` (also what `Serialize` emits,
-/// crates/ferric-rules-core/src/ordered_set.rs:249) yields exactly the view.
+/// crates/ferric-rules-core/src/ordered_set.rs:248) yields exactly the view.
 pub fn collect_forward(set: &OrderedSet) -> (out: Vec<u64>)
     requires
         set.inv(),

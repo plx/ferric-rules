@@ -181,7 +181,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         for fact in facts {
             let splits = self.alpha.accepted_splits(source, fact).cloned();
             for lengths in splits.into_iter().flatten() {
-                if !(self.admits_split_attempt() && self.admits_listed_facts(1, |_| None)) {
+                if !(self.admits_split_attempt() && self.admits_listed_fact()) {
                     return true;
                 }
                 let (rete, facts) = self.host.split();

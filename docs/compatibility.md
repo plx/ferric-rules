@@ -29,7 +29,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1891
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1900
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `cargo test --workspace` runs all of them. A conforming program must reproduce
 its golden byte for byte, and again after a CBOR snapshot round trip (and a
@@ -52,7 +52,7 @@ permanent in [#394](https://github.com/plx/ferric-rules/issues/394) (see
 fifteen record CLIPS defects that Ferric does not copy (see
 [CLIPS 6.30 condition defects](#clips-630-condition-defects)), two record
 [expansions](#multifield-functions) that CLIPS handles wrongly, one records what an
-[evaluation error](#rhs-evaluation-errors) leaves behind, two record an order of
+[evaluation error](#rhs-evaluation-errors) leaves behind, one records an order of
 activations (see [Activation Ordering Contract](#activation-ordering-contract)), one a
 focus change during a reset (see
 [Clearing working memory](#clearing-working-memory)), and three record that modules
@@ -633,9 +633,9 @@ newest activation and breadth the oldest. A fact enters the patterns it matches
 in the order of CLIPS's pattern network. At each pattern, and behind each
 partial match, the newest join, `not` or `exists` is visited first. Retraction
 handles the fact's matches in the reverse order. For each match, the positive
-cascade unblocks NCC matches first, then the simple negative matches that it
-blocks are released in reverse primary-blocker attachment order; moving to
-another blocker updates that attachment order. See the
+cascade unblocks NCC matches first. Then come the partial matches that it blocks at a
+`not` or supports at an `exists`, the last attached first, each of which moves to the
+next fact that matches or is released. See the
 [activation ordering contract](#activation-ordering-contract) for the details.
 
 ### Salience
@@ -779,8 +779,8 @@ mixed-subscription, empty-LHS, OR-variant, test CE, and blocker-retraction cases
 in the corpus. Creation order follows network traversal, rather than rule name
 or source order alone. Traversal is depth first, and a test CE is evaluated
 where a partial match reaches it: a match that passes continues to its
-activation before the match's other successors are visited. Each blocked match
-initially attaches to its oldest support.
+activation before the match's other successors are visited. A partial match that
+facts block at a `not` or support at an `exists` is attached to the first of them.
 
 Rules share the joins of their leading conditions as in CLIPS, up to the first
 condition in which they differ. That applies to positive, `not` and `exists`
@@ -863,24 +863,24 @@ ways. These matches go one at a time, with the longest first multifield first,
 and all patterns that begin with the same multifield take turns for each of its
 lengths.
 
-Retracting a fact processes its pattern matches in the reverse order, and for
-each match the positive cascade (NCC unblocks) before the match's block list,
-newest attachment first. Matches with another support attach to the oldest
-survivor. In the cascade, each join that a partial match has entered counts as a copy
-of its own, and the copy made last goes first, with what extends it. If one rule has
-the group `(not (and (a ?) (b ?)))` and a newer one `(not (and (a ?) (b ?) (c ?)))`,
-`(a ?) (b ?)` has entered the join of `(c ?)` first, unless the newer rule came after
-the facts. A result of a group can also go before that, once a condition in it that an
-earlier turn concerns does not hold any more. A partial match that goes for such a
-reason, and not because it has the retracted fact itself, still takes what a group
-releases and passes it on until its own turn comes, so a rule that has fired can be
-activated again (`patterns/479_match_passes_on_until_its_turn`). This history survives
-snapshots and is cleared on reset.
-
-One case differs. If a fact with several `$?` blocks matches of a `not` in different ways,
-these go in the order of the ways. When a call of a function or a test CE decides which way
-blocks a match, Ferric takes the first one that the native comparisons allow
-(`patterns/479_gap_split_that_a_call_decides_on`).
+Retracting a fact processes its pattern matches in the reverse order, and for each match
+the positive cascade (NCC unblocks) before the partial matches that are attached to it,
+newest attachment first. As in CLIPS, those of all `not` and `exists` conditions that
+the match enters are in one list (`patterns/531_*`). Each of them looks for the next
+match behind the retracted one, in the order of assertion, and becomes the newest one
+attached to that, or it is released if there is none. If a fact matches in several ways,
+a partial match is attached to the first way that passes all tests, and goes in its
+turn, also if a function call or a test CE decides which one that is
+(`patterns/479_split_that_a_call_decides_on`). In the cascade, each join that a partial
+match has entered counts as a copy of its own, and the copy made last goes first, with
+what extends it. If one rule has the group `(not (and (a ?) (b ?)))` and a newer one
+`(not (and (a ?) (b ?) (c ?)))`, `(a ?) (b ?)` has entered the join of `(c ?)` first,
+unless the newer rule came after the facts. A result of a group can also go before that,
+once a condition in it that an earlier turn concerns does not hold any more. A partial
+match that goes for such a reason, and not because it has the retracted fact itself,
+still takes what a group releases and passes it on until its own turn comes, so a rule
+that has fired can be activated again (`patterns/479_match_passes_on_until_its_turn`).
+This history survives snapshots and is cleared on reset.
 
 Reset matches the rules that need no fact before it asserts the deffacts, in two
 passes as CLIPS does: first the rules with an empty LHS or leading test CEs,
@@ -1391,10 +1391,9 @@ rules or the facts. It counts what the match network holds at a time:
   activation on the agenda, so that an activation of a rule with two patterns takes
   three. Rules that share conditions share what these take, and a test CE takes
   nothing of its own behind another condition;
-- one for each fact that a `not` or `exists` lists for a partial match. CLIPS keeps
-  only the first fact that matches there, but Ferric lists all of them: 1,000 `(a)`
-  and 1,000 `(b)` facts take 1,001,000 at `(a ?) (not (b ?))`. A condition that calls
-  a function or orders numbers, as in `(not (b ?y&:(> ?y ?x)))`, lists one, like CLIPS;
+- one for each partial match that a fact blocks at a `not` or supports at an `exists`.
+  As in CLIPS, the first fact that matches decides and the others take nothing, so
+  1,000 `(a)` and 1,000 `(b)` facts take 2,000 at `(a ?) (not (b ?))`;
 - at a `not` or `exists` over several conditions, such as `(not (and (b ?x) (c ?x)))`,
   one for each partial match that reaches it, whether or not it passes, and one for
   each combination of facts that matches all these conditions. The conditions also
@@ -1465,15 +1464,16 @@ existential ones included:
 - if the pattern keeps the ways in which facts match it, as described for the limit
   on partial matches, one for each of them, each time that it is tried with a partial
   match, or as the first condition of a rule. Constraints that read earlier patterns
-  call their functions then. When a `not` or `exists` condition looks at a fact that
-  is there already, all kept ways of the fact count at once, even if the first one
-  decides. A rule that is added later can copy what an older rule with the same
-  pattern keeps. Then each way counts once as well. If the older rule keeps nothing,
-  the new one tries the lengths again.
+  call their functions then. A `not` or `exists` condition tries them up to the first
+  one that decides. A rule that is added later can copy what an older rule with the
+  same pattern keeps. Then each way counts once as well. If the older rule keeps
+  nothing, the new one tries the lengths again.
 
 It does not matter what makes a pattern search: a new fact, a partial match that
-arrives at the pattern, a retraction that lets one through, or a rule that is added
-when the facts are there already. One pattern can search a fact more than once:
+arrives at the pattern, a retraction that lets one through or that takes the fact which
+decided about a `not` or `exists`, so that the condition looks for the next one, or a
+rule that is added when the facts are there already. One pattern can search a fact more
+than once:
 for a first match when it compares fields with constants or with one another, and
 for each partial match on its left. Rules that share a join in the match network
 search once for all of them, and so do rules that have a join each there because

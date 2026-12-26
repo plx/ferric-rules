@@ -18,18 +18,18 @@ use std::cmp::Reverse;
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 
+use super::compare::Remaining;
 use super::copies::{ChildPlaces, CopyTime};
 use super::ncc::NccResult;
 use super::{
     ferric_span, Activation, BetaNode, Fact, FactEntry, FactId, MatchHost, NetworkDrive, NodeId,
-    Place, Timestamp, Token, TokenId,
+    Place, Timestamp, TokenId,
 };
 
 /// What a retraction releases.
 pub(super) enum Transition {
-    Negative(NodeId, TokenId),
+    Decision(NodeId, TokenId, Remaining),
     Ncc(NccResult),
-    Exists(NodeId, TokenId),
 }
 
 /// A copy of a partial match that has to do with a group.
@@ -66,9 +66,8 @@ impl TransitionKey {
 
 /// A fact that goes. Without its timestamp, all patterns count as older.
 #[derive(Clone, Copy)]
-struct Retracted<'f> {
+struct Retracted {
     id: FactId,
-    fact: &'f Fact,
     timestamp: Option<Timestamp>,
 }
 
@@ -80,7 +79,12 @@ struct ResultTurns {
     known: HashMap<(TokenId, NodeId), TransitionKey>,
     /// The place of each partial match among those that a result releases at a node.
     released: HashMap<(NodeId, TokenId), HashMap<TokenId, u64>>,
+    /// Where to find the decisions of the retracted fact, by node and partial match.
+    decided: Option<HashMap<(NodeId, TokenId), usize>>,
 }
+
+/// Transitions with their turns.
+pub(super) type Transitions = Vec<(TransitionKey, Transition)>;
 
 /// What the results that a retracted fact takes with it have yet to release, by each
 /// partial match that has passed a negated or existential condition, does not have the
@@ -115,16 +119,9 @@ impl<H: MatchHost> NetworkDrive<H> {
             self.token_store.collect_subtree(root, &mut removed);
         }
 
-        // A replacement match must never see the fact being withdrawn.
         let affected_alpha_mems = self.alpha.memories_containing_fact(fact_id);
-        if !(self.beta.neg_memories.is_empty() && self.beta.exists_memories.is_empty()) {
-            self.withdrawing = affected_alpha_mems
-                .iter()
-                .filter_map(|&id| self.alpha.get_memory(id))
-                .filter(|memory| memory.walk.is_some() || self.is_searched(memory.id))
-                .map(|memory| memory.withdraw(fact_id, fact))
-                .collect();
-        }
+        let mut transitions =
+            self.collect_decisions((fact_id, fact), timestamp, &affected_alpha_mems);
         if self.partial_match_limit.is_some() {
             let splits = affected_alpha_mems
                 .iter()
@@ -136,35 +133,34 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.alpha.retract_fact(fact_id, fact);
         self.fact_values.remove(fact_id);
 
-        let mut transitions = Vec::new();
         let mut releases = self.results_among(&removed);
         releases.retain(|&(result, _)| {
             self.unlist_result(result);
             self.withdraw_result(result)
         });
-        self.collect_match_retractions(
-            fact_id,
-            fact,
-            timestamp,
-            &affected_alpha_mems,
-            &mut transitions,
-        );
         let single = releases.len() + transitions.len() < 2;
         let mut turns = ResultTurns::default();
         let retracted = Retracted {
             id: fact_id,
-            fact,
             timestamp,
         };
+        let mut results = Transitions::with_capacity(releases.len());
         for (result, partner) in releases {
             let key = if single {
                 TransitionKey::block(MatchTurn::default(), 0)
             } else {
                 self.expect_release(result, partner, fact_id, &mut turns.places);
-                self.result_turn(result.token, partner, retracted, &mut turns)
+                self.result_turn(
+                    result.token,
+                    partner,
+                    retracted,
+                    &mut turns,
+                    &mut transitions,
+                )
             };
-            transitions.push((key, Transition::Ncc(result)));
+            results.push((key, Transition::Ncc(result)));
         }
+        transitions.append(&mut results);
         transitions.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
         // Remove stale memory references before newly unblocked paths propagate.
@@ -172,13 +168,10 @@ impl<H: MatchHost> NetworkDrive<H> {
         self.remove_tokens(removed, &mut removed_activations);
         for (_, transition) in transitions {
             match transition {
-                Transition::Negative(node, parent) => {
-                    self.apply_negative_retraction(node, parent, fact_id);
+                Transition::Decision(node, parent, remaining) => {
+                    self.settle_decision(node, parent, fact_id, remaining);
                 }
                 Transition::Ncc(result) => self.settle_release(result),
-                Transition::Exists(node, parent) => {
-                    self.apply_exists_retraction(node, parent, fact_id);
-                }
             }
         }
         self.must_stop();
@@ -374,13 +367,14 @@ impl<H: MatchHost> NetworkDrive<H> {
 
     /// The turn of a subnetwork result that a retracted fact takes with it. It goes with
     /// the last match of the fact that it contains, unless an existential condition in it
-    /// has lost its support by then.
+    /// has lost its support by then. `decisions` are what the fact has decided about.
     fn result_turn(
-        &self,
+        &mut self,
         result: TokenId,
         partner: NodeId,
-        retracted: Retracted<'_>,
+        retracted: Retracted,
         turns: &mut ResultTurns,
+        decisions: &mut Transitions,
     ) -> TransitionKey {
         if let Some(known) = turns.known.get(&(result, partner)) {
             return known.clone();
@@ -390,23 +384,24 @@ impl<H: MatchHost> NetworkDrive<H> {
         let mut entered = partner;
         let mut current = Some(result);
         while let Some((id, token)) = current.and_then(|id| Some((id, self.token_store.get(id)?))) {
+            let (owner, parent, fact) = (token.owner_node, token.parent, token.fact);
             below.push(self.copy_time(id, entered, &mut turns.places));
-            let turn = if token.fact == Some(retracted.id) {
-                let turn = self.match_turn(token.owner_node, id, retracted);
+            let turn = if fact == Some(retracted.id) {
+                let turn = self.match_turn(owner, id, retracted);
                 Some(TransitionKey(
                     Reverse(turn),
                     Holder::PartialMatch,
                     SmallVec::new(),
                 ))
             } else {
-                self.support_turn(token, retracted, turns)
+                parent.and_then(|it| self.support_turn(owner, it, retracted, turns, decisions))
             };
             if let Some(mut turn) = turn {
                 turn.2.extend(below.iter().rev().copied());
                 first = Some(first.map_or(turn.clone(), |first| first.min(turn)));
             }
-            entered = token.owner_node;
-            current = token.parent;
+            entered = owner;
+            current = parent;
         }
         let first = first.unwrap_or_else(|| TransitionKey::block(MatchTurn::default(), 0));
         turns.known.insert((result, partner), first.clone());
@@ -414,7 +409,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// The turn of the match of a retracted fact in a token of a join.
-    fn match_turn(&self, join: NodeId, token: TokenId, retracted: Retracted<'_>) -> MatchTurn {
+    fn match_turn(&self, join: NodeId, token: TokenId, retracted: Retracted) -> MatchTurn {
         let Some(BetaNode::Join {
             pattern, sequence, ..
         }) = self.beta.get_node(join)
@@ -427,43 +422,42 @@ impl<H: MatchHost> NetworkDrive<H> {
         (pattern.installation_for(retracted.timestamp), place)
     }
 
-    /// When the support of a token goes that has passed an existential condition, if the
+    /// When the support of a partial match goes at an existential condition, if the
     /// retraction leaves none.
     fn support_turn(
-        &self,
-        token: &Token,
-        retracted: Retracted<'_>,
+        &mut self,
+        node: NodeId,
+        parent: TokenId,
+        retracted: Retracted,
         turns: &mut ResultTurns,
+        decisions: &mut Transitions,
     ) -> Option<TransitionKey> {
-        let node = token.owner_node;
-        let parent = token.parent?;
         match self.beta.get_node(node)? {
-            BetaNode::Exists {
-                exists_memory,
-                pattern,
-                ..
-            } => {
-                let memory = self.beta.get_exists_memory(*exists_memory)?;
-                if memory.primary_support(parent) != Some(retracted.id)
-                    || memory.support_count(parent) > 1
-                    || self.can_search_next(node, parent)
-                {
+            BetaNode::Exists { .. } => {
+                let decided = turns.decided.get_or_insert_with(|| {
+                    let of = |(index, (_, transition)): (usize, &(_, Transition))| match transition
+                    {
+                        Transition::Decision(node, parent, _) => Some(((*node, *parent), index)),
+                        Transition::Ncc(_) => None,
+                    };
+                    decisions.iter().enumerate().filter_map(of).collect()
+                });
+                let (turn, transition) = decisions.get_mut(*decided.get(&(node, parent))?)?;
+                let Transition::Decision(_, _, remaining) = transition else {
                     return None;
-                }
-                let place = self.first_match_place(node, parent, retracted.fact);
-                let pattern = self.beta.patterns.node(*pattern);
-                let found = (pattern.installation_for(retracted.timestamp), place);
-                Some(TransitionKey::block(found, memory.support_order(parent)?))
+                };
+                let settled = !self.has_remaining(node, parent, remaining);
+                settled.then(|| turn.clone())
             }
-            BetaNode::Ncc {
+            &BetaNode::Ncc {
                 exists: true,
                 partner,
                 ncc_memory,
                 ..
             } => {
-                let memory = self.beta.get_ncc_memory(*ncc_memory)?;
-                let holder = memory.released_by(parent)?;
-                let mut turn = self.result_turn(holder, *partner, retracted, turns);
+                let holder = self.beta.get_ncc_memory(ncc_memory)?.released_by(parent)?;
+                let mut turn = self.result_turn(holder, partner, retracted, turns, decisions);
+                let memory = self.beta.get_ncc_memory(ncc_memory)?;
                 let released = turns
                     .released
                     .entry((node, holder))

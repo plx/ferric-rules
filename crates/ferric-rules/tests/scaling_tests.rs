@@ -29,7 +29,7 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use ferric_rules::core::Value;
-use ferric_rules::runtime::{Engine, EngineConfig, HaltReason, RunLimit};
+use ferric_rules::runtime::{Engine, EngineConfig, HaltReason, RunLimit, SerializationFormat};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -957,4 +957,243 @@ fn test_scaling_rule_loading() {
         },
         8.0,
     );
+}
+
+/// One fact decides about a partial match at a `not` or `exists`. The others that
+/// match it take neither time nor memory, whichever side comes first.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_one_fact_decides() {
+    for (condition, supports) in [
+        ("not (b ?)", false),
+        ("exists (b ?)", true),
+        ("not (b $? ?tail)", false),
+    ] {
+        for order in [["b", "a"], ["a", "b"]] {
+            assert_scaling(
+                &format!("one_fact_decides ({condition}, {} last)", order[1]),
+                (1024, 4096),
+                |_| Engine::with_rules(&format!("(defrule r (a ?) ({condition}) =>)")).unwrap(),
+                |n, mut engine| {
+                    for relation in order {
+                        for number in 0..n {
+                            engine.assert_ordered(relation, integer(number)).unwrap();
+                        }
+                    }
+                    assert_eq!(engine.agenda_len(), if supports { n } else { 0 });
+                    engine
+                },
+                8.0,
+            );
+        }
+    }
+}
+
+/// Facts that decide about nothing go without a look at the partial matches.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_retraction_of_idle_blockers() {
+    assert_scaling(
+        "retraction_of_idle_blockers",
+        (1024, 4096),
+        |n| {
+            let mut engine = Engine::with_rules("(defrule r (a ?) (not (b ?)) =>)").unwrap();
+            let facts: Vec<_> = (0..n)
+                .map(|number| engine.assert_ordered("b", integer(number)).unwrap())
+                .collect();
+            for number in 0..n {
+                engine.assert_ordered("a", integer(number)).unwrap();
+            }
+            (engine, facts)
+        },
+        |n, (mut engine, facts)| {
+            for fact in facts.into_iter().rev() {
+                engine.retract(fact).unwrap();
+            }
+            assert_run(&mut engine, n);
+            engine
+        },
+        8.0,
+    );
+}
+
+/// A search takes the most selective of several equalities, whether a partial match
+/// arrives, a fact arrives, or the fact that decided goes.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_negation_with_two_equalities() {
+    let fields = |number| vec![Value::Integer(1), Value::Integer(integer(number))];
+    assert_scaling(
+        "negation_with_two_equalities",
+        (1024, 4096),
+        |_| Engine::with_rules("(defrule r (a ?k ?x) (not (b ?k ?x)) =>)").unwrap(),
+        |n, mut engine| {
+            let mut blockers = Vec::new();
+            for number in 0..n / 2 {
+                blockers.push(engine.assert_ordered("b", fields(number)).unwrap());
+            }
+            for number in 0..n {
+                engine.assert_ordered("a", fields(number)).unwrap();
+            }
+            for number in n / 2..n {
+                blockers.push(engine.assert_ordered("b", fields(number)).unwrap());
+            }
+            assert_eq!(engine.agenda_len(), 0);
+            for fact in blockers {
+                engine.retract(fact).unwrap();
+            }
+            assert_run(&mut engine, n);
+            engine
+        },
+        8.0,
+    );
+}
+
+/// Partial matches that lose the fact that decided look for the next one by the values
+/// they have, also if these can be anywhere in a multifield.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_retraction_searches_multifields() {
+    // Multifields that are compared as a whole begin with the same fields.
+    for (name, rule, facts, freed) in [
+        (
+            "member",
+            "(defrule r (k ?x) (not (b $? ?x $?)) =>)",
+            ["(b # u v)", "(k #)"],
+            true,
+        ),
+        (
+            "member of a slot",
+            "(deftemplate b (multislot v)) (defrule r (k ?x) (not (b (v $? ?x $?))) =>)",
+            ["(b (v u # v))", "(k #)"],
+            true,
+        ),
+        (
+            "whole",
+            "(defrule r (k $?x) (exists (b $?x)) =>)",
+            ["(b 1 2 3 4 5 6 7 8 9 #)", "(k 1 2 3 4 5 6 7 8 9 #)"],
+            false,
+        ),
+        (
+            "rest",
+            "(defrule r (k $?x) (not (b ? $?x)) =>)",
+            ["(b u 1 2 3 4 5 6 7 8 9 #)", "(k 1 2 3 4 5 6 7 8 9 #)"],
+            true,
+        ),
+        (
+            "whole slot",
+            "(deftemplate b (multislot v)) (defrule r (k $?x) (not (b (v $?x))) =>)",
+            ["(b (v 1 2 3 4 5 6 7 8 9 #))", "(k 1 2 3 4 5 6 7 8 9 #)"],
+            true,
+        ),
+    ] {
+        assert_scaling(
+            &format!("retraction_searches_multifields ({name})"),
+            (512, 2048),
+            |n| {
+                let mut engine = Engine::with_rules(rule).unwrap();
+                let mut source = String::new();
+                for fact in facts {
+                    for number in 0..n {
+                        let fact = fact.replace('#', &number.to_string());
+                        writeln!(source, "(assert {fact})").unwrap();
+                    }
+                }
+                engine.load_str(&source).unwrap();
+                assert_eq!(engine.agenda_len(), if freed { 0 } else { n });
+                engine
+            },
+            |n, mut engine| {
+                engine
+                    .eval_str("(do-for-all-facts ((?f b)) TRUE (retract ?f))")
+                    .unwrap();
+                assert_run(&mut engine, if freed { n } else { 0 });
+                engine
+            },
+            8.0,
+        );
+    }
+}
+
+/// Where a call decides about the ways to split a list, a `not` or `exists` asks for one
+/// after the other until one passes. If none does, it must not start over for each.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_rejected_splits() {
+    for (condition, retracts) in [
+        ("not (l $? ?y $? ?z&:(= (+ ?x ?y ?z) 10) $?)", false),
+        ("not (l $? ?y $? ?z&:(= (+ ?x ?y ?z) 10) $?)", true),
+        (
+            "exists (l $? ?y $? ?z $?) (test (= (+ ?x ?y ?z) 10))",
+            false,
+        ),
+    ] {
+        let event = if retracts { "retraction" } else { "assertion" };
+        assert_scaling(
+            &format!("rejected_splits ({condition}, {event})"),
+            (45_000, 180_000),
+            |splits| {
+                let rule = format!("(defrule r (a ?x) ({condition}) =>)");
+                let mut engine = Engine::with_rules(&rule).unwrap();
+                let first = engine.assert_ordered("l", [5, 5]).unwrap();
+                let length = (0..=splits).find(|it| it * it >= 2 * splits).unwrap();
+                engine.assert_ordered("l", vec![0; length]).unwrap();
+                if retracts {
+                    engine.assert_ordered("a", 0).unwrap();
+                } else {
+                    engine.retract(first).unwrap();
+                }
+                (engine, first)
+            },
+            |_, (mut engine, first)| {
+                if retracts {
+                    engine.retract(first).unwrap();
+                } else {
+                    engine.assert_ordered("a", 0).unwrap();
+                }
+                let passes = condition.starts_with("not");
+                assert_eq!(engine.agenda_len(), usize::from(passes));
+                engine
+            },
+            8.0,
+        );
+    }
+}
+
+/// Saving an engine checks each decision, but it does not repeat a long search for it.
+#[test]
+#[ignore = "requires release mode; run via just scaling-check"]
+fn test_scaling_saved_decisions() {
+    for (name, rule, relations, sizes) in [
+        (
+            "the first fact",
+            "(defrule r (a ?) (not (b ?)) =>)",
+            &["b", "a"][..],
+            (512, 2048),
+        ),
+        // Each fact waits for the next one, and a search passes all those before it.
+        (
+            "a greater value",
+            "(defrule r (a ?x) (not (a ?y&:(> ?y ?x))) (b) =>)",
+            &["a"],
+            (2048, 8192),
+        ),
+    ] {
+        assert_scaling(
+            &format!("saved_decisions ({name})"),
+            sizes,
+            |n| {
+                let mut engine = Engine::with_rules(rule).unwrap();
+                for relation in relations {
+                    for number in 0..n {
+                        engine.assert_ordered(relation, integer(number)).unwrap();
+                    }
+                }
+                assert_eq!(engine.agenda_len(), 0, "each has a fact that decides");
+                engine
+            },
+            |_, engine| engine.serialize(SerializationFormat::Cbor).unwrap().len(),
+            8.0,
+        );
+    }
 }

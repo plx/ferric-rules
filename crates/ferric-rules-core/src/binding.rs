@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 use std::sync::{Arc, OnceLock};
 
 use crate::alpha::SlotIndex;
+use crate::fact::value_hash;
 use crate::symbol::Symbol;
 use crate::token::NodeId;
 use crate::value::Value;
@@ -316,12 +317,11 @@ impl ValueRef {
         }
     }
 
-    /// A hash that agrees with [`Value::structural_eq`]. A shared value goes through its
-    /// contents only for the first one.
+    /// The [`value_hash`]. A shared value goes through its contents only for the first one.
     pub(crate) fn structural_hash(&self) -> u64 {
         match self {
-            Self::Inline(value) => value.structural_hash(),
-            Self::Shared(shared) => *shared.hash.get_or_init(|| shared.value.structural_hash()),
+            Self::Inline(value) => value_hash(value),
+            Self::Shared(shared) => *shared.hash.get_or_init(|| value_hash(&shared.value)),
         }
     }
 

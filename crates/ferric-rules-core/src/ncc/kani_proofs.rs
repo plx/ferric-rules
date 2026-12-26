@@ -12,7 +12,7 @@
 //!
 //! Known gaps: nothing that enters a populated memory is covered. Even
 //! `validate_consistency` on a memory with one group, inserted directly, did not
-//! finish within 7 minutes (see negative/kani_proofs.rs). Who holds whom, the order
+//! finish within 7 minutes (see match_memory/kani_proofs.rs). Who holds whom, the order
 //! of release, invariant preservation, parent cleanup and the signals of the node
 //! are proved without bounds on a model of this module in
 //! verification/verus/ncc_memory.rs.

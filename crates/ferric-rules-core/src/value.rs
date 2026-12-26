@@ -4,7 +4,7 @@
 //! implement `Eq` or `Hash` because it contains `f64` (IEEE 754 equality is
 //! not reflexive) and `Multifield` (deep hashing would be expensive).
 //!
-//! For contexts that need hashing/equality (alpha-memory indexing, constant
+//! For contexts that need hashing/equality (beta-memory indexing, constant
 //! tests), use [`AtomKey`].
 
 use smallvec::SmallVec;
@@ -275,7 +275,7 @@ impl PartialEq for Multifield {
 /// Value intentionally does NOT implement `Eq` or `Hash` because it contains
 /// `Float` (IEEE 754 equality is not reflexive) and `Multifield` (deep hashing
 /// would be expensive and leak into hot paths). For contexts that need
-/// hashing/equality — alpha-memory indexing, constant tests — use [`AtomKey`].
+/// hashing/equality — beta-memory indexing, constant tests — use [`AtomKey`].
 #[derive(Clone, Debug)]
 pub enum Value {
     /// A symbolic atom (interned, always `Copy`).
@@ -321,30 +321,6 @@ impl Value {
             (Self::Void, Self::Void) => true,
             _ => false,
         }
-    }
-
-    /// A hash that is the same for values that are [equal](Self::structural_eq).
-    pub(crate) fn structural_hash(&self) -> u64 {
-        fn add(value: &Value, state: &mut rustc_hash::FxHasher) {
-            std::mem::discriminant(value).hash(state);
-            match value {
-                Value::Symbol(symbol) => symbol.hash(state),
-                Value::InstanceName(name) => name.hash(state),
-                Value::FactAddress(address) => address.hash(state),
-                Value::String(string) => string.hash(state),
-                Value::Integer(number) => number.hash(state),
-                Value::Float(number) => number.to_bits().hash(state),
-                Value::Multifield(fields) => {
-                    fields.len().hash(state);
-                    fields.iter().for_each(|field| add(field, state));
-                }
-                Value::ExternalAddress(address) => address.hash(state),
-                Value::Void => {}
-            }
-        }
-        let mut state = rustc_hash::FxHasher::default();
-        add(self, &mut state);
-        state.finish()
     }
 
     /// Returns `true` if this value is `Void`.
@@ -486,7 +462,7 @@ impl IntoFieldValues for FerricString {
     }
 }
 
-/// A value that can be used as a hash key in alpha-memory indices
+/// A value that can be used as a hash key in beta-memory indices
 /// and constant-test definitions.
 ///
 /// Covers the "atomic" value types that can appear as constant-test operands

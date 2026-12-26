@@ -48,7 +48,7 @@
 //!
 //! # Known gaps
 //!
-//! * `intern_*` computes the new id as `len as u32` (symbol.rs:136, 144,
+//! * `intern_*` computes the new id as `len as u32` (symbol.rs:136, 151,
 //!   with `#[allow(clippy::cast_possible_truncation)]`). The theorems require
 //!   each pool to hold fewer than `u32::MAX` strings before the operations
 //!   (precondition `pool_has_room`); at 2^32 symbols the cast would wrap and
@@ -88,7 +88,7 @@ pub enum InternResult {
 }
 
 /// One interning pool: `ascii_to_id` + `ascii_strings`, or `utf8_to_id` +
-/// `utf8_strings` (symbol.rs:61-71).
+/// `utf8_strings` (symbol.rs:57-71).
 pub struct Pool {
     pub to_id: Map<Seq<u8>, u32>,
     pub strings: Seq<Seq<u8>>,
@@ -158,7 +158,7 @@ pub open spec fn intern_utf8(t: SymbolTable, s: Seq<u8>) -> (SymbolTable, Symbol
     (SymbolTable { ascii: t.ascii, utf8: p }, SymbolId::Utf8(id))
 }
 
-/// Models one `while` loop of `SymbolTable::restore` (symbol.rs:112-125):
+/// Models one `while` loop of `SymbolTable::restore` (symbol.rs:112-118):
 /// ```text
 /// while self.X_strings.len() > checkpoint.X_len {
 ///     let symbol = self.X_strings.pop().expect(..);

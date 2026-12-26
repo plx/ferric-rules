@@ -31,10 +31,9 @@ none.
   refinement harness (the `mod model` transcription in `kani_refinement.rs`),
   the two are kept line for line by inspection and must change together.
 - **Changed protocol assumptions.** The "Caller protocol" preconditions of the
-  `*_memory.rs` models, and the node-protocol sections of `support_counting.rs`,
-  must still match what `rete.rs` does. They name the `rete.rs` call sites that
-  discharge them, for example `block_parent` calling
-  `remove_unblocked` before `add_blocker`.
+  `*_memory.rs` models must still match what `rete.rs` and its modules do. They name
+  the call sites that discharge them, for example `collect_decisions`, which reads
+  where a search goes on before the fact leaves the alpha memory.
 - **Vacuous or weak theorems.** A `requires` that may be unsatisfiable, or an
   `ensures` weak enough that a plausible production bug still verifies. Where a
   file has non-vacuity witnesses (`example_*` / `witness_*` lemmas), a new or
@@ -45,13 +44,12 @@ none.
 ## Always check
 
 - **Bookkeeping.** Each change updates whichever of these the model has:
-  - a header "N functions verified" count (today only `support_counting.rs` has
-    one);
+  - a header "N functions verified" count (today none has one);
   - the header's "What is proved", trusted base and known gaps;
   - the `docs/verification.md` tables.
 - **Tool upgrades.** A model change made for a new Verus release comes with the
   `VERUS_RELEASE` bump in `scripts/install-verification-tools.sh` and updates
-  the Verus version named in the trusted base (today in `support_counting.rs`).
+  the Verus version named in the trusted base (today in `match_memory.rs`).
 - **Verification output.** Ask for `just verify-verus` output, since CI will not
   produce it.
 
