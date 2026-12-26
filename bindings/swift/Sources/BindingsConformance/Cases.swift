@@ -42,6 +42,7 @@ func observe(_ caseID: String) async throws -> JSON {
   case "error.compile": return try await loadError("(defrule bad => (nonexistent-fn))")
   case "error.unsupported-construct": return try await loadError("(defclass Probe (is-a USER))")
   case "error.runtime": return try await staleRetract()
+  case "fact.template-names": return try await factTemplateNames()
   case "fact.lifecycle": return try await factLifecycle()
   case "fact.relation-modules": return try await factRelationModules()
   case "execution.run-limits":
@@ -273,6 +274,22 @@ private func staleRetract() async throws -> JSON {
       return try family(code)
     }
     throw AdapterError("a stale fact was retracted")
+  }
+}
+
+/// Assert facts of the templates that names with and without a module mean.
+private func factTemplateNames() async throws -> JSON {
+  try await withEngine(fixture: "template-names.clp") { engine in
+    var asserted: [String: JSON] = [:]
+    for name in ["note", "A::note", "MAIN::note", "record", "A::record", "NONE::record"] {
+      do {
+        try await engine.assertTemplate(name, slots: ["value": .integer(7)])
+        asserted[name] = .string("accepted")
+      } catch EngineError.native(let code, _) {
+        asserted[name] = .string(code == 3 ? "not_found" : "other_error")
+      }
+    }
+    return .object(asserted)
   }
 }
 

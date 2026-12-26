@@ -235,6 +235,18 @@
       "canonical": {"family": "fact_not_found"}
     },
     {
+      "id": "fact.template-names",
+      "semantic": "fact.template_names",
+      "canonical": {
+        "note": "accepted",
+        "A::note": "accepted",
+        "MAIN::note": "not_found",
+        "record": "not_found",
+        "A::record": "accepted",
+        "NONE::record": "not_found"
+      }
+    },
+    {
       "id": "fact.lifecycle",
       "semantic": "fact.lifecycle",
       "canonical": {

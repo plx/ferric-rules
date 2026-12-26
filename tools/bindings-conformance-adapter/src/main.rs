@@ -441,6 +441,28 @@ fn error_case(case_id: &str) -> Result<JsonValue, String> {
     Ok(json!({"family": family}))
 }
 
+/// Assert facts of the templates that names with and without a module mean.
+fn fact_template_names() -> Result<JsonValue, String> {
+    let mut engine = new_with_fixture("template-names.clp")?;
+    let mut asserted = serde_json::Map::new();
+    for name in [
+        "note",
+        "A::note",
+        "MAIN::note",
+        "record",
+        "A::record",
+        "NONE::record",
+    ] {
+        let outcome = match engine.assert_template(name, &["value"], vec![Value::Integer(7)]) {
+            Ok(_) => "accepted",
+            Err(EngineError::TemplateNotFound(_)) => "not_found",
+            Err(error) => return Err(error.to_string()),
+        };
+        asserted.insert(name.to_owned(), json!(outcome));
+    }
+    Ok(JsonValue::Object(asserted))
+}
+
 fn fact_lifecycle() -> Result<JsonValue, String> {
     let mut engine = Engine::new(EngineConfig::default());
     load(&mut engine, &fixture("template.clp")?)?;
@@ -693,6 +715,7 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
         "configuration.isolation" => configuration_isolation(),
         "configuration.partial-match-limit" => configuration_partial_match_limit(),
         "configuration.split-attempt-limit" => configuration_split_attempt_limit(),
+        "fact.template-names" => fact_template_names(),
         "fact.lifecycle" => fact_lifecycle(),
         "fact.relation-modules" => fact_relation_modules(),
         "execution.run-limits" => execution_run_limits(),

@@ -20,6 +20,7 @@ import {
   FerricResourceLimitError,
   FerricRuntimeError,
   FerricSymbol,
+  FerricTemplateNotFoundError,
   Format,
   HaltReason,
   Strategy,
@@ -342,6 +343,28 @@ function errorCase(caseId: string): unknown {
   return { family };
 }
 
+/** Assert facts of the templates that names with and without a module mean. */
+function factTemplateNames(): unknown {
+  const engine = Engine.fromSource(fixture("template-names.clp"));
+  try {
+    const asserted: Record<string, string> = {};
+    for (const name of [
+      "note", "A::note", "MAIN::note", "record", "A::record", "NONE::record",
+    ]) {
+      try {
+        engine.assertTemplate(name, { value: 7 });
+        asserted[name] = "accepted";
+      } catch (error) {
+        if (!(error instanceof FerricTemplateNotFoundError)) throw error;
+        asserted[name] = "not_found";
+      }
+    }
+    return asserted;
+  } finally {
+    engine.close();
+  }
+}
+
 function factLifecycle(): unknown {
   const engine = Engine.fromSource(fixture("template.clp"));
   try {
@@ -638,6 +661,8 @@ async function runCase(caseId: string): Promise<unknown> {
       return configurationPartialMatchLimit();
     case "configuration.split-attempt-limit":
       return configurationSplitAttemptLimit();
+    case "fact.template-names":
+      return factTemplateNames();
     case "fact.lifecycle":
       return factLifecycle();
     case "fact.relation-modules":

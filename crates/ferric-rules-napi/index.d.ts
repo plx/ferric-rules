@@ -139,6 +139,10 @@ export declare class Engine {
   /**
    * Assert a template fact by template name and slot values.
    *
+   * `A::name` is the template of module `A`, however it was declared. A plain name is
+   * the template that was declared with it, or else the one that the current module sees (see
+   * `docs/host-api.md`).
+   *
    * `slots` is a plain JS object whose keys are slot names and values are
    * CLIPS values (`null`, `boolean`, `number`, `bigint`, `string`,
    * `FerricSymbol`, or `Array`).

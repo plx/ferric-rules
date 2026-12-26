@@ -1262,10 +1262,10 @@ the focused module current, as in CLIPS (see
 - `Engine::current_module()` follows the focus after `run`, `step`, `set_focus`,
   `push_focus` and a host assertion that activates an auto-focus rule. So do the
   calls that use it: `load_str` without a `defmodule`, `get_global`, `eval_str`, and
-  assertions of ordered facts, which cannot have the name of a deftemplate that the
-  module sees. Use module-qualified names, or focus MAIN first, to work in MAIN. The
-  name of a template in a host call depends on the current module only if no
-  declaration has it (see [Host values and fact handles](host-api.md)).
+  assertions of ordered facts by a plain name. Use module-qualified names, or focus
+  MAIN first, to work in MAIN. The name of a template in a host call depends on the
+  current module only if no declaration has it (see
+  [Host values and fact handles](host-api.md)).
 - A run that stops early, `step` included, pops the focuses that have nothing
   left to fire, so `get_focus_stack()` may be shorter, or empty, afterwards.
 - `(return)` on the RHS of a rule also removes the topmost entry of the rule's

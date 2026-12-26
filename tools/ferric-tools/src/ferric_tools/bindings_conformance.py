@@ -39,6 +39,7 @@ REQUIRED_SEMANTICS = (
     "error.parse",
     "error.compile",
     "error.runtime",
+    "fact.template_names",
     "fact.lifecycle",
     "fact.relation_modules",
     "execution.run",

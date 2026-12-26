@@ -366,6 +366,9 @@ func (e *Engine) AssertFact(relation string, fields ...any) (uint64, error) {
 }
 
 // AssertTemplate asserts a template fact with named slot values.
+// "A::name" is the template of module A, however it was declared. A plain name
+// is the template that was declared with it, or else the one that the current module
+// sees (see docs/host-api.md).
 // Slice values are recursively copied into temporary Ferric-owned multifields;
 // the Go inputs remain caller-owned and are not retained by Ferric. Nested
 // slices deeper than 128 levels return ErrInvalidArgument.

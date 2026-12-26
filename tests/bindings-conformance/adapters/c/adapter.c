@@ -691,6 +691,30 @@ static bool error_case(const char *case_id) {
     return true;
 }
 
+/* Assert facts of the templates that names with and without a module mean. */
+static bool fact_template_names(void) {
+    static const char *const names[] = {
+        "note", "A::note", "MAIN::note", "record", "A::record", "NONE::record"};
+    static const char *const slot_names[1] = {"value"};
+    struct FerricEngine *engine = engine_from_fixture("template-names.clp");
+    struct FerricValue value = ferric_value_integer(7);
+    size_t index;
+    if (engine == NULL) {
+        return false;
+    }
+    for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+        enum FerricError code =
+            ferric_engine_assert_template(engine, names[index], slot_names, &value, 1U, NULL);
+        const char *outcome = code == FERRIC_ERROR_OK          ? "accepted"
+                              : code == FERRIC_ERROR_NOT_FOUND ? "not_found"
+                                                               : "other_error";
+        printf("%s\"%s\":\"%s\"", index == 0U ? "{" : ",", names[index], outcome);
+    }
+    putchar('}');
+    ferric_engine_free(engine);
+    return true;
+}
+
 static bool fact_lifecycle(void) {
     struct FerricEngine *engine = engine_from_fixture("template.clp");
     struct FerricValue ordered_input = ferric_value_integer(7);
@@ -1093,6 +1117,9 @@ static bool run_case(const char *case_id) {
     }
     if (strcmp(case_id, "configuration.split-attempt-limit") == 0) {
         return configuration_split_attempt_limit();
+    }
+    if (strcmp(case_id, "fact.template-names") == 0) {
+        return fact_template_names();
     }
     if (strcmp(case_id, "fact.lifecycle") == 0) {
         return fact_lifecycle();

@@ -635,7 +635,9 @@ impl PyEngine {
     ///
     /// # Arguments
     ///
-    /// * `template_name` -- The deftemplate name.
+    /// * `template_name` -- The deftemplate name. `A::name` is the template of module `A`,
+    ///   however it was declared. A plain name is the template that was declared with it, or
+    ///   else the one that the current module sees (see `docs/host-api.md`).
     /// * `kwargs` -- Slot name/value pairs.
     ///
     /// # Example

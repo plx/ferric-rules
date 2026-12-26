@@ -506,6 +506,36 @@ func errorCase(caseID string) (any, error) {
 	return map[string]any{"family": family}, nil
 }
 
+// factTemplateNames asserts facts of the templates that names with and without a
+// module mean.
+func factTemplateNames() (any, error) {
+	source, err := fixture("template-names.clp")
+	if err != nil {
+		return nil, err
+	}
+	engine, err := withEngine(ferric.WithSource(source))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = engine.Close() }()
+
+	asserted := map[string]string{}
+	for _, name := range []string{
+		"note", "A::note", "MAIN::note", "record", "A::record", "NONE::record",
+	} {
+		_, assertErr := engine.AssertTemplate(name, map[string]any{"value": int64(7)})
+		switch {
+		case assertErr == nil:
+			asserted[name] = "accepted"
+		case errors.Is(assertErr, ferric.ErrNotFound):
+			asserted[name] = "not_found"
+		default:
+			return nil, assertErr
+		}
+	}
+	return asserted, nil
+}
+
 func factLifecycle() (any, error) {
 	source, err := fixture("template.clp")
 	if err != nil {
@@ -973,6 +1003,8 @@ func runCase(caseID string) (any, error) {
 		return configurationPartialMatchLimit()
 	case "configuration.split-attempt-limit":
 		return configurationSplitAttemptLimit()
+	case "fact.template-names":
+		return factTemplateNames()
 	case "fact.lifecycle":
 		return factLifecycle()
 	case "fact.relation-modules":
