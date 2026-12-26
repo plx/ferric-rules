@@ -44,7 +44,7 @@
 //!   cannot partially fail (`compile_conditions`).
 //! * Alpha-path sharing (`ensure_alpha_path`, compiler.rs:1562, over
 //!   `create_entry_node` / `create_constant_test_node` / `create_memory`,
-//!   alpha.rs:792/818/994): from `ReteCompiler::new()` /
+//!   alpha.rs:792/817/993): from `ReteCompiler::new()` /
 //!   `AlphaNetwork::new()` every call preserves `state_wf`, which states that
 //!   the cache maps distinct keys to distinct memories, has one entry per
 //!   memory, and every cached memory's owner node walks back through its
@@ -132,7 +132,7 @@
 //! * Unsigned counters: `create_entry_node`/`create_constant_test_node`
 //!   require `next_node_id < u32::MAX` and `create_memory` requires
 //!   `memory_count < u32::MAX` (production uses unchecked `+= 1`, alpha.rs:798,
-//!   823, 999); callers carry these as preconditions.
+//!   819, 995); callers carry these as preconditions.
 //!
 //! # Trusted base
 //!

@@ -271,8 +271,7 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
         for pool in ["Ascii", "Utf8"] {
             let forged = serde_json::json!({pool: u32::MAX});
             let mut state = original.clone();
-            state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"]["name"] =
-                forged.clone();
+            state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"][0] = forged.clone();
             let bytes = envelope(encode(&state, format).unwrap(), format).unwrap();
             assert!(
                 matches!(Engine::deserialize(&bytes, format),
@@ -293,7 +292,7 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
         }
 
         let mut state = original.clone();
-        state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"]["module"] = 9.into();
+        state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"][1] = 9.into();
         let bytes = envelope(encode(&state, format).unwrap(), format).unwrap();
         assert!(matches!(Engine::deserialize(&bytes, format),
             Err(SerializationError::InvalidState(message)) if message.contains("does not belong")));

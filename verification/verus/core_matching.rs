@@ -161,7 +161,7 @@ pub enum Val {
 /// A key of an index: the hash of a value.
 pub type Key = u64;
 
-/// Models crates/ferric-rules-core/src/fact.rs:272 `value_hash`. All that matters is that it is a function of
+/// Models crates/ferric-rules-core/src/fact.rs:287 `value_hash`. All that matters is that it is a function of
 /// the value, so that equal values have the same hash. Others can have it too: every theorem
 /// below holds for every such function.
 pub uninterp spec fn value_hash(v: Val) -> Key;

@@ -6,7 +6,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
-use std::collections::BTreeMap;
+use std::collections::{hash_map::Entry, BTreeMap};
 use std::hash::{Hash, Hasher};
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -52,14 +52,11 @@ fn remove_from_set_index<K>(index: &mut HashMap<K, HashSet<FactId>>, key: K, id:
 where
     K: Copy + Eq + std::hash::Hash,
 {
-    let mut remove_key = false;
-    if let Some(set) = index.get_mut(&key) {
-        set.remove(&id);
-        remove_key = set.is_empty();
-    }
-
-    if remove_key {
-        index.remove(&key);
+    if let Entry::Occupied(mut set) = index.entry(key) {
+        set.get_mut().remove(&id);
+        if set.get().is_empty() {
+            set.remove();
+        }
     }
 }
 
@@ -100,12 +97,30 @@ impl ModuleId {
 }
 
 /// An ordered relation: its name and the module that it belongs to. CLIPS calls this an
-/// implied deftemplate.
+/// implied deftemplate. Each stored fact has one, so a snapshot leaves out the field names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(from = "(Symbol, ModuleId)", into = "(Symbol, ModuleId)")
+)]
 pub struct Relation {
     pub name: Symbol,
     pub module: ModuleId,
+}
+
+#[cfg(feature = "serde")]
+impl From<(Symbol, ModuleId)> for Relation {
+    fn from((name, module): (Symbol, ModuleId)) -> Self {
+        Self { name, module }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<Relation> for (Symbol, ModuleId) {
+    fn from(relation: Relation) -> Self {
+        (relation.name, relation.module)
+    }
 }
 
 #[cfg(any(test, kani))]

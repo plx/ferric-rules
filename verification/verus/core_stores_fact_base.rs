@@ -82,7 +82,7 @@ broadcast use {vstd::set::group_set_lemmas, vstd::map::group_map_lemmas};
 
 pub spec const U64_MAX: nat = 0xffff_ffff_ffff_ffff;
 
-/// Models `Fact` (crates/ferric-rules-core/src/fact.rs:199).
+/// Models `Fact` (crates/ferric-rules-core/src/fact.rs:214).
 pub enum FactModel<R, Tm, C> {
     Ordered { relation: R, content: C },
     Template { template: Tm, content: C },
@@ -104,7 +104,7 @@ pub open spec fn template_of<R, Tm, C>(fact: FactModel<R, Tm, C>) -> Option<Tm> 
     }
 }
 
-/// Models `FactEntry` (crates/ferric-rules-core/src/fact.rs:315); the `id`
+/// Models `FactEntry` (crates/ferric-rules-core/src/fact.rs:330); the `id`
 /// field equals the map key and is omitted.
 pub struct EntryModel<R, Tm, C> {
     pub fact: FactModel<R, Tm, C>,
@@ -118,7 +118,7 @@ pub enum InsertOutcome<I> {
     Exhausted,
 }
 
-/// Models `FactBase` (crates/ferric-rules-core/src/fact.rs:334).
+/// Models `FactBase` (crates/ferric-rules-core/src/fact.rs:349).
 pub struct FactBaseModel<I, R, Tm, C> {
     pub facts: Map<I, EntryModel<R, Tm, C>>,
     pub by_template: Map<Tm, Set<I>>,
@@ -172,7 +172,7 @@ pub open spec fn fingerprint_is<I, R, Tm, C>(
     |id: I| fp(facts[id].fact) == f
 }
 
-/// Models crates/ferric-rules-core/src/fact.rs:66 fn remove_from_candidate_index.
+/// Models crates/ferric-rules-core/src/fact.rs:63 fn remove_from_candidate_index.
 pub open spec fn remove_from_candidate_index<I>(index: Map<u64, Seq<I>>, fingerprint: u64, id: I) -> Map<
     u64,
     Seq<I>,
@@ -216,7 +216,7 @@ pub open spec fn chronology_remove<K, I>(chronologies: Map<K, Map<nat, I>>, key:
 }
 
 /// Models the `find(..)` scan of
-/// crates/ferric-rules-core/src/fact.rs:458 fn find_equivalent_with_fingerprint:
+/// crates/ferric-rules-core/src/fact.rs:473 fn find_equivalent_with_fingerprint:
 /// the first candidate that is live and structurally equal to `fact`.
 pub open spec fn find_first<I, R, Tm, C>(
     facts: Map<I, EntryModel<R, Tm, C>>,
@@ -657,7 +657,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
     // -----------------------------------------------------------------------
     // Operations
     // -----------------------------------------------------------------------
-    /// Models crates/ferric-rules-core/src/fact.rs:382 fn new.
+    /// Models crates/ferric-rules-core/src/fact.rs:397 fn new.
     pub open spec fn new_model() -> Self {
         FactBaseModel {
             facts: Map::empty(),
@@ -670,7 +670,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:394 fn insert_fact; `id` is
+    /// Models crates/ferric-rules-core/src/fact.rs:409 fn insert_fact; `id` is
     /// the fresh key chosen by `insert_with_key`.
     pub open spec fn insert_fact(
         self,
@@ -708,7 +708,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:539 fn insert_indexed.
+    /// Models crates/ferric-rules-core/src/fact.rs:554 fn insert_indexed.
     pub open spec fn insert_indexed(
         self,
         fact: FactModel<R, Tm, C>,
@@ -757,7 +757,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         )
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:428 fn ensure_structural_index.
+    /// Models crates/ferric-rules-core/src/fact.rs:443 fn ensure_structural_index.
     pub open spec fn ensure_structural_index(self, fp: spec_fn(FactModel<R, Tm, C>) -> u64) -> Self {
         if self.by_structural_fingerprint is Some {
             self
@@ -766,7 +766,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:500 fn try_assert_fact.
+    /// Models crates/ferric-rules-core/src/fact.rs:515 fn try_assert_fact.
     /// Returns the new state and the outcome (`Exhausted` is the `Err`).
     pub open spec fn try_assert_fact(
         self,
@@ -800,7 +800,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:528 fn try_assert_distinct_fact.
+    /// Models crates/ferric-rules-core/src/fact.rs:543 fn try_assert_distinct_fact.
     pub open spec fn try_assert_distinct_fact(
         self,
         fact: FactModel<R, Tm, C>,
@@ -817,7 +817,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         }
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:593 fn retract.
+    /// Models crates/ferric-rules-core/src/fact.rs:608 fn retract.
     pub open spec fn retract(self, id: I, fp: spec_fn(FactModel<R, Tm, C>) -> u64) -> (
         Self,
         Option<EntryModel<R, Tm, C>>,
@@ -1399,7 +1399,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         )
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:709 fn next_relation_fact_after.
+    /// Models crates/ferric-rules-core/src/fact.rs:724 fn next_relation_fact_after.
     pub open spec fn next_relation_fact_after(self, relation: R, after: Option<nat>) -> (
         Self,
         Option<(I, nat)>,
@@ -1536,7 +1536,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
         )
     }
 
-    /// Models crates/ferric-rules-core/src/fact.rs:673 fn next_template_fact_after.
+    /// Models crates/ferric-rules-core/src/fact.rs:688 fn next_template_fact_after.
     pub open spec fn next_template_fact_after(self, template: Tm, after: Option<nat>) -> (
         Self,
         Option<(I, nat)>,
@@ -1694,7 +1694,7 @@ impl<I, R, Tm, C> FactBaseModel<I, R, Tm, C> {
 // ---------------------------------------------------------------------------
 // ensure_structural_index: the rebuild itself (grouping loop and sort)
 // ---------------------------------------------------------------------------
-/// The grouping loop of crates/ferric-rules-core/src/fact.rs:428
+/// The grouping loop of crates/ferric-rules-core/src/fact.rs:443
 /// fn ensure_structural_index,
 /// `for (id, entry) in &self.facts {
 ///     index.entry(structural_fingerprint(&entry.fact)).or_default().push(id); }`,
@@ -1733,7 +1733,7 @@ pub open spec fn sorted_by_timestamp<I, R, Tm, C>(
         0 <= i < j < s.len() ==> facts[#[trigger] s[i]].timestamp <= facts[#[trigger] s[j]].timestamp
 }
 
-/// The second loop of crates/ferric-rules-core/src/fact.rs:428
+/// The second loop of crates/ferric-rules-core/src/fact.rs:443
 /// fn ensure_structural_index,
 /// `for candidates in index.values_mut() { if candidates.len() > 1 {
 ///     candidates.sort_unstable_by_key(..) } }`: `sorted` is a possible index

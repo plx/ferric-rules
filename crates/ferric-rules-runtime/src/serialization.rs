@@ -3792,15 +3792,15 @@ mod tests {
             reject_forged_relation(forged, "does not belong", |state| {
                 let facts = &mut state["fact_base"];
                 for slot in facts["facts"].as_array_mut().unwrap() {
-                    if let Some(owner) = slot.pointer_mut("/value/fact/Ordered/relation/module") {
+                    if let Some(owner) = slot.pointer_mut("/value/fact/Ordered/relation/1") {
                         if *owner == 1 {
                             *owner = module.into();
                         }
                     }
                 }
                 for entry in facts["by_relation"].as_array_mut().unwrap() {
-                    if entry[0]["module"] == 1 {
-                        entry[0]["module"] = module.into();
+                    if entry[0][1] == 1 {
+                        entry[0][1] = module.into();
                     }
                 }
             });
@@ -3819,7 +3819,7 @@ mod tests {
         ] {
             reject_forged_relation(forged, expected, |state| {
                 let fact = &mut state["registered_deffacts"][0]["facts"][0];
-                fact["Ordered"]["relation"]["module"] = module.into();
+                fact["Ordered"]["relation"][1] = module.into();
             });
         }
         reject_forged_relation("a relation without an owner", "does not belong", |state| {
@@ -3849,7 +3849,7 @@ mod tests {
         reject_forged_relation("a pattern", "does not belong", |state| {
             change_each(state, |it| {
                 if let Some(relation) = it.get_mut("OrderedRelation") {
-                    relation["module"] = 0.into();
+                    relation[1] = 0.into();
                 }
             });
         });
@@ -3872,7 +3872,7 @@ mod tests {
             let facts = state["fact_base"]["facts"].as_array().unwrap();
             let own = facts.iter().find_map(|slot| {
                 let entry = &slot["value"];
-                let of_a = entry["fact"]["Ordered"]["relation"]["module"] == 1;
+                let of_a = entry["fact"]["Ordered"]["relation"][1] == 1;
                 of_a.then(|| entry["id"].clone())
             });
             state["initial_fact_id"] = own.unwrap();

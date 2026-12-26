@@ -514,7 +514,7 @@ fn assert_untouched_after_exhaustion(
 /// Insert through a symbolically chosen checked entry point. Before
 /// `try_assert_distinct_fact`, the derived duplicate index is arbitrarily
 /// dropped first, as an earlier `try_assert_fact(_, true)` or a snapshot
-/// restore leaves it (fact.rs:352 documents both); the second component
+/// restore leaves it (fact.rs:367 documents both); the second component
 /// reports whether it was. (`try_assert_fact(_, false)` with a dropped index
 /// rebuilds it, and that path was still in symbolic execution after ten
 /// minutes, so it is not covered here.)

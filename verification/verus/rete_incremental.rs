@@ -145,7 +145,7 @@ broadcast use {
     vstd::iset::group_iset_lemmas,
 };
 
-/// `FactId` (crates/ferric-rules-core/src/fact.rs:84, a SlotMap key).
+/// `FactId` (crates/ferric-rules-core/src/fact.rs:81, a SlotMap key).
 pub type FactId = nat;
 
 /// `TokenId` (crates/ferric-rules-core/src/token.rs:22, a SlotMap key).
