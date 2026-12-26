@@ -2176,10 +2176,13 @@ its defglobals included, stays bound to the module that defines it.
   initializers, and again while it asserts that module's `deffacts`, until something in them
   selects another one. The initial fact is the first of the `deffacts` of `MAIN`.
 - The salience of a rule can leave another module current. The rule and the relations that
-  it names then belong to that module. If the module in which the definition began has a rule
-  of that name, CLIPS removes it and Ferric keeps it. If a static default of a deftemplate
-  leaves another module current, CLIPS defines the deftemplate, and the relations that later
-  defaults name, in that module. Ferric defines them where the definition began.
+  it names then belong to that module. Two things differ after such a salience. CLIPS removes
+  a rule of that name from the module in which the definition began and keeps one in the new
+  module; Ferric does the reverse. And to find out whether a construct is in use, Ferric looks
+  up the names in the salience in the new module, CLIPS in the first one.
+- A static default of a deftemplate can do the same. CLIPS then defines the deftemplate, and
+  the relations that later defaults name, in the new module. Ferric defines them where the
+  definition began.
 - A condition does not change the current module. While it is matched, that is
   the module of the rule, callable or `deffacts` that changed the fact.
 
