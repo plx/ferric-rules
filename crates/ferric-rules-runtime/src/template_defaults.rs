@@ -199,7 +199,7 @@ pub(crate) fn prepared_sources<'a>(
             index: *index,
             failure: SlotFailure::Invalid(format!(
                 "unknown slot position {index} in template `{}`",
-                template.name
+                template.local_name()
             )),
         })?;
         if !matches!(
@@ -210,7 +210,8 @@ pub(crate) fn prepared_sources<'a>(
                 index: *index,
                 failure: SlotFailure::Invalid(format!(
                     "duplicate slot `{}` in template `{}`",
-                    template.slot_names[*index], template.name
+                    template.slot_names[*index],
+                    template.local_name()
                 )),
             });
         }

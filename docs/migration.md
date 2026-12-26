@@ -1148,6 +1148,9 @@ silent before and still return the same values:
   They used to change the fields that exist, or none: `(delete$ (create$ a b) 1 5)`
   returned `()`. Test the length first, or take the fields to keep with `subseq$`,
   which still accepts any range.
+- `fact-relation` returns the plain name of a deftemplate that was declared as
+  `MODULE::name`. It used to return the qualified name, which no fact query accepts.
+  Hosts still read the name of the declaration.
 
 ## Pre-1.0 retract targets
 

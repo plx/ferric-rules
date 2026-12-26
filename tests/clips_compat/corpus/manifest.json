@@ -22374,6 +22374,15 @@
         "(focus A MAIN)",
         "(run)"
       ]
+    },
+    {
+      "path": "queries/525_plain_name_of_a_template.clp",
+      "level": "boundary",
+      "covers": [
+        "queries",
+        "fact-relation-template",
+        "qualified-names"
+      ]
     }
   ]
 }

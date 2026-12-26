@@ -221,7 +221,8 @@ pub(crate) fn eval(
         return Err(EvalError::UnsupportedOperation {
             operation: name.to_owned(),
             reason: format!(
-                "[TMPLTDEF1] Invalid slot {slot} not defined in corresponding deftemplate {raw}."
+                "[TMPLTDEF1] Invalid slot {slot} not defined in corresponding deftemplate {}.",
+                crate::engine::Engine::template_ref_parts(&raw).1
             ),
             span: span.cloned(),
         });

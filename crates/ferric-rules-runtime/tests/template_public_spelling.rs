@@ -75,3 +75,33 @@ fn rejected_spelling_and_distinct_qualified_templates_remain_persistable() {
     assert_eq!(restored.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
     assert_eq!(restored.get_output("t"), Some("7\n"));
 }
+
+#[test]
+fn programs_and_messages_give_the_plain_name() {
+    for spelling in ["t", "A::t"] {
+        let mut engine = Engine::with_rules(&format!(
+            "(defmodule A) (deftemplate {spelling} (slot x (type INTEGER)))
+             (deffacts A::d (t (x 1)))"
+        ))
+        .unwrap();
+        engine.set_focus("A").unwrap();
+        engine
+            .eval_str("(printout t (fact-relation 1) crlf)")
+            .unwrap();
+        assert_eq!(engine.get_output("t"), Some("t\n"), "{spelling}");
+        for (command, message) in [
+            ("(fact-slot-value 1 y)", "in template `t`"),
+            ("(modify 1 (y 1))", "in template `t`"),
+            ("(modify 1 (x a))", "in template `t`"),
+            (
+                "(deftemplate-slot-types A::t y)",
+                "corresponding deftemplate t.",
+            ),
+        ] {
+            let error = engine.eval_str(command).unwrap_err().to_string();
+            assert!(error.contains(message), "{spelling} {command}: {error}");
+        }
+        // A host reads the name of the declaration.
+        assert_eq!(engine.templates(), vec![spelling]);
+    }
+}

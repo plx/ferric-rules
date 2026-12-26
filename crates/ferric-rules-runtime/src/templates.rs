@@ -29,7 +29,7 @@ pub(crate) struct DynamicSlotDefault {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct RegisteredTemplate {
-    /// The template name (e.g. `"person"`).
+    /// The name as its declaration has it (e.g. `"person"`, `"A::person"`).
     pub name: String,
     /// Slot names in declaration order.
     pub slot_names: Vec<String>,
@@ -51,6 +51,11 @@ pub(crate) struct RegisteredTemplate {
 }
 
 impl RegisteredTemplate {
+    /// The name without a module qualifier, which is the one that a program sees.
+    pub(crate) fn local_name(&self) -> &str {
+        crate::engine::Engine::template_ref_parts(&self.name).1
+    }
+
     #[must_use]
     pub fn slot_index(&self, name: &str) -> Option<usize> {
         self.slot_index.get(name).copied()
@@ -81,22 +86,22 @@ impl RegisteredTemplate {
                 let ActionExpr::FunctionCall(call) = expression else {
                     return Err(format!(
                         "expected named slot list in template `{}`",
-                        self.name
+                        self.local_name()
                     ));
                 };
                 let index = self.slot_index(&call.name).ok_or_else(|| {
-                    format!("[TMPLTDEF1] unknown slot `{}` in template `{}`", call.name, self.name)
+                    format!("[TMPLTDEF1] unknown slot `{}` in template `{}`", call.name, self.local_name())
                 })?;
                 if std::mem::replace(&mut seen[index], true) {
                     return Err(format!(
                         "duplicate slot `{}` in template `{}`",
-                        call.name, self.name
+                        call.name, self.local_name()
                     ));
                 }
                 if self.slot_types[index] == SlotType::Single && call.args.len() != 1 {
                     return Err(format!(
                         "[TMPLTDEF2] single-field slot `{}` in template `{}` requires exactly one value",
-                        call.name, self.name
+                        call.name, self.local_name()
                     ));
                 }
                 Ok((index, call))
@@ -193,14 +198,16 @@ impl RegisteredTemplate {
     fn not_scalar(&self, index: usize) -> String {
         format!(
             "[TMPLTDEF2] single-field slot `{}` in template `{}` requires one scalar value",
-            self.slot_names[index], self.name
+            self.slot_names[index],
+            self.local_name()
         )
     }
 
     fn constraint_error(&self, index: usize, reason: &str) -> String {
         format!(
             "{reason} for slot `{}` in template `{}`",
-            self.slot_names[index], self.name
+            self.slot_names[index],
+            self.local_name()
         )
     }
 
@@ -227,7 +234,8 @@ impl RegisteredTemplate {
         {
             return Err(format!(
                 "value does not match allowed types for slot `{}` in template `{}`",
-                self.slot_names[index], self.name
+                self.slot_names[index],
+                self.local_name()
             ));
         }
         Ok(())
@@ -251,14 +259,15 @@ impl RegisteredTemplate {
         if matches!(value, Value::Void) {
             return Err(format!(
                 "slot `{}` in template `{}` requires a value because of its (default ?NONE) attribute",
-                self.slot_names[index], self.name
+                self.slot_names[index], self.local_name()
             ));
         }
         let fields = match (self.slot_types[index], value) {
             (SlotType::Single, Value::Multifield(_)) => {
                 return Err(format!(
                     "single-field slot `{}` in template `{}` requires one scalar value",
-                    self.slot_names[index], self.name
+                    self.slot_names[index],
+                    self.local_name()
                 ))
             }
             (SlotType::Single, value) => std::slice::from_ref(value),
@@ -266,7 +275,8 @@ impl RegisteredTemplate {
             (SlotType::Multi, _) => {
                 return Err(format!(
                     "multifield slot `{}` in template `{}` requires a multifield value",
-                    self.slot_names[index], self.name
+                    self.slot_names[index],
+                    self.local_name()
                 ))
             }
         };
@@ -285,7 +295,7 @@ impl RegisteredTemplate {
         if slots.len() != self.slot_names.len() {
             return Err(format!(
                 "wrong number of slots for template `{}`",
-                self.name
+                self.local_name()
             ));
         }
         for (index, value) in slots.iter().enumerate() {

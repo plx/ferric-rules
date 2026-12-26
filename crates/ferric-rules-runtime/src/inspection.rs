@@ -322,7 +322,7 @@ impl Engine {
                         values: fact.slots.len(),
                     });
                 }
-                text.push_str(template.name.rsplit("::").next().unwrap_or(&template.name));
+                text.push_str(template.local_name());
                 for (name, value) in template.slot_names.iter().zip(fact.slots.iter()) {
                     text.push_str(" (");
                     text.push_str(name);
