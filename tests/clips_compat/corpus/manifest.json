@@ -22327,6 +22327,49 @@
         "(facts *)"
       ],
       "recoverable_build_notices": true
+    },
+    {
+      "path": "modules/525_initial_fact_is_asserted_in_main.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "initial-fact",
+        "auto-focus",
+        "deffacts",
+        "ordered-facts",
+        "reset"
+      ]
+    },
+    {
+      "path": "modules/525_module_while_main_seeds_its_facts.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "initial-fact",
+        "auto-focus",
+        "deffacts",
+        "assert-string",
+        "reset"
+      ]
+    },
+    {
+      "path": "modules/525_salience_that_selects_a_module.clp",
+      "level": "interaction",
+      "covers": [
+        "defmodule",
+        "ordered-facts",
+        "salience",
+        "set-current-module",
+        "focus"
+      ],
+      "commands": [
+        "(printout t (get-defrule-list *) (get-deftemplate-list *) crlf)",
+        "(assert (p 1))",
+        "(set-current-module A)",
+        "(assert (q 2))",
+        "(focus A MAIN)",
+        "(run)"
+      ]
     }
   ]
 }

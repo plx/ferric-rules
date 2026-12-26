@@ -2173,7 +2173,13 @@ its defglobals included, stays bound to the module that defines it.
 - A rule, deffunction or method body starts in its own module and restores its
   caller's when it ends, whatever it focused, built, loaded or reset.
 - `reset` makes each module current while it evaluates that module's defglobal
-  initializers, and again while it asserts that module's `deffacts`.
+  initializers, and again while it asserts that module's `deffacts`, until something in them
+  selects another one. The initial fact is the first of the `deffacts` of `MAIN`.
+- The salience of a rule can leave another module current. The rule and the relations that
+  it names then belong to that module. If the module in which the definition began has a rule
+  of that name, CLIPS removes it and Ferric keeps it. If a static default of a deftemplate
+  leaves another module current, CLIPS defines the deftemplate, and the relations that later
+  defaults name, in that module. Ferric defines them where the definition began.
 - A condition does not change the current module. While it is matched, that is
   the module of the rule, callable or `deffacts` that changed the fact.
 

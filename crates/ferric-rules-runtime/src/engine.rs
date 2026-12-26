@@ -2005,8 +2005,10 @@ impl Engine {
             return Ok(());
         }
 
-        // Establish the built-in initial fact before any application seed.
+        // Establish the built-in initial fact before any application seed. In CLIPS it is the
+        // first deffacts of MAIN.
         // Unconditional/leading-negative matches already use the non-fact root.
+        self.module_registry.set_current_module(ModuleId::MAIN);
         self.assert_initial_fact()?;
         if self.halted_by_condition {
             return Ok(());
@@ -2016,7 +2018,7 @@ impl Engine {
         // deffacts definitions in definition order. Stable sort preserves both.
         let mut definitions = self.registered_deffacts.clone();
         definitions.sort_by_key(|definition| definition.module.0);
-        let mut module = None;
+        let mut module = Some(ModuleId::MAIN);
         for definition in definitions {
             // As in CLIPS, each module is current while its deffacts are
             // asserted, until an auto-focus push selects another one.

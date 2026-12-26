@@ -496,6 +496,7 @@ fn a_construct_with_a_syntax_error_declares_the_relations_before_it() {
         ("(defrule r (test (or (assert (a 1)) (switch 1 x (assert (b 1))))) (c 1) =>)", "a"),
         ("(defrule r (declare (salience (progn (assert (a 1)) ()))) (b 1) =>)", "a"),
         ("(defrule r (declare (salience (nofun))) (a 1) => (if))", ""),
+        ("(defrule HID::r (declare (salience (progn (set-current-module MAIN) 1))) (a 1) => (if))", "a"),
         ("(deffunction f () (if (assert (a 1)) (assert (b 1))))", "a"),
         ("(deffunction f () (if (assert (a 1)) then (assert (b 1)) () (assert (c 1))))", "a b"),
         ("(deffunction f () (while (assert (a 1))))", "a"),

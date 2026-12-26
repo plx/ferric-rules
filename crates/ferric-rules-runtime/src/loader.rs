@@ -1534,6 +1534,7 @@ impl Engine {
                 }
                 _ => {
                     self.evaluate_rule_salience(&mut rule, module)?;
+                    let module = self.module_registry.current_module();
                     self.declare_part(Source::Rule(&rule), module, end);
                 }
             },
@@ -1628,6 +1629,8 @@ impl Engine {
     ) -> Result<(), LoadError> {
         let module = self.module_registry.current_module();
         self.evaluate_rule_salience(&mut rule, module)?;
+        // As in CLIPS, the rule belongs to the module that its salience leaves current.
+        let module = self.module_registry.current_module();
         let declared = self.template_declarations.len();
         self.reading(Source::Rule(&rule), module, |engine| {
             for action in &rule.actions {
