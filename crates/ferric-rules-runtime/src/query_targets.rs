@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use ferric_rules_core::{Symbol, TemplateId, Value};
+use ferric_rules_core::{Relation, TemplateId, Value};
 
 use crate::evaluator::{query_error, EvalError, RuntimeExpr, RuntimeQueryBinding, SourceSpan};
 use crate::loader::TemplateLookupError;
@@ -13,7 +13,7 @@ use crate::Engine;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QueryTarget {
     Template(TemplateId),
-    Ordered(Symbol),
+    Ordered(Relation),
 }
 
 pub(crate) struct ResolvedQueryMember {
@@ -92,7 +92,10 @@ impl Engine {
                 .map_err(|message| error(format!("[PRNTUTIL1] {message}")))?
             {
                 Some(id) => QueryTarget::Template(id),
-                None => QueryTarget::Ordered(*symbol),
+                None => QueryTarget::Ordered(Relation {
+                    name: *symbol,
+                    module: ModuleId::MAIN,
+                }),
             };
             self.active_query_targets.push(target);
             targets.push(target);

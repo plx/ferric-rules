@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use ferric_rules_core::{
     AtomKey, ExpressionKey, ExpressionToken, FieldAccess, JoinedField, PathVariable,
-    PatternNodeKey, PatternPath, Symbol,
+    PatternNodeKey, PatternPath, Relation, Symbol,
 };
 use ferric_rules_parser::{Atom, Constraint, LiteralKind, SExpr};
 
@@ -656,15 +656,22 @@ impl<'e> PathBuilder<'e> {
         Ok(keys)
     }
 
-    /// A template that restricts a query member, or an expression for its name.
+    /// A template or relation that restricts a query member, or an expression for its
+    /// name.
     fn restriction(&mut self, restriction: &SExpr) -> Result<ExpressionKey, LoadError> {
-        let template = restriction
-            .as_symbol()
-            .and_then(|name| self.engine.query_reference(name, self.module).ok()?);
-        match template {
-            Some(id) => Ok(ExpressionKey::new(ExpressionToken::Template(id))),
-            None => self.expression(restriction),
-        }
+        let named = restriction.as_symbol().and_then(|name| {
+            let reference = self.engine.query_reference(name, self.module);
+            Some((name, reference.ok()?))
+        });
+        let token = match named {
+            Some((_, Some(id))) => ExpressionToken::Template(id),
+            Some((name, None)) => ExpressionToken::Relation(Relation {
+                name: self.symbol(name)?,
+                module: ModuleId::MAIN,
+            }),
+            None => return self.expression(restriction),
+        };
+        Ok(ExpressionKey::new(token))
     }
 
     /// The slot that `?member:slot` reads in a query of `?member`, unless a loop

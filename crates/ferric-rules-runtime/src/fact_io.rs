@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use ferric_rules_core::{Fact, Symbol, TemplateId, Value};
+use ferric_rules_core::{Fact, Relation, TemplateId, Value};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::evaluator::{self, boolean, EvalContext, EvalError, RuntimeExpr, SourceSpan};
@@ -156,7 +156,7 @@ pub(crate) struct FactFilter<'a, F> {
     engine: &'a Engine,
     accepts: F,
     templates: HashMap<TemplateId, bool>,
-    relations: HashMap<Symbol, bool>,
+    relations: HashMap<Relation, bool>,
 }
 
 impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
@@ -185,7 +185,7 @@ impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
                         };
                         let owner = engine.template_modules.get(*id).copied();
                         accepts(
-                            owner.unwrap_or(ModuleId(0)),
+                            owner.unwrap_or(ModuleId::MAIN),
                             template.name.rsplit("::").next().unwrap_or(&template.name),
                         )
                     })
@@ -195,13 +195,13 @@ impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
                     .relations
                     .entry(fact.relation)
                     .or_insert_with_key(|relation| {
-                        let raw = engine.resolve_core_symbol(*relation).unwrap_or("???");
+                        let raw = engine.resolve_core_symbol(relation.name).unwrap_or("???");
                         let local = raw.rsplit("::").next().unwrap_or(raw);
                         // The modules that declare a relation share its facts. MAIN
                         // has one whose name is no valid qualified name, since that
                         // is not declared.
                         engine.template_declaration_owners.get(local).map_or_else(
-                            || accepts(ModuleId(0), local),
+                            || accepts(ModuleId::MAIN, local),
                             |owners| owners.iter().any(|owner| accepts(*owner, local)),
                         )
                     })

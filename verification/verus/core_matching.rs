@@ -161,7 +161,7 @@ pub enum Val {
 /// A key of an index: the hash of a value.
 pub type Key = u64;
 
-/// Models crates/ferric-rules-core/src/fact.rs:325 `value_hash`. All that matters is that it is a function of
+/// Models crates/ferric-rules-core/src/fact.rs:272 `value_hash`. All that matters is that it is a function of
 /// the value, so that equal values have the same hash. Others can have it too: every theorem
 /// below holds for every such function.
 pub uninterp spec fn value_hash(v: Val) -> Key;
@@ -182,7 +182,7 @@ pub open spec fn join_eq(a: Val, b: Val) -> Option<bool> {
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:588 `fields_of`, without multifields among them.
+/// Models crates/ferric-rules-core/src/alpha.rs:587 `fields_of`, without multifields among them.
 pub open spec fn atoms_of(v: Val) -> Seq<Val> {
     match v {
         Val::Multi(atoms) => atoms.map_values(|a: Atom| Val::A(a)),
@@ -194,7 +194,7 @@ pub open spec fn hashes(values: Seq<Val>) -> Seq<Key> {
     values.map_values(|v: Val| value_hash(v))
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:540 `search_keys`: the whole value for an index of a slot, and
+/// Models crates/ferric-rules-core/src/alpha.rs:539 `search_keys`: the whole value for an index of a slot, and
 /// the first `SEARCH_KEYS` atoms of it for an index of a part that can hold it anywhere.
 pub open spec fn search_keys(slot: int, v: Val) -> Seq<Key> {
     if is_part(slot) {
@@ -228,14 +228,14 @@ pub proof fn lemma_join_eq_implies_same_keys(slot: int, a: Val, b: Val)
 // Fact contents
 // ===========================================================================
 
-/// The value a fact holds at a slot, as `get_slot_value` (crates/ferric-rules-core/src/alpha.rs:510) reads
+/// The value a fact holds at a slot, as `get_slot_value` (crates/ferric-rules-core/src/alpha.rs:509) reads
 /// it from the fact base, or the multifield that `IndexedField::Between` stands for.
 /// Facts are immutable once asserted, so this is a fixed (uninterpreted) function: every
 /// theorem below holds for every possible content of every fact.
 pub uninterp spec fn field(f: int, slot: int) -> Option<Val>;
 
 /// Whether an indexed field is a part of the fact that can hold a value anywhere
-/// (`Within` or `From` of crates/ferric-rules-core/src/alpha.rs:41 `IndexedField`) and not one slot. Indexed
+/// (`Within` or `From` of crates/ferric-rules-core/src/alpha.rs:40 `IndexedField`) and not one slot. Indexed
 /// fields of both kinds are numbered together.
 pub uninterp spec fn is_part(slot: int) -> bool;
 
@@ -258,7 +258,7 @@ pub open spec fn all_atoms(values: Seq<Val>) -> Seq<Val>
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:525 `index_keys`: what fact `f` is filed under at `slot`. A
+/// Models crates/ferric-rules-core/src/alpha.rs:524 `index_keys`: what fact `f` is filed under at `slot`. A
 /// key can come twice.
 pub open spec fn index_keys(f: int, slot: int) -> Seq<Key> {
     if is_part(slot) {
@@ -414,7 +414,7 @@ pub open spec fn oset_remove(s: Seq<int>, x: int) -> (Seq<int>, bool) {
 
 pub type Index = Map<int, Map<Key, Seq<int>>>;
 
-/// Models crates/ferric-rules-core/src/alpha.rs:253 `AlphaMemory`: `facts` (an `OrderedSet<FactId>`),
+/// Models crates/ferric-rules-core/src/alpha.rs:252 `AlphaMemory`: `facts` (an `OrderedSet<FactId>`),
 /// `slot_indices` with `part_indices`, and `indexed_slots`.
 pub struct AlphaMem {
     pub facts: Seq<int>,
@@ -428,7 +428,7 @@ pub open spec fn bucket(facts: Seq<int>, slot: int, key: Key) -> Seq<int> {
     facts.filter(filed(slot, key))
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:457 `lookup_by_slot`: `None` when the slot or key has no
+/// Models crates/ferric-rules-core/src/alpha.rs:456 `lookup_by_slot`: `None` when the slot or key has no
 /// entry.
 pub open spec fn lookup_by_slot(m: AlphaMem, slot: int, key: Key) -> Option<Seq<int>> {
     if m.index.contains_key(slot) && m.index[slot].contains_key(key) {
@@ -476,8 +476,8 @@ pub open spec fn inv(m: AlphaMem) -> bool {
 }
 
 /// Models `slot_indices.entry(slot).or_default().entry(key).or_default()
-/// .insert(fact_id)` (in crates/ferric-rules-core/src/alpha.rs:293 `insert` and
-/// crates/ferric-rules-core/src/alpha.rs:408 `request_index`).
+/// .insert(fact_id)` (in crates/ferric-rules-core/src/alpha.rs:292 `insert` and
+/// crates/ferric-rules-core/src/alpha.rs:407 `request_index`).
 pub open spec fn index_add(index: Index, slot: int, key: Key, f: int) -> Index {
     let keys = if index.contains_key(slot) {
         index[slot]
@@ -492,7 +492,7 @@ pub open spec fn index_add(index: Index, slot: int, key: Key, f: int) -> Index {
     index.insert(slot, keys.insert(key, oset_insert(set, f).0))
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:619 `remove_from_slot_index`.
+/// Models crates/ferric-rules-core/src/alpha.rs:618 `remove_from_slot_index`.
 pub open spec fn remove_from_slot_index(index: Index, slot: int, key: Key, f: int) -> Index {
     if index.contains_key(slot) {
         let key_map = index[slot];
@@ -516,8 +516,8 @@ pub open spec fn remove_from_slot_index(index: Index, slot: int, key: Key, f: in
     }
 }
 
-/// The `for key in index_keys(..)` loops of crates/ferric-rules-core/src/alpha.rs:293 `insert` and
-/// alpha.rs:408 `request_index`, after their first `n` iterations.
+/// The `for key in index_keys(..)` loops of crates/ferric-rules-core/src/alpha.rs:292 `insert` and
+/// alpha.rs:407 `request_index`, after their first `n` iterations.
 pub open spec fn add_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n: nat) -> Index
     decreases n,
 {
@@ -528,7 +528,7 @@ pub open spec fn add_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n: na
     }
 }
 
-/// The same loop of crates/ferric-rules-core/src/alpha.rs:360 `remove`.
+/// The same loop of crates/ferric-rules-core/src/alpha.rs:359 `remove`.
 pub open spec fn remove_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n: nat) -> Index
     decreases n,
 {
@@ -544,7 +544,7 @@ pub open spec fn remove_keys(index: Index, slot: int, keys: Seq<Key>, f: int, n:
     }
 }
 
-/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:293 `insert`, after
+/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:292 `insert`, after
 /// its first `n` iterations.
 pub open spec fn insert_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> Index
     decreases n,
@@ -559,7 +559,7 @@ pub open spec fn insert_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> I
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:293 `AlphaMemory::insert`.
+/// Models crates/ferric-rules-core/src/alpha.rs:292 `AlphaMemory::insert`.
 pub open spec fn insert(m: AlphaMem, f: int) -> AlphaMem {
     let (facts, added) = oset_insert(m.facts, f);
     if !added {
@@ -569,7 +569,7 @@ pub open spec fn insert(m: AlphaMem, f: int) -> AlphaMem {
     }
 }
 
-/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:360 `remove`.
+/// The `for &slot in &self.indexed_slots` loop of crates/ferric-rules-core/src/alpha.rs:359 `remove`.
 pub open spec fn remove_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> Index
     decreases n,
 {
@@ -583,7 +583,7 @@ pub open spec fn remove_loop(index: Index, slots: Seq<int>, f: int, n: nat) -> I
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:360 `AlphaMemory::remove`.
+/// Models crates/ferric-rules-core/src/alpha.rs:359 `AlphaMemory::remove`.
 pub open spec fn remove(m: AlphaMem, f: int) -> AlphaMem {
     let (facts, removed) = oset_remove(m.facts, f);
     if !removed {
@@ -593,7 +593,7 @@ pub open spec fn remove(m: AlphaMem, f: int) -> AlphaMem {
     }
 }
 
-/// The backfill loop of crates/ferric-rules-core/src/alpha.rs:408 `request_index` over the first `n`
+/// The backfill loop of crates/ferric-rules-core/src/alpha.rs:407 `request_index` over the first `n`
 /// facts; `in_base` models `fact_base.get(fact_id).is_some()`.
 pub open spec fn backfill_loop(
     index: Index,
@@ -618,7 +618,7 @@ pub open spec fn backfill_loop(
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:408 `AlphaMemory::request_index`.
+/// Models crates/ferric-rules-core/src/alpha.rs:407 `AlphaMemory::request_index`.
 pub open spec fn request_index(m: AlphaMem, slot: int, in_base: Set<int>) -> AlphaMem {
     if m.indexed.contains(slot) {
         m
@@ -631,7 +631,7 @@ pub open spec fn request_index(m: AlphaMem, slot: int, in_base: Set<int>) -> Alp
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:472 `AlphaMemory::clear`: facts and indices are dropped,
+/// Models crates/ferric-rules-core/src/alpha.rs:471 `AlphaMemory::clear`: facts and indices are dropped,
 /// the indexed slots are kept.
 pub open spec fn clear(m: AlphaMem) -> AlphaMem {
     AlphaMem { facts: Seq::empty(), index: Map::empty(), ..m }
@@ -1159,7 +1159,7 @@ pub proof fn lemma_backfill_loop(
 // Invariant preservation
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/alpha.rs:278 `AlphaMemory::new`.
+/// Models crates/ferric-rules-core/src/alpha.rs:277 `AlphaMemory::new`.
 pub open spec fn new_memory() -> AlphaMem {
     AlphaMem { facts: Seq::empty(), index: Map::empty(), indexed: Seq::empty() }
 }
@@ -1268,7 +1268,7 @@ pub proof fn lemma_request_index_inv(m: AlphaMem, slot: int, in_base: Set<int>)
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:431 `request_index_empty`, whose `assert!` panics on a
+/// Models crates/ferric-rules-core/src/alpha.rs:430 `request_index_empty`, whose `assert!` panics on a
 /// non-empty memory; the model therefore takes that as a precondition.
 pub open spec fn request_index_empty(m: AlphaMem, slot: int) -> AlphaMem
     recommends
@@ -1364,7 +1364,7 @@ pub enum MemOp {
 }
 
 /// `base` models the fact base: `request_index` backfills only facts it can
-/// find there (crates/ferric-rules-core/src/alpha.rs:420).
+/// find there (crates/ferric-rules-core/src/alpha.rs:419).
 pub open spec fn apply(m: AlphaMem, op: MemOp, base: Set<int>) -> AlphaMem {
     match op {
         MemOp::Insert(f) => insert(m, f),
@@ -1475,7 +1475,7 @@ pub proof fn theorem_reachable_memories_are_consistent(ops: Seq<MemOp>, base: Se
 // Alpha network: propagation and the fact-to-memories reverse index
 // ===========================================================================
 
-/// Models crates/ferric-rules-core/src/alpha.rs:178 enum `AlphaNode`: an
+/// Models crates/ferric-rules-core/src/alpha.rs:177 enum `AlphaNode`: an
 /// entry node (`test` is `None`) or a constant-test node, its children and
 /// its optional memory.
 pub struct NetNode {
@@ -1484,7 +1484,7 @@ pub struct NetNode {
     pub memory: Option<int>,
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:646 struct `AlphaNetwork`:
+/// Models crates/ferric-rules-core/src/alpha.rs:645 struct `AlphaNetwork`:
 /// nodes, memories (each the `AlphaMem` model above), entry nodes by entry
 /// type, and `fact_to_memories`.
 pub struct Net {
@@ -1494,17 +1494,17 @@ pub struct Net {
     pub f2m: Map<int, Seq<int>>,
 }
 
-/// `evaluate_test(fact, test)` (crates/ferric-rules-core/src/alpha.rs:1309); its semantics are checked by
+/// `evaluate_test(fact, test)` (crates/ferric-rules-core/src/alpha.rs:1308); its semantics are checked by
 /// the Kani harnesses, here it is uninterpreted.
 pub uninterp spec fn passes(f: int, test: int) -> bool;
 
-/// The entry type of a fact (crates/ferric-rules-core/src/alpha.rs:80 `AlphaEntryType::of`).
+/// The entry type of a fact (crates/ferric-rules-core/src/alpha.rs:79 `AlphaEntryType::of`).
 pub uninterp spec fn entry_of(f: int) -> int;
 
-/// Nodes are created parent-first (crates/ferric-rules-core/src/alpha.rs:818
+/// Nodes are created parent-first (crates/ferric-rules-core/src/alpha.rs:817
 /// `create_constant_test_node` gives the new child the next id,
 /// `nodes.len()`, and only appends that id to the parent's children), and
-/// crates/ferric-rules-core/src/alpha.rs:706 `retain_memories` renumbers
+/// crates/ferric-rules-core/src/alpha.rs:705 `retain_memories` renumbers
 /// the kept nodes in their original order, so every child id exceeds its
 /// parent's. Assumed here (a precondition of the network theorems), not
 /// proved: snapshot restore is not modelled.
@@ -1514,7 +1514,7 @@ pub open spec fn net_wf(net: Net) -> bool {
             > n
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:1210 fn `propagate`: the
+/// Models crates/ferric-rules-core/src/alpha.rs:1209 fn `propagate`: the
 /// memories accepting `f` below `node`, in visiting order. A missing node
 /// accepts nothing; a failing test prunes the subtree; the node's memory
 /// (if it exists) is visited before the children, in child order.
@@ -1549,7 +1549,7 @@ pub open spec fn child_count(net: Net, node: int) -> int {
     }
 }
 
-/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1248-1255) over the first `k`
+/// The child loop of `propagate` (crates/ferric-rules-core/src/alpha.rs:1247-1254) over the first `k`
 /// children of `node`.
 pub open spec fn propagate_children(net: Net, node: int, f: int, k: int) -> Seq<int>
     decreases net.nodes.len() - node, k,
@@ -1569,7 +1569,7 @@ pub open spec fn propagate_children(net: Net, node: int, f: int, k: int) -> Seq<
     }
 }
 
-/// Inserting `f` into each accepted memory, in order (crates/ferric-rules-core/src/alpha.rs:1239-1244).
+/// Inserting `f` into each accepted memory, in order (crates/ferric-rules-core/src/alpha.rs:1238-1243).
 pub open spec fn insert_all(mems: Seq<AlphaMem>, accepted: Seq<int>, f: int, n: int) -> Seq<AlphaMem>
     decreases n,
 {
@@ -1586,7 +1586,7 @@ pub open spec fn insert_all(mems: Seq<AlphaMem>, accepted: Seq<int>, f: int, n: 
     }
 }
 
-/// Removing `f` from each recorded memory (crates/ferric-rules-core/src/alpha.rs:1107-1111).
+/// Removing `f` from each recorded memory (crates/ferric-rules-core/src/alpha.rs:1106-1110).
 pub open spec fn remove_all(mems: Seq<AlphaMem>, recorded: Seq<int>, f: int, n: int) -> Seq<AlphaMem>
     decreases n,
 {
@@ -1604,7 +1604,7 @@ pub open spec fn remove_all(mems: Seq<AlphaMem>, recorded: Seq<int>, f: int, n: 
 }
 
 /// The memories that accept `f`: none when no entry node exists for its type
-/// (crates/ferric-rules-core/src/alpha.rs:1083-1086).
+/// (crates/ferric-rules-core/src/alpha.rs:1082-1085).
 pub open spec fn accepted(net: Net, f: int) -> Seq<int> {
     if net.entry.contains_key(entry_of(f)) {
         propagate(net, net.entry[entry_of(f)], f)
@@ -1613,7 +1613,7 @@ pub open spec fn accepted(net: Net, f: int) -> Seq<int> {
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:1074 fn `assert_fact`.
+/// Models crates/ferric-rules-core/src/alpha.rs:1073 fn `assert_fact`.
 pub open spec fn assert_fact(net: Net, f: int) -> Net {
     let accepted = accepted(net, f);
     Net {
@@ -1627,7 +1627,7 @@ pub open spec fn assert_fact(net: Net, f: int) -> Net {
     }
 }
 
-/// Models crates/ferric-rules-core/src/alpha.rs:1100 fn `retract_fact`.
+/// Models crates/ferric-rules-core/src/alpha.rs:1099 fn `retract_fact`.
 pub open spec fn retract_fact(net: Net, f: int) -> Net {
     if net.f2m.contains_key(f) {
         let recorded = net.f2m[f];
@@ -1943,7 +1943,7 @@ pub proof fn lemma_propagate_children_includes(net: Net, node: int, f: int, k: i
     }
 }
 
-/// Declarative characterization of `propagate` (crates/ferric-rules-core/src/alpha.rs:1210): for a network built
+/// Declarative characterization of `propagate` (crates/ferric-rules-core/src/alpha.rs:1209): for a network built
 /// parent-first, the memories `propagate` accepts below `node` are exactly
 /// the memories reachable from `node` through nodes whose tests all pass.
 pub proof fn theorem_propagate_is_reachability(net: Net, node: int, f: int, m: int)

@@ -1580,7 +1580,7 @@ impl ReteCompiler {
             });
         }
         let key = AlphaPathKey {
-            entry_type: pattern.entry_type.clone(),
+            entry_type: pattern.entry_type,
             tests,
             walk: None,
         };
@@ -1590,7 +1590,7 @@ impl ReteCompiler {
         }
 
         // Build the path: entry node → constant test chain → memory
-        let entry_node = alpha.create_entry_node(pattern.entry_type.clone());
+        let entry_node = alpha.create_entry_node(pattern.entry_type);
         let mut current_node = entry_node;
         let mut test_nodes = Vec::with_capacity(key.tests.len());
 
@@ -1625,7 +1625,7 @@ impl ReteCompiler {
         let path = &rete.beta.patterns.node(node).path;
         let plan = WalkPlan::new(node, path, keys, walk, pattern.sequence.as_ref());
         let key = AlphaPathKey {
-            entry_type: pattern.entry_type.clone(),
+            entry_type: pattern.entry_type,
             tests: Vec::new(),
             walk: Some(Arc::new(plan)),
         };
@@ -1633,8 +1633,8 @@ impl ReteCompiler {
             memory
         } else {
             let plan = key.walk.clone().expect("the key of a walk has its plan");
-            let memory = rete.alpha.create_walk(key.entry_type.clone(), plan);
-            build.unmatched.walks.push((key.entry_type.clone(), memory));
+            let memory = rete.alpha.create_walk(key.entry_type, plan);
+            build.unmatched.walks.push((key.entry_type, memory));
             self.alpha_path_cache.insert(key, memory);
             memory
         };
@@ -2043,7 +2043,7 @@ mod tests {
     use super::*;
     use crate::alpha::{AlphaEntryType, ConstantTest, ConstantTestType, SlotIndex};
     use crate::beta::BetaNode;
-    use crate::fact::TemplateId;
+    use crate::fact::{Relation, TemplateId};
     use crate::rete::{test_host::condition, ReteNetwork};
     use crate::symbol::SymbolTable;
     use crate::value::AtomKey;
@@ -2055,6 +2055,10 @@ mod tests {
 
     fn intern(table: &mut SymbolTable, s: &str) -> Symbol {
         table.intern_symbol(s, StringEncoding::Utf8).unwrap()
+    }
+
+    fn intern_relation(table: &mut SymbolTable, s: &str) -> Relation {
+        Relation::of_main(intern(table, s))
     }
 
     fn terminal_parent(rete: &ReteNetwork, terminal_id: NodeId) -> NodeId {
@@ -2114,7 +2118,7 @@ mod tests {
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut table = new_table();
-        let blocked_relation = intern(&mut table, "blocked");
+        let blocked_relation = intern_relation(&mut table, "blocked");
 
         let rule = CompilableRule {
             rule_id: compiler.allocate_rule_id(),
@@ -2176,7 +2180,7 @@ mod tests {
         let mut rete = ReteNetwork::new();
         let mut fact_base = FactBase::new();
         let mut table = new_table();
-        let foo_relation = intern(&mut table, "foo");
+        let foo_relation = intern_relation(&mut table, "foo");
 
         let fact_id = fact_base.assert_ordered(foo_relation, SmallVec::new());
         let fact = fact_base.get(fact_id).expect("fact").fact.clone();
@@ -2249,7 +2253,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
         let rule_id = compiler.allocate_rule_id();
 
         let pattern = CompilablePattern {
@@ -2297,7 +2301,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
         let rule_id = compiler.allocate_rule_id();
 
         let name_key = AtomKey::Integer(42);
@@ -2344,7 +2348,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
         let var_x = intern(&mut table, "x");
         let rule_id = compiler.allocate_rule_id();
 
@@ -2393,8 +2397,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let rel1 = intern(&mut table, "person");
-        let rel2 = intern(&mut table, "age");
+        let rel1 = intern_relation(&mut table, "person");
+        let rel2 = intern_relation(&mut table, "age");
         let var_x = intern(&mut table, "x");
         let rule_id = compiler.allocate_rule_id();
 
@@ -2453,8 +2457,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let rel1 = intern(&mut table, "person");
-        let rel2 = intern(&mut table, "age");
+        let rel1 = intern_relation(&mut table, "person");
+        let rel2 = intern_relation(&mut table, "age");
         let var_x = intern(&mut table, "x");
         let var_y = intern(&mut table, "y");
         let rule_id = compiler.allocate_rule_id();
@@ -2508,7 +2512,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
 
         let pattern = CompilablePattern {
             fact_variable: None,
@@ -2558,8 +2562,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let rel1 = intern(&mut table, "person");
-        let rel2 = intern(&mut table, "animal");
+        let rel1 = intern_relation(&mut table, "person");
+        let rel2 = intern_relation(&mut table, "animal");
 
         let pattern1 = CompilablePattern {
             fact_variable: None,
@@ -2624,8 +2628,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let rel1 = intern(&mut table, "person");
-        let rel2 = intern(&mut table, "age");
+        let rel1 = intern_relation(&mut table, "person");
+        let rel2 = intern_relation(&mut table, "age");
         let var_x = intern(&mut table, "x");
 
         let pattern1 = CompilablePattern {
@@ -2716,7 +2720,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
         let var_x = intern(&mut table, "x");
 
         let rule1 = CompilableRule {
@@ -2780,7 +2784,7 @@ mod tests {
         let mut rete = ReteNetwork::new();
         let facts = FactBase::new();
         let mut table = new_table();
-        let relations = [intern(&mut table, "a"), intern(&mut table, "b")];
+        let relations = ["a", "b"].map(|name| intern_relation(&mut table, name));
         let names: Vec<Symbol> = (0..ALL)
             .map(|name| intern(&mut table, &format!("v{name}")))
             .collect();
@@ -2834,7 +2838,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
         let var_x = intern(&mut table, "x");
 
         let pattern = CompilablePattern {
@@ -2960,7 +2964,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
         let rule_id = compiler.allocate_rule_id();
 
         let test1 = ConstantTest {
@@ -3009,7 +3013,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
         let rule_id = compiler.allocate_rule_id();
 
         let test = ConstantTest {
@@ -3053,9 +3057,9 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let rel1 = intern(&mut table, "person");
-        let rel2 = intern(&mut table, "age");
-        let rel3 = intern(&mut table, "salary");
+        let rel1 = intern_relation(&mut table, "person");
+        let rel2 = intern_relation(&mut table, "age");
+        let rel3 = intern_relation(&mut table, "salary");
         let var_x = intern(&mut table, "x");
         let rule_id = compiler.allocate_rule_id();
 
@@ -3127,7 +3131,7 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let relation = intern(&mut table, "person");
+        let relation = intern_relation(&mut table, "person");
 
         let test = ConstantTest {
             slot: SlotIndex::Ordered(0),
@@ -3261,8 +3265,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let item_rel = intern(&mut table, "item");
-        let danger_rel = intern(&mut table, "danger");
+        let item_rel = intern_relation(&mut table, "item");
+        let danger_rel = intern_relation(&mut table, "danger");
         let rule_id = compiler.allocate_rule_id();
 
         let positive_pattern = CompilablePattern {
@@ -3326,8 +3330,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let item_rel = intern(&mut table, "item");
-        let exclude_rel = intern(&mut table, "exclude");
+        let item_rel = intern_relation(&mut table, "item");
+        let exclude_rel = intern_relation(&mut table, "exclude");
         let var_x = intern(&mut table, "x");
         let rule_id = compiler.allocate_rule_id();
 
@@ -3396,8 +3400,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let trigger_rel = intern(&mut table, "trigger");
-        let person_rel = intern(&mut table, "person");
+        let trigger_rel = intern_relation(&mut table, "trigger");
+        let person_rel = intern_relation(&mut table, "person");
         let rule_id = compiler.allocate_rule_id();
 
         let pattern1 = CompilablePattern {
@@ -3458,8 +3462,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let a_rel = intern(&mut table, "a");
-        let b_rel = intern(&mut table, "b");
+        let a_rel = intern_relation(&mut table, "a");
+        let b_rel = intern_relation(&mut table, "b");
         let var_x = intern(&mut table, "x");
         let rule_id = compiler.allocate_rule_id();
 
@@ -3516,8 +3520,8 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let a_rel = intern(&mut table, "a");
-        let b_rel = intern(&mut table, "b");
+        let a_rel = intern_relation(&mut table, "a");
+        let b_rel = intern_relation(&mut table, "b");
         let var_x = intern(&mut table, "x");
         let rule_id = compiler.allocate_rule_id();
 
@@ -3574,9 +3578,9 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
 
-        let item_rel = intern(&mut table, "item");
-        let block_rel = intern(&mut table, "block");
-        let reason_rel = intern(&mut table, "reason");
+        let item_rel = intern_relation(&mut table, "item");
+        let block_rel = intern_relation(&mut table, "block");
+        let reason_rel = intern_relation(&mut table, "reason");
         let var_x = intern(&mut table, "x");
         let rule_id = compiler.allocate_rule_id();
 
@@ -3670,7 +3674,7 @@ mod tests {
         let pattern = CompilablePattern {
             fact_variable: None,
             sequence: None,
-            entry_type: AlphaEntryType::OrderedRelation(intern(&mut table, "item")),
+            entry_type: AlphaEntryType::OrderedRelation(intern_relation(&mut table, "item")),
             constant_tests: vec![],
             variable_slots: vec![],
             negated_variable_slots: Vec::new(),
@@ -3727,7 +3731,7 @@ mod tests {
         let pattern = CompilablePattern {
             fact_variable: None,
             sequence: None,
-            entry_type: AlphaEntryType::OrderedRelation(intern(&mut table, "item")),
+            entry_type: AlphaEntryType::OrderedRelation(intern_relation(&mut table, "item")),
             constant_tests: vec![],
             variable_slots: vec![],
             negated_variable_slots: Vec::new(),
@@ -3821,12 +3825,12 @@ mod tests {
         let fact_base = FactBase::new();
         let mut table = new_table();
         let rule_id = compiler.allocate_rule_id();
-        let rel = intern(&mut table, "checked");
+        let rel = intern_relation(&mut table, "checked");
 
         let ncc_positive = CompilablePattern {
             fact_variable: None,
             sequence: None,
-            entry_type: AlphaEntryType::OrderedRelation(intern(&mut table, "item")),
+            entry_type: AlphaEntryType::OrderedRelation(intern_relation(&mut table, "item")),
             constant_tests: vec![],
             variable_slots: vec![],
             negated_variable_slots: Vec::new(),
@@ -3873,7 +3877,7 @@ mod tests {
     #[test]
     fn test_compile_entry_points_share_pattern_validation_behavior() {
         let mut table = new_table();
-        let rel = intern(&mut table, "person");
+        let rel = intern_relation(&mut table, "person");
         let var_x = intern(&mut table, "x");
 
         let invalid_pattern = CompilablePattern {
@@ -3940,8 +3944,8 @@ mod tests {
     #[test]
     fn test_compile_entry_points_produce_equivalent_join_shape() {
         let mut table = new_table();
-        let person_rel = intern(&mut table, "person");
-        let age_rel = intern(&mut table, "age");
+        let person_rel = intern_relation(&mut table, "person");
+        let age_rel = intern_relation(&mut table, "age");
         let var_x = intern(&mut table, "x");
 
         let pattern_1 = CompilablePattern {
@@ -4049,7 +4053,7 @@ mod tests {
         relation_idx: usize,
         var_slots: &[(usize, usize)],
     ) -> CompilablePattern {
-        let relation = symbols[relation_idx % symbols.len()];
+        let relation = Relation::of_main(symbols[relation_idx % symbols.len()]);
         let mut seen_sym: std::collections::HashMap<usize, usize> =
             std::collections::HashMap::new();
         let mut variable_slots = Vec::new();
@@ -4288,12 +4292,12 @@ mod tests {
             // and each pattern introduces a unique variable.
             let patterns: Vec<CompilablePattern> = (0..n_patterns)
                 .map(|i| {
-                    let relation_sym = symbols[i % symbols.len()];
+                    let relation = Relation::of_main(symbols[i % symbols.len()]);
                     let var_sym = symbols[(i + n_patterns) % symbols.len()];
                     CompilablePattern {
                         fact_variable: None,
                         sequence: None,
-            entry_type: AlphaEntryType::OrderedRelation(relation_sym),
+            entry_type: AlphaEntryType::OrderedRelation(relation),
                         constant_tests: vec![],
                         variable_slots: vec![(SlotIndex::Ordered(0), var_sym)],
                         negated_variable_slots: Vec::new(),
@@ -4343,8 +4347,8 @@ mod tests {
         let mut fact_base = FactBase::new();
         let mut table = new_table();
 
-        let person_sym = intern(&mut table, "person");
-        let shape_sym = intern(&mut table, "shape");
+        let person_sym = intern_relation(&mut table, "person");
+        let shape_sym = intern_relation(&mut table, "shape");
         let var_x = intern(&mut table, "?x");
 
         // Rule A: single pattern (person ?x) — no join test, creates the alpha memory.

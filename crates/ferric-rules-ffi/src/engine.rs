@@ -1528,7 +1528,7 @@ pub unsafe extern "C" fn ferric_engine_get_fact_relation(
                 Fact::Ordered(o) => {
                     let name = handle
                         .engine
-                        .resolve_core_symbol(o.relation)
+                        .resolve_core_symbol(o.relation.name)
                         .unwrap_or("<unknown>");
                     copy_str_to_buffer(name, buf, buf_len, out_len, handle.diagnostics)
                 }

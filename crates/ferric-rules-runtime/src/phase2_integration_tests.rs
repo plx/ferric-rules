@@ -5,7 +5,7 @@
 mod tests {
     use crate::test_helpers::{
         assert_has_fact_with_relation, assert_rete_clean, assert_rete_consistent, load_ok,
-        new_utf8_engine,
+        main_relation, new_utf8_engine,
     };
 
     // -----------------------------------------------------------------------
@@ -198,7 +198,7 @@ mod tests {
 
         let mut engine = new_utf8_engine();
         let red_sym = engine.intern_symbol("red").unwrap();
-        let color_sym = engine.intern_symbol("color").unwrap();
+        let color = main_relation(&mut engine, "color");
 
         let mut rete = ReteNetwork::new();
         let mut compiler = ReteCompiler::new();
@@ -209,7 +209,7 @@ mod tests {
             patterns: vec![CompilablePattern {
                 fact_variable: None,
                 sequence: None,
-                entry_type: AlphaEntryType::OrderedRelation(color_sym.symbol),
+                entry_type: AlphaEntryType::OrderedRelation(color),
                 constant_tests: vec![ConstantTest {
                     slot: SlotIndex::Ordered(0),
                     test_type: ConstantTestType::NotEqual(AtomKey::Symbol(red_sym.symbol)),
@@ -1145,7 +1145,7 @@ mod tests {
             .facts()
             .unwrap()
             .find(
-                |(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation == b_sym.symbol),
+                |(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation.name == b_sym.symbol),
             )
             .map(|(fid, _)| fid)
             .unwrap();
@@ -1180,7 +1180,7 @@ mod tests {
         let block_fid = engine
             .facts()
             .unwrap()
-            .find(|(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation == block_sym.symbol))
+            .find(|(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation.name == block_sym.symbol))
             .map(|(fid, _)| fid)
             .unwrap();
         engine.retract(block_fid).unwrap();
@@ -1194,7 +1194,7 @@ mod tests {
         let item_fids: Vec<_> = engine
             .facts()
             .unwrap()
-            .filter(|(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation == item_sym.symbol))
+            .filter(|(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation.name == item_sym.symbol))
             .map(|(fid, _)| fid)
             .collect();
         for fid in item_fids {
@@ -1270,7 +1270,7 @@ mod tests {
             .facts()
             .unwrap()
             .find(
-                |(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation == z_sym.symbol),
+                |(_, f)| matches!(f, ferric_rules_core::Fact::Ordered(of) if of.relation.name == z_sym.symbol),
             )
             .map(|(fid, _)| fid)
             .unwrap();

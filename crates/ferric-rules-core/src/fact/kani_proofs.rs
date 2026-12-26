@@ -49,10 +49,6 @@
 //!   while exhausted, and the lazy index rebuild are not checked by Kani.
 //! * `retract_missing_fact_is_noop`: retracting an arbitrary id from an
 //!   empty fact base returns `None` and changes nothing.
-//! * `symbol_map_refines_partial_map`: `SymbolMap` (the relation index
-//!   container) refines a partial map over all sequences of two
-//!   `get_or_insert_with` / `get_mut` / `remove` operations on symbols with
-//!   indices below two in both pools, with symbolic values.
 //!
 //! Harness technique: symbolic facts whose drop would be explored through
 //! the recursive drop glue of `Value` are `mem::forget`-ed at the end; drop
@@ -69,11 +65,10 @@
 //! fingerprint-index rebuild, and the chronology cursors are not checked by
 //! Kani. Those algorithms are proved unboundedly on a model in
 //! verification/verus/core_stores_fact_base.rs, which assumes fingerprint
-//! consistency (partly checked here, see above) and abstracts `SymbolMap`
-//! as a map (checked here for small symbol indices).
+//! consistency (partly checked here, see above).
 
 use super::*;
-use crate::symbol::InstanceName;
+use crate::symbol::{InstanceName, SymbolId};
 use crate::value::{ExternalAddress, ExternalTypeId, FactAddress};
 use slotmap::{Key, KeyData};
 
@@ -83,6 +78,13 @@ fn any_symbol() -> Symbol {
         Symbol(SymbolId::Ascii(index))
     } else {
         Symbol(SymbolId::Utf8(index))
+    }
+}
+
+fn any_relation() -> Relation {
+    Relation {
+        name: any_symbol(),
+        module: ModuleId(kani::any()),
     }
 }
 
@@ -351,7 +353,7 @@ fn fact_with_address(ordered: bool) -> Fact {
         let mut fields: SmallVec<[Value; 8]> = SmallVec::new();
         fields.push(address);
         Fact::Ordered(OrderedFact {
-            relation: any_symbol(),
+            relation: any_relation(),
             fields,
         })
     } else {
@@ -397,11 +399,14 @@ fn small_fact(ordered: bool, with_field: bool) -> (Fact, u64, Option<i64>) {
         None
     };
     if ordered {
-        let index: u32 = kani::any();
-        let relation = Symbol(SymbolId::Ascii(index));
+        let (index, module): (u32, u32) = (kani::any(), kani::any());
+        let relation = Relation {
+            name: Symbol(SymbolId::Ascii(index)),
+            module: ModuleId(module),
+        };
         (
             Fact::Ordered(OrderedFact { relation, fields }),
-            u64::from(index),
+            u64::from(module) << 32 | u64::from(index),
             field,
         )
     } else {
@@ -435,7 +440,7 @@ fn check_fact_eq_shape(ordered: bool, with_field: bool) -> (bool, bool) {
 }
 
 /// `Fact::structural_eq` on ordered facts with one integer field is exactly
-/// "same relation and same field" (ASCII-pool relations), hence reflexive
+/// "same relation (name and module) and same field" (ASCII-pool names), hence reflexive
 /// and symmetric, and an ordered fact never equals a template fact. (All
 /// four kind/shape combinations in one harness ran out of memory at 7 GB.)
 #[kani::proof]
@@ -453,87 +458,6 @@ fn fact_structural_eq_is_component_equality_template() {
     let (equal, unequal_same_key) = check_fact_eq_shape(false, true);
     kani::cover!(equal);
     kani::cover!(unequal_same_key);
-}
-
-/// Independent oracle for `SymbolMap`: a total function from the four symbols
-/// `Ascii(0..2)` / `Utf8(0..2)` to optional values.
-#[derive(Clone, Copy)]
-struct SymbolMapModel {
-    ascii: [Option<u8>; 2],
-    utf8: [Option<u8>; 2],
-}
-
-impl SymbolMapModel {
-    fn slot(&mut self, symbol: Symbol) -> &mut Option<u8> {
-        match symbol.0 {
-            SymbolId::Ascii(index) => &mut self.ascii[index as usize],
-            SymbolId::Utf8(index) => &mut self.utf8[index as usize],
-        }
-    }
-}
-
-fn small_symbol() -> Symbol {
-    let index: u32 = kani::any_where(|index| *index < 2);
-    if kani::any() {
-        Symbol(SymbolId::Ascii(index))
-    } else {
-        Symbol(SymbolId::Utf8(index))
-    }
-}
-
-/// `SymbolMap` refines a partial map.
-#[kani::proof]
-#[kani::unwind(3)]
-fn symbol_map_refines_partial_map() {
-    let mut map = SymbolMap::<u8>::new();
-    let mut model = SymbolMapModel {
-        ascii: [None; 2],
-        utf8: [None; 2],
-    };
-    let mut step = 0;
-    while step < 2 {
-        let key = small_symbol();
-        let value: u8 = kani::any();
-        match kani::any::<u8>() {
-            0 => {
-                let expected = model.slot(key).get_or_insert(value);
-                assert_eq!(*map.get_or_insert_with(key, || value), *expected);
-            }
-            1 => {
-                let expected = model.slot(key).take();
-                assert_eq!(map.remove(key), expected);
-            }
-            2 => {
-                let expected = model.slot(key).as_mut().map(|slot| {
-                    *slot = value;
-                    *slot
-                });
-                assert_eq!(
-                    map.get_mut(key).map(|slot| {
-                        *slot = value;
-                        *slot
-                    }),
-                    expected
-                );
-            }
-            _ => {}
-        }
-        step += 1;
-    }
-    let mut index = 0;
-    while index < 2 {
-        let ascii = Symbol(SymbolId::Ascii(index));
-        let utf8 = Symbol(SymbolId::Utf8(index));
-        assert_eq!(map.get(ascii).copied(), *model.slot(ascii));
-        assert_eq!(map.get(utf8).copied(), *model.slot(utf8));
-        index += 1;
-    }
-    // Symbols beyond the grown pools are absent.
-    let beyond: u32 = kani::any_where(|index| *index >= 2);
-    assert!(map.get(Symbol(SymbolId::Ascii(beyond))).is_none());
-    assert!(map.get(Symbol(SymbolId::Utf8(beyond))).is_none());
-    kani::cover!(model.ascii[1].is_some() && model.utf8[0].is_some());
-    kani::cover!(model.ascii == [None; 2] && !map.ascii.is_empty());
 }
 
 /// `Timestamp::next` is the checked successor.
@@ -578,7 +502,7 @@ fn assert_untouched_after_exhaustion(
     assert!(fb.is_empty());
     assert_eq!(fb.next_timestamp, Timestamp::new(u64::MAX));
     assert!(fb.by_template.is_empty());
-    assert!(fb.by_relation.ascii.is_empty() && fb.by_relation.utf8.is_empty());
+    assert!(fb.by_relation.is_empty());
     assert!(fb
         .by_structural_fingerprint
         .as_ref()
@@ -590,7 +514,7 @@ fn assert_untouched_after_exhaustion(
 /// Insert through a symbolically chosen checked entry point. Before
 /// `try_assert_distinct_fact`, the derived duplicate index is arbitrarily
 /// dropped first, as an earlier `try_assert_fact(_, true)` or a snapshot
-/// restore leaves it (fact.rs:401 documents both); the second component
+/// restore leaves it (fact.rs:352 documents both); the second component
 /// reports whether it was. (`try_assert_fact(_, false)` with a dropped index
 /// rebuilds it, and that path was still in symbolic execution after ten
 /// minutes, so it is not covered here.)
@@ -622,7 +546,7 @@ fn exhausted_ordered_assertion_has_no_side_effects() {
     let mut fb = FactBase::new();
     fb.next_timestamp = Timestamp::new(u64::MAX);
     let fact = Fact::Ordered(OrderedFact {
-        relation: any_symbol(),
+        relation: any_relation(),
         fields: SmallVec::new(),
     });
     let (result, index_dropped) = try_insert_any_way(&mut fb, fact);
@@ -663,7 +587,7 @@ fn retract_missing_fact_is_noop() {
     assert!(removed.is_none());
     assert!(fb.is_empty());
     assert_eq!(fb.next_timestamp, Timestamp::new(start));
-    assert!(fb.by_relation.ascii.is_empty() && fb.by_relation.utf8.is_empty());
+    assert!(fb.by_relation.is_empty());
     assert!(fb.by_template.is_empty());
     std::mem::forget(removed);
     std::mem::forget(fb);

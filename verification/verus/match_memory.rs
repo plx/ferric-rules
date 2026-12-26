@@ -95,7 +95,7 @@ broadcast use {vstd::set::group_set_lemmas, vstd::map::group_map_lemmas};
 // =====================================================================
 
 /// Opaque identifiers. Production `TokenId`/`FactId` are slotmap keys
-/// (crates/ferric-rules-core/src/token.rs:22, fact.rs:172); only equality matters.
+/// (crates/ferric-rules-core/src/token.rs:22, fact.rs:82); only equality matters.
 pub type TokenId = int;
 
 pub type FactId = int;

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use ferric_rules_core::{Fact, OrderedFact, Symbol, TemplateFact, TemplateId, Value};
+use ferric_rules_core::{Fact, OrderedFact, Relation, TemplateFact, TemplateId, Value};
 use ferric_rules_parser::{
     asserted_relation, interpret_asserted_fields, ActionExpr, Atom, FactBody, FactValue,
     FunctionCall, SExpr, SlotType, Span,
@@ -22,7 +22,7 @@ use crate::variable_validation::CheckedReads;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum PreparedFact {
     Ordered {
-        relation: Symbol,
+        relation: Relation,
         fields: Vec<RuntimeExpr>,
     },
     Template {
@@ -581,10 +581,13 @@ impl Engine {
     ) -> Result<PreparedFact, LoadError> {
         self.declare_implicit_template(name, module)
             .map_err(LoadError::Compile)?;
-        let relation = self
-            .symbol_table
-            .intern_symbol(name, self.config.string_encoding)
-            .map_err(|error| LoadError::Engine(error.into()))?;
+        let relation = Relation {
+            name: self
+                .symbol_table
+                .intern_symbol(name, self.config.string_encoding)
+                .map_err(|error| LoadError::Engine(error.into()))?,
+            module: ModuleId::MAIN,
+        };
         let fields = self.prepare_fields(fields, module, allow_local_reads)?;
         Ok(PreparedFact::Ordered { relation, fields })
     }

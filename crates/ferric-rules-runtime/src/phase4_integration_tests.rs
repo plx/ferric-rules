@@ -1857,7 +1857,7 @@ fn reset_from_rhs_clears_facts() {
     let facts: Vec<_> = engine.facts().unwrap().collect();
     let has_created = facts.iter().any(|(_, fact)| {
         if let ferric_rules_core::Fact::Ordered(of) = fact {
-            engine.symbol_table.resolve_symbol_str(of.relation) == Some("created")
+            engine.symbol_table.resolve_symbol_str(of.relation.name) == Some("created")
         } else {
             false
         }
@@ -3616,7 +3616,7 @@ fn load_facts_asserts_facts_from_fct_file() {
         .unwrap()
         .filter(|(_, f)| {
             matches!(f, ferric_rules_core::Fact::Ordered(o) if
-                engine.resolve_core_symbol(o.relation) != Some("initial-fact"))
+                engine.resolve_core_symbol(o.relation.name) != Some("initial-fact"))
         })
         .count();
     assert_eq!(
@@ -3666,7 +3666,7 @@ fn load_facts_does_not_register_for_reset() {
     let has_ephemeral = |e: &Engine| {
         e.facts().unwrap().any(|(_, f)| {
             matches!(f, ferric_rules_core::Fact::Ordered(o) if
-                e.resolve_core_symbol(o.relation) == Some("ephemeral"))
+                e.resolve_core_symbol(o.relation.name) == Some("ephemeral"))
         })
     };
     assert!(
@@ -3731,7 +3731,7 @@ fn save_and_load_facts_roundtrip() {
         .unwrap()
         .filter(|(_, f)| {
             matches!(f, ferric_rules_core::Fact::Ordered(o) if
-                engine2.resolve_core_symbol(o.relation) != Some("initial-fact"))
+                engine2.resolve_core_symbol(o.relation.name) != Some("initial-fact"))
         })
         .count();
     // color red, color green, data 1 2 3 = 3 facts (initial-fact excluded)

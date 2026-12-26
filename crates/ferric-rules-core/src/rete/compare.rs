@@ -979,8 +979,8 @@ mod tests {
     use crate::rete::test_host::{condition, TestHost};
     use crate::{
         AlphaEntryType, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
-        ConflictResolutionStrategy, FactBase, JoinTestType, ReteCompiler, RuleId, Salience,
-        SlotIndex, StringEncoding, Symbol, SymbolTable, Value,
+        ConflictResolutionStrategy, FactBase, JoinTestType, Relation, ReteCompiler, RuleId,
+        Salience, SlotIndex, StringEncoding, SymbolTable, Value,
     };
 
     const RULES: u32 = 30;
@@ -998,15 +998,16 @@ mod tests {
     /// fails.
     struct Siblings {
         host: TestHost,
-        limit: Symbol,
-        item: Symbol,
+        limit: Relation,
+        item: Relation,
     }
 
     impl Siblings {
         fn new(kind: Kind) -> Self {
             let mut symbols = SymbolTable::new();
             let mut intern = |name| symbols.intern_symbol(name, StringEncoding::Ascii).unwrap();
-            let [limit, item, x, y] = ["limit", "item", "x", "y"].map(&mut intern);
+            let [limit, item] = ["limit", "item"].map(|name| Relation::of_main(intern(name)));
+            let [x, y] = ["x", "y"].map(&mut intern);
             let pattern = |relation, variable| CompilablePattern {
                 fact_variable: None,
                 sequence: None,
@@ -1052,12 +1053,12 @@ mod tests {
             Self { host, limit, item }
         }
 
-        fn add(&mut self, relation: Symbol, value: i64) -> FactId {
+        fn add(&mut self, relation: Relation, value: i64) -> FactId {
             let fields = smallvec::smallvec![Value::Integer(value)];
             self.host.facts.assert_ordered(relation, fields)
         }
 
-        fn assert(&mut self, relation: Symbol, value: i64) -> FactId {
+        fn assert(&mut self, relation: Relation, value: i64) -> FactId {
             let fact = self.add(relation, value);
             self.host.assert(fact);
             fact

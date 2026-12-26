@@ -18,8 +18,8 @@ use ferric_rules_core::{
     AlphaEntryType, AtomKey, Comparison, ComparisonOp, CompilableCondition, CompilablePattern,
     CompileResult, ConditionCompilationPlan, ConstantTest, ConstantTestType, ExpressionKey,
     FerricString, FieldKey, InstanceName, JoinKey, JoinTestType, MatchCondition, PatternExpression,
-    PatternPath, PatternTest, PatternWalk, RulePriming, Salience, SequenceField, SequencePattern,
-    SequenceSegment, SequenceSource, SlotIndex, Symbol, Value,
+    PatternPath, PatternTest, PatternWalk, Relation, RulePriming, Salience, SequenceField,
+    SequencePattern, SequenceSegment, SequenceSource, SlotIndex, Symbol, Value,
 };
 use ferric_rules_parser::{
     interpret_construct_before, interpret_constructs, interpret_constructs_with, parse_sexprs,
@@ -4922,8 +4922,10 @@ impl Engine {
                     }
                     AlphaEntryType::Template(template_id)
                 } else {
-                    let sym = self.compile_symbol(&ordered.relation)?;
-                    AlphaEntryType::OrderedRelation(sym)
+                    AlphaEntryType::OrderedRelation(Relation {
+                        name: self.compile_symbol(&ordered.relation)?,
+                        module: crate::modules::ModuleId::MAIN,
+                    })
                 };
                 let ordered_fields = matches!(entry_type, AlphaEntryType::OrderedRelation(_))
                     .then_some(PatternSlot {

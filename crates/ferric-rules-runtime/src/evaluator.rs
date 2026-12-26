@@ -7986,7 +7986,7 @@ fn builtin_fact_relation(
         ferric_rules_core::Fact::Ordered(of) => ctx
             .engine
             .symbol_table
-            .resolve_symbol_str(of.relation)
+            .resolve_symbol_str(of.relation.name)
             .unwrap_or("???")
             .to_string(),
         ferric_rules_core::Fact::Template(tf) => {
@@ -9417,10 +9417,7 @@ mod tests {
     #[test]
     fn compact_slot_requires_template_while_explicit_accessor_reads_ordered_implied() {
         let (mut engine, _) = compact_test_engine();
-        let relation = engine
-            .symbol_table
-            .intern_symbol("row", engine.config.string_encoding)
-            .unwrap();
+        let relation = crate::test_helpers::main_relation(&mut engine, "row");
         let fact = engine
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(7)]);
@@ -9669,10 +9666,7 @@ mod tests {
                 Err(EvalError::TypeError { .. })
             ));
         });
-        let relation = engine
-            .symbol_table
-            .intern_symbol("row", engine.config.string_encoding)
-            .unwrap();
+        let relation = crate::test_helpers::main_relation(&mut engine, "row");
         let ordered = engine
             .fact_base
             .assert_ordered(relation, smallvec::smallvec![Value::Integer(3)]);

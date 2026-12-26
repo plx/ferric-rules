@@ -3,7 +3,7 @@
 use super::*;
 use crate::alpha::{ConstantTest, ConstantTestType};
 use crate::binding::field;
-use crate::fact::{OrderedFact, TemplateFact};
+use crate::fact::{OrderedFact, Relation, TemplateFact};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
 use crate::split_attempts::UNLIMITED;
 use crate::{Comparison, ComparisonOp, FerricString, StringEncoding, SymbolTable};
@@ -11,7 +11,7 @@ use crate::{Comparison, ComparisonOp, FerricString, StringEncoding, SymbolTable}
 fn ordered(values: impl IntoIterator<Item = Value>) -> Fact {
     let mut symbols = SymbolTable::new();
     Fact::Ordered(OrderedFact {
-        relation: symbols.intern_symbol("row", StringEncoding::Ascii).unwrap(),
+        relation: Relation::intern(&mut symbols, "row"),
         fields: values.into_iter().collect(),
     })
 }

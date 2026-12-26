@@ -5,7 +5,9 @@ use crate::actions::CompiledTestCondition;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::PreparedFact;
 use crate::variable_validation::{check_actions, variable_name, variables_read};
-use ferric_rules_core::{Fact, RuleId, SequenceSource, SnapshotValidationError, Value, VarId};
+use ferric_rules_core::{
+    AlphaEntryType, Fact, Relation, RuleId, SequenceSource, SnapshotValidationError, Value, VarId,
+};
 use ferric_rules_parser::{ActionExpr, SlotType};
 
 fn ensure(condition: bool, message: &str) -> Result<(), SnapshotValidationError> {
@@ -287,12 +289,17 @@ impl Engine {
                 }
             }
         }
-        let queried = self.compiler.snapshot_template_ids();
-        for id in self.rete.snapshot_template_ids().chain(queried) {
-            ensure(
-                self.template_defs.contains_key(id),
-                "network has dangling template",
-            )?;
+        let queried = self.compiler.snapshot_entry_types();
+        for entry in self.rete.snapshot_entry_types().chain(queried) {
+            match entry {
+                AlphaEntryType::Template(id) => ensure(
+                    self.template_defs.contains_key(id),
+                    "network has dangling template",
+                )?,
+                AlphaEntryType::OrderedRelation(relation) => {
+                    self.validate_snapshot_relation(relation)?;
+                }
+            }
         }
         for (template_id, plan) in self.rete.snapshot_template_sequence_patterns_checked()? {
             let template = self
@@ -339,7 +346,7 @@ impl Engine {
             }
         }
         if let Some(id) = self.initial_fact_id {
-            ensure(self.fact_base.get(id).is_some_and(|entry| matches!(&entry.fact, Fact::Ordered(fact) if fact.fields.is_empty() && self.symbol_table.resolve_symbol_str(fact.relation) == Some("initial-fact"))), "invalid initial-fact identity")?;
+            ensure(self.fact_base.get(id).is_some_and(|entry| matches!(&entry.fact, Fact::Ordered(fact) if fact.fields.is_empty() && self.symbol_table.resolve_symbol_str(fact.relation.name) == Some("initial-fact"))), "invalid initial-fact identity")?;
         }
         ensure(
             self.reported_diagnostics <= self.action_diagnostics.len(),
@@ -571,15 +578,21 @@ impl Engine {
         ensure(found, "rule reads a variable that is not bound")
     }
 
+    fn validate_snapshot_relation(
+        &self,
+        relation: Relation,
+    ) -> Result<(), SnapshotValidationError> {
+        self.validate_snapshot_value(&Value::Symbol(relation.name))?;
+        ensure(
+            self.module_registry.get(relation.module).is_some(),
+            "ordered relation has dangling module",
+        )
+    }
+
     fn validate_snapshot_fact(&self, fact: &Fact) -> Result<(), SnapshotValidationError> {
         let values = match fact {
             Fact::Ordered(fact) => {
-                ensure(
-                    self.symbol_table
-                        .resolve_symbol_str(fact.relation)
-                        .is_some(),
-                    "dangling deffacts relation",
-                )?;
+                self.validate_snapshot_relation(fact.relation)?;
                 fact.fields.as_slice()
             }
             Fact::Template(fact) => {
@@ -614,7 +627,7 @@ impl Engine {
     ) -> Result<(), SnapshotValidationError> {
         match fact {
             PreparedFact::Ordered { relation, .. } => {
-                self.validate_snapshot_value(&Value::Symbol(*relation))?;
+                self.validate_snapshot_relation(*relation)?;
             }
             PreparedFact::Template { template_id, slots } => {
                 let template = self

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Bound::{Excluded, Unbounded};
 
-use crate::symbol::{Symbol, SymbolId};
+use crate::symbol::Symbol;
 use crate::value::Value;
 
 /// Monotonically increasing timestamp assigned to facts as they enter working memory.
@@ -79,96 +79,6 @@ fn remove_from_candidate_index(
     }
 }
 
-#[derive(Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub(crate) struct SymbolMap<T> {
-    pub(crate) ascii: Vec<Option<T>>,
-    pub(crate) utf8: Vec<Option<T>>,
-}
-
-impl<T> SymbolMap<T> {
-    fn new() -> Self {
-        Self {
-            ascii: Vec::new(),
-            utf8: Vec::new(),
-        }
-    }
-
-    #[cfg(test)]
-    fn contains_key(&self, key: Symbol) -> bool {
-        self.get(key).is_some()
-    }
-
-    fn get(&self, key: Symbol) -> Option<&T> {
-        self.slot(key).and_then(Option::as_ref)
-    }
-
-    fn get_mut(&mut self, key: Symbol) -> Option<&mut T> {
-        self.slot_mut(key).and_then(Option::as_mut)
-    }
-
-    fn get_or_insert_with(&mut self, key: Symbol, f: impl FnOnce() -> T) -> &mut T {
-        self.slot_mut_or_grow(key).get_or_insert_with(f)
-    }
-
-    #[cfg(test)]
-    fn values(&self) -> impl Iterator<Item = &T> + '_ {
-        self.ascii
-            .iter()
-            .chain(self.utf8.iter())
-            .filter_map(Option::as_ref)
-    }
-
-    fn remove(&mut self, key: Symbol) -> Option<T> {
-        self.slot_mut(key).and_then(Option::take)
-    }
-
-    fn slot(&self, key: Symbol) -> Option<&Option<T>> {
-        match key.0 {
-            SymbolId::Ascii(idx) => self.ascii.get(idx as usize),
-            SymbolId::Utf8(idx) => self.utf8.get(idx as usize),
-        }
-    }
-
-    fn slot_mut(&mut self, key: Symbol) -> Option<&mut Option<T>> {
-        match key.0 {
-            SymbolId::Ascii(idx) => self.ascii.get_mut(idx as usize),
-            SymbolId::Utf8(idx) => self.utf8.get_mut(idx as usize),
-        }
-    }
-
-    fn slot_mut_or_grow(&mut self, key: Symbol) -> &mut Option<T> {
-        match key.0 {
-            SymbolId::Ascii(idx) => {
-                let idx = idx as usize;
-                if idx >= self.ascii.len() {
-                    self.ascii.resize_with(idx + 1, || None);
-                }
-                &mut self.ascii[idx]
-            }
-            SymbolId::Utf8(idx) => {
-                let idx = idx as usize;
-                if idx >= self.utf8.len() {
-                    self.utf8.resize_with(idx + 1, || None);
-                }
-                &mut self.utf8[idx]
-            }
-        }
-    }
-}
-
-fn remove_from_symbol_set_index(index: &mut SymbolMap<HashSet<FactId>>, key: Symbol, id: FactId) {
-    let mut remove_key = false;
-    if let Some(set) = index.get_mut(key) {
-        set.remove(&id);
-        remove_key = set.is_empty();
-    }
-
-    if remove_key {
-        index.remove(key);
-    }
-}
-
 slotmap::new_key_type! {
     /// Unique identifier for a fact within a fact base.
     pub struct FactId;
@@ -179,13 +89,50 @@ slotmap::new_key_type! {
     pub struct TemplateId;
 }
 
-/// An ordered fact: relation name + field values.
+/// A module, by the order in which modules were defined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ModuleId(pub u32);
+
+impl ModuleId {
+    /// The module `MAIN`, which every engine has.
+    pub const MAIN: Self = Self(0);
+}
+
+/// An ordered relation: its name and the module that it belongs to. CLIPS calls this an
+/// implied deftemplate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Relation {
+    pub name: Symbol,
+    pub module: ModuleId,
+}
+
+#[cfg(any(test, kani))]
+impl Relation {
+    /// The relation `name` of `MAIN`.
+    pub(crate) const fn of_main(name: Symbol) -> Self {
+        Self {
+            name,
+            module: ModuleId::MAIN,
+        }
+    }
+
+    /// The relation `name` of `MAIN`, with its name interned.
+    #[cfg(test)]
+    pub(crate) fn intern(symbols: &mut crate::SymbolTable, name: &str) -> Self {
+        let name = symbols.intern_symbol(name, crate::StringEncoding::Ascii);
+        Self::of_main(name.unwrap())
+    }
+}
+
+/// An ordered fact: relation + field values.
 ///
-/// Example: `(person "Alice" 30)` has relation `person` and two fields.
+/// Example: `(person "Alice" 30)` is a fact of a relation `person` and has two fields.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OrderedFact {
-    pub relation: Symbol,
+    pub relation: Relation,
     pub fields: SmallVec<[Value; 8]>,
 }
 
@@ -391,7 +338,11 @@ pub struct FactBase {
         serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
     )]
     pub(crate) by_template: HashMap<TemplateId, HashSet<FactId>>,
-    pub(crate) by_relation: SymbolMap<HashSet<FactId>>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
+    )]
+    pub(crate) by_relation: HashMap<Relation, HashSet<FactId>>,
     /// Structural fingerprint → candidate fact IDs.
     ///
     /// Fingerprints are only an accelerator. Every lookup confirms the full
@@ -415,7 +366,7 @@ pub struct FactBase {
     /// Sparse, derived chronology for ordered relations whose cursor has been used.
     /// Like template chronology, empty initialized trees survive retraction.
     #[cfg_attr(feature = "serde", serde(skip))]
-    by_relation_chronology: HashMap<Symbol, BTreeMap<Timestamp, FactId>>,
+    by_relation_chronology: HashMap<Relation, BTreeMap<Timestamp, FactId>>,
     pub(crate) next_timestamp: Timestamp,
 }
 
@@ -432,7 +383,7 @@ impl FactBase {
         Self {
             facts: SlotMap::with_key(),
             by_template: HashMap::default(),
-            by_relation: SymbolMap::new(),
+            by_relation: HashMap::default(),
             by_structural_fingerprint: Some(HashMap::default()),
             by_template_chronology: HashMap::default(),
             by_relation_chronology: HashMap::default(),
@@ -594,9 +545,7 @@ impl FactBase {
             Fact::Ordered(ordered) => {
                 let relation = ordered.relation;
                 let id = self.insert_fact(fact, fingerprint)?;
-                self.by_relation
-                    .get_or_insert_with(relation, HashSet::default)
-                    .insert(id);
+                self.by_relation.entry(relation).or_default().insert(id);
                 if let Some(chronology) = self.by_relation_chronology.get_mut(&relation) {
                     chronology.insert(self.facts[id].timestamp, id);
                 }
@@ -617,7 +566,7 @@ impl FactBase {
     /// Assert an ordered fact into working memory.
     ///
     /// Returns the unique `FactId` assigned to the fact.
-    pub fn assert_ordered(&mut self, relation: Symbol, fields: SmallVec<[Value; 8]>) -> FactId {
+    pub fn assert_ordered(&mut self, relation: Relation, fields: SmallVec<[Value; 8]>) -> FactId {
         match self.assert_fact(Fact::Ordered(OrderedFact { relation, fields }), true) {
             FactInsertionResult::Inserted(id) => id,
             FactInsertionResult::Duplicate(_) => {
@@ -651,7 +600,7 @@ impl FactBase {
         // Clean up indices
         match &entry.fact {
             Fact::Ordered(ordered) => {
-                remove_from_symbol_set_index(&mut self.by_relation, ordered.relation, id);
+                remove_from_set_index(&mut self.by_relation, ordered.relation, id);
                 if let Some(chronology) = self.by_relation_chronology.get_mut(&ordered.relation) {
                     chronology.remove(&entry.timestamp);
                 }
@@ -689,9 +638,9 @@ impl FactBase {
     }
 
     /// Query facts by relation (ordered facts only).
-    pub fn facts_by_relation(&self, relation: Symbol) -> impl Iterator<Item = FactId> + '_ {
+    pub fn facts_by_relation(&self, relation: Relation) -> impl Iterator<Item = FactId> + '_ {
         self.by_relation
-            .get(relation)
+            .get(&relation)
             .into_iter()
             .flat_map(|set| set.iter().copied())
     }
@@ -754,7 +703,7 @@ impl FactBase {
     /// belongs to this fact base's lifetime; reset starts a new chronology.
     pub fn next_relation_fact_after(
         &mut self,
-        relation: Symbol,
+        relation: Relation,
         after: Option<u64>,
     ) -> Option<(FactId, u64)> {
         let chronology = self
@@ -762,7 +711,7 @@ impl FactBase {
             .entry(relation)
             .or_insert_with(|| {
                 self.by_relation
-                    .get(relation)
+                    .get(&relation)
                     .into_iter()
                     .flat_map(|ids| ids.iter())
                     .filter_map(|id| self.facts.get(*id).map(|entry| (entry.timestamp, *id)))
@@ -834,9 +783,7 @@ mod tests {
     fn assert_ordered_fact() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let rel = table
-            .intern_symbol("person", StringEncoding::Ascii)
-            .unwrap();
+        let rel = Relation::intern(&mut table, "person");
         let fields = smallvec::smallvec![Value::Integer(42)];
 
         let id = fb.assert_ordered(rel, fields.clone());
@@ -858,7 +805,7 @@ mod tests {
     fn assert_multiple_facts_increments_timestamp() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         let id1 = fb.assert_ordered(rel, smallvec::smallvec![]);
         let id2 = fb.assert_ordered(rel, smallvec::smallvec![]);
@@ -871,7 +818,7 @@ mod tests {
     fn structural_lookup_distinguishes_ordered_field_contents() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let relation = table.intern_symbol("item", StringEncoding::Ascii).unwrap();
+        let relation = Relation::intern(&mut table, "item");
         let first = fb.assert_ordered(relation, smallvec::smallvec![Value::Integer(1)]);
         let equivalent = Fact::Ordered(OrderedFact {
             relation,
@@ -887,10 +834,50 @@ mod tests {
     }
 
     #[test]
+    fn relations_of_one_name_in_two_modules_share_nothing() {
+        let mut symbols = SymbolTable::new();
+        let main = Relation::intern(&mut symbols, "item");
+        let other = Relation {
+            module: ModuleId(1),
+            ..main
+        };
+        let fact = |relation| {
+            Fact::Ordered(OrderedFact {
+                relation,
+                fields: smallvec::smallvec![Value::Integer(1)],
+            })
+        };
+        let mut facts = FactBase::new();
+        let [first, second] = [main, other].map(|relation| {
+            let FactInsertionResult::Inserted(id) = facts.assert_fact(fact(relation), false) else {
+                panic!("the fact of the other relation is no duplicate");
+            };
+            id
+        });
+        for (relation, id) in [(main, first), (other, second)] {
+            assert_eq!(
+                facts.assert_fact(fact(relation), false),
+                FactInsertionResult::Duplicate(id)
+            );
+            assert_eq!(facts.facts_by_relation(relation).collect::<Vec<_>>(), [id]);
+            let next = facts.next_relation_fact_after(relation, None).unwrap();
+            assert_eq!(next.0, id);
+            assert_eq!(facts.next_relation_fact_after(relation, Some(next.1)), None);
+        }
+
+        facts.retract(first).unwrap();
+        assert_eq!(facts.find_equivalent(&fact(main)), None);
+        assert_eq!(facts.facts_by_relation(main).count(), 0);
+        assert_eq!(facts.next_relation_fact_after(main, None), None);
+        assert_eq!(facts.find_equivalent(&fact(other)), Some(second));
+        assert_eq!(facts.facts_by_relation(other).count(), 1);
+    }
+
+    #[test]
     fn structural_lookup_tracks_duplicate_retraction() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let relation = table.intern_symbol("item", StringEncoding::Ascii).unwrap();
+        let relation = Relation::intern(&mut table, "item");
         let fields = smallvec::smallvec![Value::Integer(1)];
         let first = fb.assert_ordered(relation, fields.clone());
         let second = fb.assert_ordered(relation, fields.clone());
@@ -907,7 +894,7 @@ mod tests {
     fn structural_lookup_rebuild_keeps_oldest_duplicate_after_slot_reuse() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let relation = table.intern_symbol("item", StringEncoding::Ascii).unwrap();
+        let relation = Relation::intern(&mut table, "item");
         let filler = fb.assert_ordered(relation, smallvec::smallvec![Value::Integer(0)]);
         let oldest = fb.assert_ordered(relation, smallvec::smallvec![Value::Integer(1)]);
         fb.retract(filler).unwrap();
@@ -925,7 +912,7 @@ mod tests {
     fn retract_fact() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let id = fb.assert_ordered(rel, smallvec::smallvec![]);
 
         assert_eq!(fb.len(), 1);
@@ -939,7 +926,7 @@ mod tests {
     fn retract_nonexistent_fact_returns_none() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
         let id = fb.assert_ordered(rel, smallvec::smallvec![]);
 
         // Retract once
@@ -953,10 +940,8 @@ mod tests {
     fn facts_by_relation() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let person = table
-            .intern_symbol("person", StringEncoding::Ascii)
-            .unwrap();
-        let car = table.intern_symbol("car", StringEncoding::Ascii).unwrap();
+        let person = Relation::intern(&mut table, "person");
+        let car = Relation::intern(&mut table, "car");
 
         let id1 = fb.assert_ordered(person, smallvec::smallvec![]);
         let id2 = fb.assert_ordered(car, smallvec::smallvec![]);
@@ -976,7 +961,7 @@ mod tests {
     fn facts_by_relation_after_retraction() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         let id1 = fb.assert_ordered(rel, smallvec::smallvec![]);
         let id2 = fb.assert_ordered(rel, smallvec::smallvec![]);
@@ -992,13 +977,13 @@ mod tests {
     fn relation_index_cleaned_up_when_empty() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         let id = fb.assert_ordered(rel, smallvec::smallvec![]);
-        assert!(fb.by_relation.contains_key(rel));
+        assert!(fb.by_relation.contains_key(&rel));
 
         fb.retract(id);
-        assert!(!fb.by_relation.contains_key(rel));
+        assert!(!fb.by_relation.contains_key(&rel));
     }
 
     #[test]
@@ -1065,12 +1050,8 @@ mod tests {
     fn relation_chronology_tracks_zero_retraction_slot_reuse_and_new_assertions() {
         use slotmap::Key;
         let mut symbols = SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("item", StringEncoding::Ascii)
-            .unwrap();
-        let other_relation = symbols
-            .intern_symbol("other", StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut symbols, "item");
+        let other_relation = Relation::intern(&mut symbols, "other");
         let mut facts = FactBase::new();
         let first = facts.assert_ordered(relation, smallvec::smallvec![Value::Integer(1)]);
         let removed = facts.assert_ordered(relation, smallvec::smallvec![Value::Integer(2)]);
@@ -1112,9 +1093,7 @@ mod tests {
     #[test]
     fn relation_chronology_keeps_empty_cache_and_rebuilds_after_restore_or_reset() {
         let mut symbols = SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("item", StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut symbols, "item");
         let mut facts = FactBase::new();
         assert_eq!(facts.next_relation_fact_after(relation, None), None);
         assert!(facts.by_relation_chronology[&relation].is_empty());
@@ -1164,12 +1143,12 @@ mod tests {
                 .intern_symbol(&format!("unrelated-{index}"), StringEncoding::Ascii)
                 .unwrap();
         }
-        let ascii = symbols
-            .intern_symbol("ascii", StringEncoding::Ascii)
-            .unwrap();
-        let unicode = symbols
-            .intern_symbol("élément", StringEncoding::Utf8)
-            .unwrap();
+        let ascii = Relation::intern(&mut symbols, "ascii");
+        let unicode = Relation::of_main(
+            symbols
+                .intern_symbol("élément", StringEncoding::Utf8)
+                .unwrap(),
+        );
         let mut facts = FactBase::new();
         let first = facts.assert_ordered(ascii, SmallVec::new());
         let second = facts.assert_ordered(unicode, SmallVec::new());
@@ -1188,9 +1167,7 @@ mod tests {
     #[test]
     fn relation_chronology_duplicate_suppression_and_timestamp_exhaustion_are_stable() {
         let mut symbols = SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("item", StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut symbols, "item");
         let mut facts = FactBase::new();
         let fact = Fact::Ordered(OrderedFact {
             relation,
@@ -1483,7 +1460,7 @@ mod tests {
     fn iter_all_facts() {
         let mut table = SymbolTable::new();
         let mut fb = FactBase::new();
-        let rel = table.intern_symbol("test", StringEncoding::Ascii).unwrap();
+        let rel = Relation::intern(&mut table, "test");
 
         let id1 = fb.assert_ordered(rel, smallvec::smallvec![]);
         let id2 = fb.assert_ordered(rel, smallvec::smallvec![]);
@@ -1498,9 +1475,7 @@ mod tests {
     fn query_nonexistent_relation_returns_empty() {
         let mut table = SymbolTable::new();
         let fb = FactBase::new();
-        let rel = table
-            .intern_symbol("nonexistent", StringEncoding::Ascii)
-            .unwrap();
+        let rel = Relation::intern(&mut table, "nonexistent");
         let facts: Vec<_> = fb.facts_by_relation(rel).collect();
         assert!(facts.is_empty());
     }
@@ -1598,19 +1573,24 @@ mod proptests {
         }
     }
 
+    /// Every two of them have one name, in two modules.
+    fn relations(table: &mut SymbolTable, count: usize) -> Vec<Relation> {
+        let relation = |index: usize| Relation {
+            name: table
+                .intern_symbol(&format!("rel{}", index / 2), StringEncoding::Ascii)
+                .unwrap(),
+            module: ModuleId(u32::from(index % 2 == 1)),
+        };
+        (0..count).map(relation).collect()
+    }
+
     fn run_scenario(
         n_relations: usize,
         n_templates: usize,
         ops: &[Op],
-    ) -> (FactBase, Model, Vec<Symbol>, Vec<TemplateId>, Vec<FactId>) {
+    ) -> (FactBase, Model, Vec<Relation>, Vec<TemplateId>, Vec<FactId>) {
         let mut table = SymbolTable::new();
-        let relations: Vec<Symbol> = (0..n_relations)
-            .map(|i| {
-                table
-                    .intern_symbol(&format!("rel{i}"), StringEncoding::Ascii)
-                    .unwrap()
-            })
-            .collect();
+        let relations = relations(&mut table, n_relations);
         let mut tmpl_map: SlotMap<TemplateId, ()> = SlotMap::with_key();
         let template_ids: Vec<TemplateId> = (0..n_templates).map(|_| tmpl_map.insert(())).collect();
 
@@ -1678,9 +1658,7 @@ mod proptests {
             (n_relations, n_templates, ops) in scenario_strategy()
         ) {
             let mut table = SymbolTable::new();
-            let relations: Vec<Symbol> = (0..n_relations)
-                .map(|i| table.intern_symbol(&format!("r{i}"), StringEncoding::Ascii).unwrap())
-                .collect();
+            let relations = relations(&mut table, n_relations);
             let mut tmpl_map: SlotMap<TemplateId, ()> = SlotMap::with_key();
             let template_ids: Vec<TemplateId> =
                 (0..n_templates).map(|_| tmpl_map.insert(())).collect();
@@ -1780,9 +1758,7 @@ mod proptests {
             (n_relations, n_templates, ops) in scenario_strategy()
         ) {
             let mut table = SymbolTable::new();
-            let relations: Vec<Symbol> = (0..n_relations)
-                .map(|i| table.intern_symbol(&format!("r{i}"), StringEncoding::Ascii).unwrap())
-                .collect();
+            let relations = relations(&mut table, n_relations);
             let mut tmpl_map: SlotMap<TemplateId, ()> = SlotMap::with_key();
             let template_ids: Vec<TemplateId> =
                 (0..n_templates).map(|_| tmpl_map.insert(())).collect();
@@ -1825,9 +1801,7 @@ mod proptests {
             (n_relations, n_templates, ops) in scenario_strategy()
         ) {
             let mut table = SymbolTable::new();
-            let relations: Vec<Symbol> = (0..n_relations)
-                .map(|i| table.intern_symbol(&format!("r{i}"), StringEncoding::Ascii).unwrap())
-                .collect();
+            let relations = relations(&mut table, n_relations);
             let mut tmpl_map: SlotMap<TemplateId, ()> = SlotMap::with_key();
             let template_ids: Vec<TemplateId> =
                 (0..n_templates).map(|_| tmpl_map.insert(())).collect();
@@ -1910,10 +1884,10 @@ mod proptests {
             for (rel_idx, &rel) in relations.iter().enumerate() {
                 let model_set = model.ids_for_relation(rel_idx);
                 if model_set.is_empty() {
-                    prop_assert!(!fb.by_relation.contains_key(rel),
+                    prop_assert!(!fb.by_relation.contains_key(&rel),
                         "by_relation still has entry for rel{rel_idx} with no live facts");
                 } else {
-                    prop_assert!(fb.by_relation.contains_key(rel),
+                    prop_assert!(fb.by_relation.contains_key(&rel),
                         "by_relation missing entry for rel{rel_idx} that has live facts");
                 }
             }
@@ -1942,7 +1916,7 @@ mod proptests {
             for (id, entry) in fb.iter() {
                 match &entry.fact {
                     Fact::Ordered(o) => {
-                        let in_rel = fb.by_relation.get(o.relation).is_some_and(|s| s.contains(&id));
+                        let in_rel = fb.by_relation.get(&o.relation).is_some_and(|s| s.contains(&id));
                         prop_assert!(in_rel, "ordered fact {id:?} absent from by_relation");
                         let in_tmpl = fb.by_template.values().any(|s| s.contains(&id));
                         prop_assert!(!in_tmpl, "ordered fact {id:?} incorrectly in by_template");

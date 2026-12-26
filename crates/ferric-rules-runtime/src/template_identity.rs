@@ -11,7 +11,7 @@ use crate::fact_initializer::{PreparedFact, RuntimeExpressions};
 use crate::modules::ModuleId;
 use crate::query_targets::QueryTarget;
 use crate::templates::DynamicSlotDefault;
-use ferric_rules_core::{AlphaEntryType, Fact};
+use ferric_rules_core::{AlphaEntryType, Fact, Relation};
 use ferric_rules_parser::{ActionExpr, FunctionCall, Pattern, RuleConstruct};
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
@@ -78,13 +78,13 @@ impl Engine {
 
     pub(crate) fn ordered_identity_is_live(&self, name: &str) -> bool {
         if name == "initial-fact" || self.active_query_targets.iter().any(|target| {
-            matches!(target, QueryTarget::Ordered(symbol)
-                if self.resolve_core_symbol(*symbol).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)))
+            matches!(target, QueryTarget::Ordered(relation)
+                if self.resolve_core_symbol(relation.name).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)))
         }) {
             return true;
         }
-        let is_relation = |relation| {
-            self.resolve_core_symbol(relation)
+        let is_relation = |relation: Relation| {
+            self.resolve_core_symbol(relation.name)
                 .is_some_and(|raw| Self::ordered_relation_name_is(raw, name))
         };
         if self
@@ -102,13 +102,13 @@ impl Engine {
                     .salience_expression_naming(info, name, module)
                     .is_some_and(|salience| self.expr_uses_ordered_name(&salience, module, name))
         };
-        let matches_fact = |fact: &Fact| matches!(fact, Fact::Ordered(fact) if self.resolve_core_symbol(fact.relation).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)));
+        let matches_fact = |fact: &Fact| matches!(fact, Fact::Ordered(fact) if self.resolve_core_symbol(fact.relation.name).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)));
         if self.fact_base.iter().any(|(_, entry)| matches_fact(&entry.fact))
             || self.rete.alpha.entry_types().any(|entry| {
-                matches!(entry, AlphaEntryType::OrderedRelation(symbol) if self.resolve_core_symbol(*symbol).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)))
+                matches!(entry, AlphaEntryType::OrderedRelation(relation) if self.resolve_core_symbol(relation.name).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)))
             })
             || self.registered_deffacts.iter().any(|seed| seed.facts.iter().any(|fact| {
-                matches!(fact, PreparedFact::Ordered { relation, .. } if self.resolve_core_symbol(*relation).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)))
+                matches!(fact, PreparedFact::Ordered { relation, .. } if self.resolve_core_symbol(relation.name).is_some_and(|raw| Self::ordered_relation_name_is(raw, name)))
                     || fact.all_expressions().any(|expression| self.runtime_expression_uses_ordered_name(expression, seed.module, name))
             }))
             || self.template_defs.values().any(|template| {
@@ -306,7 +306,7 @@ pub(crate) fn declaration_owners(declarations: &[(ModuleId, String)]) -> Declara
 
 /// The deftemplate that MAIN has from the start.
 pub(crate) fn initial_fact_declaration() -> (ModuleId, String) {
-    (ModuleId(0), "initial-fact".to_owned())
+    (ModuleId::MAIN, "initial-fact".to_owned())
 }
 
 impl Engine {

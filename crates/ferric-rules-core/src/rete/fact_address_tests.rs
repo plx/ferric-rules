@@ -5,8 +5,8 @@ use super::MatchHost;
 use crate::beta::{BetaNetwork, BetaNode, JoinTestType};
 use crate::{
     AlphaEntryType, BoundField, BoundSlots, CompilableCondition, CompilablePattern, CompileError,
-    FactId, NodeId, ReteCompiler, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable,
-    Value,
+    FactId, NodeId, Relation, ReteCompiler, RuleId, Salience, SlotIndex, StringEncoding, Symbol,
+    SymbolTable, Value,
 };
 
 #[derive(Default)]
@@ -23,6 +23,10 @@ impl Network {
             .unwrap()
     }
 
+    fn relation(&mut self, name: &str) -> Relation {
+        Relation::of_main(self.symbol(name))
+    }
+
     /// `(relation ?v ...)`, or `?address <- (relation ?v ...)`.
     fn pattern(
         &mut self,
@@ -35,7 +39,7 @@ impl Network {
             walk: None,
             conditions: vec![],
             join_key: None,
-            entry_type: AlphaEntryType::OrderedRelation(self.symbol(relation)),
+            entry_type: AlphaEntryType::OrderedRelation(self.relation(relation)),
             fact_variable: address.map(|name| self.symbol(name)),
             constant_tests: vec![],
             sequence: None,
@@ -67,7 +71,7 @@ impl Network {
     }
 
     fn assert(&mut self, relation: &str, fields: &[Value]) -> FactId {
-        let relation = self.symbol(relation);
+        let relation = self.relation(relation);
         let fact = self
             .host
             .facts

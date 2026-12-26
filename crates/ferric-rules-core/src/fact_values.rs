@@ -215,13 +215,13 @@ impl FactValues {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::OrderedFact;
+    use crate::fact::{OrderedFact, Relation};
     use crate::{FerricString, StringEncoding, SymbolTable};
 
     fn fact(fields: impl IntoIterator<Item = Value>) -> Fact {
         let mut symbols = SymbolTable::new();
         Fact::Ordered(OrderedFact {
-            relation: symbols.intern_symbol("row", StringEncoding::Ascii).unwrap(),
+            relation: Relation::intern(&mut symbols, "row"),
             fields: fields.into_iter().collect(),
         })
     }

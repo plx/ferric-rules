@@ -266,7 +266,7 @@ impl FactBase {
             let values = match &entry.fact {
                 Fact::Ordered(fact) => {
                     require!(
-                        symbols.resolve_symbol_str(fact.relation).is_some(),
+                        symbols.resolve_symbol_str(fact.relation.name).is_some(),
                         "dangling ordered relation"
                     );
                     by_relation
@@ -291,28 +291,8 @@ impl FactBase {
             by_template == self.by_template,
             "inconsistent template fact index"
         );
-        let mut actual_relations = rustc_hash::FxHashMap::default();
-        for (pool, ascii) in [
-            (&self.by_relation.ascii, true),
-            (&self.by_relation.utf8, false),
-        ] {
-            for (index, ids) in pool.iter().enumerate() {
-                if let Some(ids) = ids {
-                    let index = u32::try_from(index).map_err(|_| {
-                        SnapshotValidationError::LimitExceeded("32-bit relation index")
-                    })?;
-                    let symbol = crate::symbol::Symbol(if ascii {
-                        crate::symbol::SymbolId::Ascii(index)
-                    } else {
-                        crate::symbol::SymbolId::Utf8(index)
-                    });
-                    require!(!ids.is_empty(), "empty ordered fact index");
-                    actual_relations.insert(symbol, ids.clone());
-                }
-            }
-        }
         require!(
-            by_relation == actual_relations,
+            by_relation == self.by_relation,
             "inconsistent ordered fact index"
         );
         Ok(())
@@ -2084,14 +2064,14 @@ impl ReteNetwork {
             let memory = node.memory();
             match node {
                 AlphaNode::Entry { entry_type, .. } => {
-                    if let AlphaEntryType::OrderedRelation(symbol) = entry_type {
+                    if let AlphaEntryType::OrderedRelation(relation) = entry_type {
                         require!(
-                            symbols.resolve_symbol_str(*symbol).is_some(),
+                            symbols.resolve_symbol_str(relation.name).is_some(),
                             "dangling alpha relation"
                         );
                     }
                     require!(
-                        entries.insert(entry_type.clone(), id).is_none(),
+                        entries.insert(*entry_type, id).is_none(),
                         "duplicate alpha entry"
                     );
                 }
@@ -2163,11 +2143,7 @@ impl ReteNetwork {
         work.spend(chronological_facts.len().saturating_mul(sort_factor))?;
         chronological_facts.sort_unstable_by_key(|(_, entry)| entry.timestamp);
         for (id, entry) in chronological_facts {
-            let entry_type = match &entry.fact {
-                Fact::Ordered(fact) => AlphaEntryType::OrderedRelation(fact.relation),
-                Fact::Template(fact) => AlphaEntryType::Template(fact.template_id),
-            };
-            let Some(start) = entries.get(&entry_type) else {
+            let Some(start) = entries.get(&AlphaEntryType::of(&entry.fact)) else {
                 continue;
             };
             let mut pending = vec![*start];
@@ -3048,17 +3024,15 @@ impl ReteNetwork {
         for (index, node) in self.alpha.nodes.iter().enumerate() {
             work.step()?;
             if let AlphaNode::Entry { entry_type, .. } = node {
-                paths[index] = Some(entry_type.clone());
+                paths[index] = Some(*entry_type);
             }
-            let entry = paths[index]
-                .clone()
-                .ok_or("alpha path has no entry source")?;
+            let entry = paths[index].ok_or("alpha path has no entry source")?;
             for child in node.children() {
                 work.step()?;
                 require!(child.0 as usize > index, "cyclic alpha source path");
                 *paths
                     .get_mut(child.0 as usize)
-                    .ok_or("dangling alpha source child")? = Some(entry.clone());
+                    .ok_or("dangling alpha source child")? = Some(entry);
             }
             if let Some(memory) = node.memory() {
                 memories.insert(memory, entry);
@@ -3067,16 +3041,22 @@ impl ReteNetwork {
         Ok(memories)
     }
 
-    /// The templates of the patterns, and those that their constraints query.
+    /// The templates and relations of the patterns, and those that their constraints
+    /// query.
     #[doc(hidden)]
-    pub fn snapshot_template_ids(&self) -> impl Iterator<Item = crate::fact::TemplateId> + '_ {
-        let entries = self.alpha.entry_nodes.keys();
-        let entries = entries.filter_map(|entry| match entry {
-            AlphaEntryType::Template(id) => Some(*id),
-            AlphaEntryType::OrderedRelation(_) => None,
+    pub fn snapshot_entry_types(&self) -> impl Iterator<Item = AlphaEntryType> + '_ {
+        use crate::pattern_network::{ExpressionKey, TreeParent};
+
+        let entries = self.alpha.entry_nodes.keys().copied();
+        let patterns = &self.beta.patterns;
+        let trees = patterns.tree.keys().filter_map(|edge| match edge.parent {
+            TreeParent::Relation(entry) => Some(entry),
+            TreeParent::Node(_) => None,
         });
-        let tests = self.beta.patterns.tree.keys().flat_map(|it| &it.key.tests);
-        entries.chain(tests.flat_map(crate::pattern_network::ExpressionKey::templates))
+        let tests = patterns.tree.keys().flat_map(|edge| &edge.key.tests);
+        entries
+            .chain(trees)
+            .chain(tests.flat_map(ExpressionKey::queried))
     }
 
     #[doc(hidden)]
@@ -3217,14 +3197,14 @@ impl crate::compiler::ReteCompiler {
         self.next_rule_id
     }
 
-    /// The templates that the tests of shared nodes query.
+    /// The templates and relations that the tests of shared nodes query.
     #[doc(hidden)]
-    pub fn snapshot_template_ids(&self) -> impl Iterator<Item = crate::fact::TemplateId> + '_ {
+    pub fn snapshot_entry_types(&self) -> impl Iterator<Item = AlphaEntryType> + '_ {
         self.shared_nodes
             .keys()
             .flat_map(|key| [&key.matching, &key.passing])
             .filter_map(|tests| tests.as_ref()?.expression())
-            .flat_map(crate::pattern_network::ExpressionKey::templates)
+            .flat_map(crate::pattern_network::ExpressionKey::queried)
     }
 
     #[doc(hidden)]
@@ -3510,6 +3490,7 @@ impl crate::compiler::ReteCompiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Relation;
 
     #[test]
     fn snapshot_limits_remain_distinct_from_invalid_symbols_and_instances() {
@@ -3670,9 +3651,7 @@ mod tests {
         use crate::compiler::{CompilableCondition, CompilablePattern};
 
         let mut symbols = SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("leaf", crate::StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut symbols, "leaf");
         for depth in [8, 9] {
             let mut condition = CompilableCondition::Pattern(CompilablePattern {
                 fact_variable: None,
@@ -3787,9 +3766,7 @@ mod tests {
             [(false, false), (true, false), (false, true), (true, true)]
         {
             let mut symbols = SymbolTable::new();
-            let relation = symbols
-                .intern_symbol("blocker", crate::StringEncoding::Ascii)
-                .unwrap();
+            let relation = Relation::intern(&mut symbols, "blocker");
             let mut facts = FactBase::new();
             let mut rete = ReteNetwork::new();
             let entry = rete
@@ -3843,9 +3820,7 @@ mod tests {
     #[test]
     fn snapshot_rejects_impossible_public_indexes_from_older_epochs() {
         let mut symbols = SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("item", crate::StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut symbols, "item");
         let mut previous = FactBase::new();
         for _ in 0..3 {
             previous.assert_ordered(relation, smallvec::smallvec![]);
@@ -3874,15 +3849,9 @@ mod tests {
 
         for invalid_index in [0, 99] {
             let mut symbols = SymbolTable::new();
-            let left = symbols
-                .intern_symbol("left", crate::StringEncoding::Ascii)
-                .unwrap();
-            let right = symbols
-                .intern_symbol("right", crate::StringEncoding::Ascii)
-                .unwrap();
-            let target_relation = symbols
-                .intern_symbol("target", crate::StringEncoding::Ascii)
-                .unwrap();
+            let left = Relation::intern(&mut symbols, "left");
+            let right = Relation::intern(&mut symbols, "right");
+            let target_relation = Relation::intern(&mut symbols, "target");
             let mut facts = FactBase::new();
             let target = facts.assert_ordered(target_relation, smallvec::smallvec![]);
             let timestamp = facts.get(target).unwrap().timestamp;
@@ -3968,9 +3937,7 @@ mod tests {
         use crate::alpha::IndexedField;
 
         let mut symbols = SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("b", crate::StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut symbols, "b");
         let text = crate::string::FerricString::Ascii(vec![b'x'; 1 << 20].into());
         let mut fields: smallvec::SmallVec<_> = (0..64).map(Value::Integer).collect();
         fields.push(Value::String(text));
@@ -4038,9 +4005,7 @@ mod tests {
         use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
         let mut symbols = SymbolTable::new();
         let fact = Fact::Ordered(crate::fact::OrderedFact {
-            relation: symbols
-                .intern_symbol("row", crate::StringEncoding::Ascii)
-                .unwrap(),
+            relation: Relation::intern(&mut symbols, "row"),
             fields: smallvec::smallvec![Value::Integer(0)],
         });
         let test = ConstantTest {
@@ -4091,9 +4056,7 @@ mod tests {
         use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
         use crate::{Comparison, ComparisonOp};
         let mut symbols = SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("row", crate::StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut symbols, "row");
         let row = |fields: Vec<Value>| {
             Fact::Ordered(crate::fact::OrderedFact {
                 relation,

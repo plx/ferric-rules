@@ -203,13 +203,13 @@ pub fn validate_sources(segments: &Vec<Segment>) -> (r: bool)
 // Test checks
 // ===========================================================================
 
-/// Models `SlotIndex` (crates/ferric-rules-core/src/alpha.rs:29).
+/// Models `SlotIndex` (crates/ferric-rules-core/src/alpha.rs:28).
 pub enum Slot {
     Ordered(usize),
     Template(usize),
 }
 
-/// Models a `ConstantTest` (crates/ferric-rules-core/src/alpha.rs:96) by
+/// Models a `ConstantTest` (crates/ferric-rules-core/src/alpha.rs:95) by
 /// what `validate` inspects: its slot, and its variant grouped as atom tests
 /// (`Equal`, `NotEqual`, `EqualAny` and the four comparisons against a
 /// key), slot pairs (`EqualSlot`, `NotEqualSlot` and the six offset
@@ -545,7 +545,7 @@ pub proof fn theorem_check_pending(ordered: bool, width: nat, pending: Seq<TestT
 
 /// An executable test tree in the shape `validate` walks: `Any` holds its
 /// branches as vectors of tests, as `ConstantTestType::Any(Vec<Vec<ConstantTest>>)`
-/// (crates/ferric-rules-core/src/alpha.rs:130) does.
+/// (crates/ferric-rules-core/src/alpha.rs:129) does.
 pub enum TestE {
     Atom(Slot),
     Pair(Slot, Slot),

@@ -3,8 +3,9 @@ use super::test_host::{condition, TestHost};
 use crate::{
     AlphaEntryType, AtomKey, CompilableCondition, CompilablePattern, ConflictResolutionStrategy,
     ConstantTest, ConstantTestType, ExpressionKey, ExpressionToken, Fact, FactId, PatternNodeKey,
-    PatternPath, ReteCompiler, ReteNetwork, RuleId, Salience, SequenceField, SequencePattern,
-    SequenceSegment, SequenceSource, SlotIndex, StringEncoding, SymbolTable, Value,
+    PatternPath, Relation, ReteCompiler, ReteNetwork, RuleId, Salience, SequenceField,
+    SequencePattern, SequenceSegment, SequenceSource, SlotIndex, StringEncoding, SymbolTable,
+    Value,
 };
 
 const STRATEGIES: [ConflictResolutionStrategy; 2] = [
@@ -50,10 +51,7 @@ impl Network {
     }
 
     pub(super) fn pattern(&mut self, relation: &str, bind: bool) -> CompilablePattern {
-        let relation = self
-            .symbols
-            .intern_symbol(relation, StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut self.symbols, relation);
         let variable_slots = if bind {
             vec![(
                 SlotIndex::Ordered(0),
@@ -153,10 +151,7 @@ impl Network {
     }
 
     pub(super) fn assert(&mut self, relation: &str, fields: &[i64]) -> FactId {
-        let relation = self
-            .symbols
-            .intern_symbol(relation, StringEncoding::Ascii)
-            .unwrap();
+        let relation = Relation::intern(&mut self.symbols, relation);
         let id = self.host.facts.assert_ordered(
             relation,
             fields.iter().copied().map(Value::Integer).collect(),

@@ -74,7 +74,7 @@
 use super::*;
 use crate::binding::field;
 use crate::comparison::{Comparison, ComparisonOp};
-use crate::fact::{OrderedFact, TemplateFact, TemplateId};
+use crate::fact::{OrderedFact, Relation, TemplateFact, TemplateId};
 use crate::sequence::{SequenceField, SequenceSegment, SequenceSource};
 use crate::string::FerricString;
 use crate::symbol::{InstanceName, Symbol, SymbolId};
@@ -121,8 +121,8 @@ fn fact_id(index: u32) -> FactId {
     FactId::from(slotmap::KeyData::from_ffi(u64::from(index)))
 }
 
-fn relation() -> Symbol {
-    Symbol(SymbolId::Ascii(0))
+fn relation() -> Relation {
+    Relation::of_main(Symbol(SymbolId::Ascii(0)))
 }
 
 fn ordered_fact(fields: SmallVec<[Value; 8]>) -> Fact {

@@ -93,7 +93,7 @@
 
 use super::*;
 use crate::comparison::{Comparison, ComparisonOp};
-use crate::fact::{OrderedFact, TemplateFact, TemplateId};
+use crate::fact::{OrderedFact, Relation, TemplateFact, TemplateId};
 use crate::symbol::{Symbol, SymbolId};
 use crate::value::{AtomKey, Multifield};
 use std::cell::Cell;
@@ -106,8 +106,8 @@ fn any_field() -> SequenceField {
     }
 }
 
-fn relation() -> Symbol {
-    Symbol(SymbolId::Ascii(0))
+fn relation() -> Relation {
+    Relation::of_main(Symbol(SymbolId::Ascii(0)))
 }
 
 /// An ordered fact with `len` integer fields. The inline buffer is filled

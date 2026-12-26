@@ -8,10 +8,7 @@ use ferric_rules_parser::{ImportSpec, ModuleSpec};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use std::collections::HashSet;
 
-/// Simple module identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct ModuleId(pub u32);
+pub use ferric_rules_core::ModuleId;
 
 /// A registered module in the engine.
 #[derive(Clone, Debug)]
@@ -59,7 +56,7 @@ impl ModuleRegistry {
     /// MAIN exports and imports nothing until explicitly configured.
     #[must_use]
     pub fn new() -> Self {
-        let main_id = ModuleId(0);
+        let main_id = ModuleId::MAIN;
         let main_module = RuntimeModule {
             name: MAIN_MODULE_NAME.to_string(),
             exports: vec![],
@@ -512,6 +509,7 @@ impl ModuleRegistry {
             return Err("invalid module allocation counter".to_owned());
         }
         if self.modules.len() != self.name_to_id.len()
+            || self.main_module_id != ModuleId::MAIN
             || self.name_to_id.get(MAIN_MODULE_NAME) != Some(&self.main_module_id)
             || !self.modules.contains_key(&self.current_module)
         {
@@ -858,6 +856,29 @@ mod tests {
 
         let main = registry.main_module_id();
         assert!(!registry.is_construct_visible(main, sensor_id, "deftemplate", "reading"));
+    }
+
+    #[test]
+    fn main_is_always_the_first_module() {
+        let mut registry = ModuleRegistry::new();
+        assert_eq!(registry.main_module_id(), ModuleId::MAIN);
+        let other = registry.register("A", vec![], vec![]);
+        registry.validate_snapshot().unwrap();
+        // The same state with the numbers of both modules exchanged.
+        let renumbered = |id| if id == other { ModuleId::MAIN } else { other };
+        for id in [
+            &mut registry.main_module_id,
+            &mut registry.current_module,
+            &mut registry.focus_stack[0],
+        ] {
+            *id = renumbered(*id);
+        }
+        let modules = std::mem::take(&mut registry.modules).into_iter();
+        registry.modules = modules.map(|(id, it)| (renumbered(id), it)).collect();
+        for id in registry.name_to_id.values_mut() {
+            *id = renumbered(*id);
+        }
+        registry.validate_snapshot().unwrap_err();
     }
 
     #[test]

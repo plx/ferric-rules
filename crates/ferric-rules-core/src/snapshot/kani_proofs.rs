@@ -100,7 +100,7 @@
 
 use super::*;
 use crate::alpha::{ConstantTest, SlotIndex};
-use crate::fact::{FactEntry, FactId, OrderedFact, Timestamp};
+use crate::fact::{FactEntry, FactId, OrderedFact, Relation, Timestamp};
 use crate::symbol::{Symbol, SymbolId};
 use crate::value::{ExternalAddress, ExternalTypeId, FactAddress};
 
@@ -114,7 +114,7 @@ fn fact_id(raw: u64) -> FactId {
 fn insert_fact(facts: &mut FactBase, timestamp: u64) -> FactId {
     facts.facts.insert_with_key(|id| FactEntry {
         fact: Fact::Ordered(OrderedFact {
-            relation: Symbol(SymbolId::Ascii(0)),
+            relation: Relation::of_main(Symbol(SymbolId::Ascii(0))),
             fields: smallvec::SmallVec::new(),
         }),
         id,

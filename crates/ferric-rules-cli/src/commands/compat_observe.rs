@@ -942,7 +942,7 @@ fn observe_fact(
     match fact {
         Fact::Ordered(ordered) => {
             let relation = engine
-                .resolve_core_symbol(ordered.relation)
+                .resolve_core_symbol(ordered.relation.name)
                 .ok_or_else(|| {
                     format!("ordered fact {fact_id} has an unresolved relation symbol")
                 })?;

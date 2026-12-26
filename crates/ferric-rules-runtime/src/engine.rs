@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use ferric_rules_core::beta::RuleId;
 use ferric_rules_core::{
-    EncodingError, Fact, FactBase, FactId, FactInsertionResult, FerricString, MatchLimit,
+    EncodingError, Fact, FactBase, FactId, FactInsertionResult, FerricString, MatchLimit, Relation,
     ReteCompiler, ReteNetwork, Symbol, SymbolTable, TemplateFact, TemplateId, Value,
 };
 
@@ -141,7 +141,7 @@ impl<Id: Copy> FactAssertionResult<Id> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FactIdentity {
     Template(TemplateId),
-    Ordered(Symbol),
+    Ordered(Relation),
 }
 
 /// The Ferric rules engine.
@@ -264,7 +264,7 @@ pub struct Engine {
     /// Ordered relations whose fact is being assembled or published, held
     /// like `active_templates` so `build` cannot define an explicit template
     /// over the relation underneath its own assertion.
-    pub(crate) active_ordered_relations: Vec<Symbol>,
+    pub(crate) active_ordered_relations: Vec<Relation>,
     /// Compiled source that runs outside any registered construct, held like
     /// `active_templates`: an `eval`/`assert-string` expression, or the
     /// fields of a top-level assertion. The templates and ordered relations
@@ -670,7 +670,7 @@ impl Engine {
             // Almost every relation is already declared. An unqualified name
             // is its own local name, so check before allocating a copy.
             if let Some(name) = self
-                .resolve_core_symbol(ordered.relation)
+                .resolve_core_symbol(ordered.relation.name)
                 .filter(|name| !self.template_declaration_owners.contains_key(*name))
                 .map(str::to_owned)
             {
@@ -707,9 +707,12 @@ impl Engine {
     }
 
     fn assert_initial_fact(&mut self) -> Result<(), EngineError> {
-        let relation = self
-            .symbol_table
-            .intern_symbol("initial-fact", self.config.string_encoding)?;
+        let relation = Relation {
+            name: self
+                .symbol_table
+                .intern_symbol("initial-fact", self.config.string_encoding)?,
+            module: ModuleId::MAIN,
+        };
         let fact = Fact::Ordered(ferric_rules_core::OrderedFact {
             relation,
             fields: smallvec::SmallVec::new(),
@@ -830,12 +833,15 @@ impl Engine {
 
         let fields_small = self.host_fields(fields)?;
         self.admit_host_relation(relation)?;
-        let relation_sym = self
-            .symbol_table
-            .intern_symbol(relation, self.config.string_encoding)?;
+        let relation = Relation {
+            name: self
+                .symbol_table
+                .intern_symbol(relation, self.config.string_encoding)?,
+            module: ModuleId::MAIN,
+        };
 
         let result = self.assert_fact_internal(Fact::Ordered(ferric_rules_core::OrderedFact {
-            relation: relation_sym,
+            relation,
             fields: fields_small,
         }))?;
         Ok(self.host_assertion_result(result))
@@ -883,7 +889,7 @@ impl Engine {
         }
         if let Fact::Ordered(ordered) = &fact.fact {
             let relation = self
-                .resolve_core_symbol(ordered.relation)
+                .resolve_core_symbol(ordered.relation.name)
                 .ok_or(EngineError::ForeignHandle)?;
             // A relation that a module still has can get its fact back, whichever
             // module is current.
@@ -1229,16 +1235,20 @@ impl Engine {
     /// The `Result` return type is retained for API compatibility.
     pub fn find_facts(&self, relation: &str) -> Result<Vec<(FactHandle, &Fact)>, EngineError> {
         // Look up the relation symbol without interning it (read-only query).
-        let Some(relation_sym) = self
+        let Some(name) = self
             .symbol_table
             .find_symbol(relation, self.config.string_encoding)
         else {
             return Ok(Vec::new());
         };
+        let relation = Relation {
+            name,
+            module: ModuleId::MAIN,
+        };
 
         Ok(self
             .fact_base
-            .facts_by_relation(relation_sym)
+            .facts_by_relation(relation)
             .filter_map(|fid| {
                 if Some(fid) == self.initial_fact_id {
                     return None;
@@ -2415,7 +2425,7 @@ impl Engine {
                 .fact;
             assert!(
                 matches!(fact, Fact::Ordered(fact) if fact.fields.is_empty()
-                && self.resolve_core_symbol(fact.relation) == Some("initial-fact")),
+                && self.resolve_core_symbol(fact.relation.name) == Some("initial-fact")),
                 "initial-fact must be its reserved zero-field fact"
             );
         }
@@ -2772,7 +2782,7 @@ mod tests {
         if let Fact::Ordered(ordered) = fact {
             let relation_str = engine
                 .symbol_table
-                .resolve_symbol_str(ordered.relation)
+                .resolve_symbol_str(ordered.relation.name)
                 .unwrap();
             assert_eq!(relation_str, "person");
             assert_eq!(ordered.fields.len(), 1);
@@ -3395,7 +3405,7 @@ mod tests {
             .facts()
             .unwrap()
             .any(|(_, fact)| matches!(fact, Fact::Ordered(ordered) if engine
-                .resolve_core_symbol(ordered.relation) == Some("preserved"))));
+                .resolve_core_symbol(ordered.relation.name) == Some("preserved"))));
         engine.debug_assert_consistency();
     }
 
@@ -3804,7 +3814,7 @@ mod tests {
             engine.facts().unwrap().any(|(_, fact)| match fact {
                 Fact::Ordered(ordered) => engine
                     .symbol_table
-                    .resolve_symbol_str(ordered.relation)
+                    .resolve_symbol_str(ordered.relation.name)
                     .is_some_and(|name| name == relation),
                 Fact::Template(_) => false,
             })

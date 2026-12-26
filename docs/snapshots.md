@@ -27,7 +27,11 @@ of persisting a handle. See [host-api.md](host-api.md).
 
 ## Versions and application updates
 
-The current schema is 25. Each partial match at a `not` or `exists` has one deciding
+The current schema is 26. Ordered facts and the patterns that match them name the module
+of their relation. Schema 25 stored only the name, so that all modules shared a relation,
+and is rejected with `UnsupportedVersion(25)`.
+
+Each partial match at a `not` or `exists` has one deciding
 match, if there is any: the fact, the way in which it matches a pattern with several
 multifields, and its turn when the fact goes. Restoration checks that it is a match, and
 [within limits](#envelope-and-limits) that it is the first one. The indexes by which joins
@@ -196,7 +200,7 @@ Every format uses the same binary envelope, including JSON:
 | Bytes | Meaning |
 | --- | --- |
 | 0–7 | Magic `FERRIC\0S` |
-| 8–9 | Little-endian schema version (`25`) |
+| 8–9 | Little-endian schema version (`26`) |
 | 10 | Codec: JSON `1`, CBOR `2` (`0`, `3`, `4` were removed codecs) |
 | 11 | Capability flags (`0`; unknown flags are rejected) |
 | 12–19 | Little-endian payload byte length |

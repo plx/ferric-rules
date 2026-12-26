@@ -102,7 +102,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         }
         let patterns = self.new_patterns(priming.first_new_node);
         let (new, known): (Vec<_>, Vec<_>) =
-            priming.unmatched.walks.iter().cloned().partition(|walk| {
+            priming.unmatched.walks.iter().copied().partition(|walk| {
                 let pattern = self.walked_plan(walk.1).map(|plan| plan.pattern);
                 pattern.is_some_and(|pattern| patterns.contains(&pattern))
             });
@@ -202,7 +202,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         for (relation, _) in walks {
             if trees.0.iter().all(|(other, _)| other != relation) {
                 let tree = self.alpha.walk_tree(relation, Some(&memories));
-                trees.0.push((relation.clone(), tree));
+                trees.0.push((*relation, tree));
             }
         }
         trees

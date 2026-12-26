@@ -111,7 +111,7 @@ pub(crate) mod test_helpers;
 // Re-export types from ferric-rules-core for convenience.
 pub use ferric_rules_core::{
     AtomKey, EncodingError, ExternalAddress, ExternalTypeId, FactAddress, FerricString,
-    InstanceName, IntoFieldValues, Multifield, StringEncoding, Symbol, Value,
+    InstanceName, IntoFieldValues, Multifield, Relation, StringEncoding, Symbol, Value,
 };
 
 // Re-export primary types at crate root for convenience.

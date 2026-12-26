@@ -304,9 +304,12 @@ mod tests {
 
     fn fact_base(count: i64) -> (FactBase, Vec<ferric_rules_core::FactId>) {
         let mut symbols = ferric_rules_core::SymbolTable::new();
-        let relation = symbols
-            .intern_symbol("item", ferric_rules_core::StringEncoding::Utf8)
-            .unwrap();
+        let relation = ferric_rules_core::Relation {
+            name: symbols
+                .intern_symbol("item", ferric_rules_core::StringEncoding::Utf8)
+                .unwrap(),
+            module: crate::ModuleId::MAIN,
+        };
         let mut facts = FactBase::new();
         let ids = (0..count)
             .map(|value| facts.assert_ordered(relation, smallvec::smallvec![Value::Integer(value)]))
@@ -373,10 +376,7 @@ mod tests {
     #[test]
     fn a_retracted_member_keeps_the_place_of_the_fact_that_followed_it() {
         let mut engine = Engine::new(crate::EngineConfig::utf8());
-        let relation = engine
-            .symbol_table
-            .intern_symbol("item", ferric_rules_core::StringEncoding::Utf8)
-            .unwrap();
+        let relation = crate::test_helpers::main_relation(&mut engine, "item");
         let assert = |engine: &mut Engine, value| {
             engine
                 .fact_base
@@ -423,10 +423,7 @@ mod tests {
     fn only_a_delayed_query_keeps_the_retracted_facts_it_has_moved_past() {
         for (query, expected) in [("do-for-all-facts", 1), ("delayed-do-for-all-facts", 3)] {
             let mut engine = Engine::new(crate::EngineConfig::utf8());
-            let relation = engine
-                .symbol_table
-                .intern_symbol("item", ferric_rules_core::StringEncoding::Utf8)
-                .unwrap();
+            let relation = crate::test_helpers::main_relation(&mut engine, "item");
             for value in 0..3 {
                 engine
                     .fact_base

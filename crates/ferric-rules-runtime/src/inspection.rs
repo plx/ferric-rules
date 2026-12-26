@@ -298,11 +298,13 @@ impl Engine {
         };
         match fact {
             Fact::Ordered(fact) => {
-                let relation = self.resolve_core_symbol(fact.relation).ok_or_else(|| {
-                    EngineError::InvalidHostValue(
-                        "fact relation is not interned in this engine".into(),
-                    )
-                })?;
+                let relation = self
+                    .resolve_core_symbol(fact.relation.name)
+                    .ok_or_else(|| {
+                        EngineError::InvalidHostValue(
+                            "fact relation is not interned in this engine".into(),
+                        )
+                    })?;
                 text.push_str(relation);
                 for field in &fact.fields {
                     append_fields(field, &mut text);
