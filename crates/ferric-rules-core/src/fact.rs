@@ -637,6 +637,11 @@ impl FactBase {
         self.facts.into_iter().map(|(_, entry)| entry)
     }
 
+    /// The relations that have a fact, in no particular order.
+    pub fn relations(&self) -> impl Iterator<Item = Relation> + '_ {
+        self.by_relation.keys().copied()
+    }
+
     /// Query facts by relation (ordered facts only).
     pub fn facts_by_relation(&self, relation: Relation) -> impl Iterator<Item = FactId> + '_ {
         self.by_relation

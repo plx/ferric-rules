@@ -208,8 +208,12 @@ one by one, with another save in between, and checks the order in which the rule
 activated.
 Schema 24 bytes remain unchanged and are explicitly rejected.
 
-`schema-26.cbor` is the current format. Its source is that of schema 25. Ordered facts, the
-patterns that match them and the seed facts name the module of their relation.
+`schema-26.cbor` is the current format. Ordered facts, the patterns that match them, the
+queries of conditions and the seed facts name the module of their relation. Its source adds a
+relation name that two modules use apart from each other, a module that imports one of the two
+relations, and a rule in each module with the same conditions, among them a query of that name.
+The resume test checks that each rule sees the facts of its own relation only, after another save
+as well, and so does a rule that it adds.
 Schema 25 bytes remain unchanged and are explicitly rejected.
 
 Regenerate the schema 26 files only after an intentional change to their

@@ -182,19 +182,18 @@ pub(crate) fn eval(
             .and_then(|id| ctx.engine.template_defs.get(id))
             .cloned()
     };
-    if template.is_none()
-        && !ctx
-            .engine
-            .has_implicit_template(&raw, crate::effects::dynamic_module(ctx))
-    {
-        missing_item_notice(ctx, "deftemplate", &raw);
-        return Ok(missing_fallback(ctx, name));
-    }
-    // The built-in initial-fact is a deftemplate without slots in CLIPS, not
-    // an implied relation with the single `implied` multislot.
-    let implied = template.is_none()
-        && !crate::qualified_name::parse_qualified_name(&raw)
-            .is_ok_and(|parsed| parsed.local_name() == "initial-fact");
+    let implied = if template.is_none() {
+        let module = crate::effects::dynamic_module(ctx);
+        let Some(owner) = ctx.engine.implicit_template_owner(&raw, module) else {
+            missing_item_notice(ctx, "deftemplate", &raw);
+            return Ok(missing_fallback(ctx, name));
+        };
+        // The built-in initial-fact of MAIN is a deftemplate without slots in CLIPS, not
+        // an implied relation with the single `implied` multislot.
+        owner != crate::modules::ModuleId::MAIN || raw.rsplit("::").next() != Some("initial-fact")
+    } else {
+        false
+    };
     if slot_names {
         return names(
             ctx,

@@ -1,0 +1,76 @@
+u1
+
+[CSTRCPSR4] Cannot redefine deftemplate u1 while it is in use.
+
+ERROR:
+(deftemplate A::u1
+FALSE
+u2
+
+[CSTRCPSR4] Cannot redefine deftemplate u2 while it is in use.
+
+ERROR:
+(deftemplate A::u2
+FALSE
+u3
+
+[CSTRCPSR4] Cannot redefine deftemplate u3 while it is in use.
+
+ERROR:
+(deftemplate A::u3
+FALSE
+u4
+
+[CSTRCPSR4] Cannot redefine deftemplate u4 while it is in use.
+
+ERROR:
+(deftemplate A::u4
+FALSE
+u5
+
+[CSTRCPSR4] Cannot redefine deftemplate u5 while it is in use.
+
+ERROR:
+(deftemplate A::u5
+FALSE
+u6
+
+[CSTRCPSR4] Cannot redefine deftemplate u6 while it is in use.
+
+ERROR:
+(deftemplate A::u6
+FALSE
+u7
+
+[CSTRCPSR4] Cannot redefine deftemplate u7 while it is in use.
+
+ERROR:
+(deftemplate A::u7
+FALSE
+u8
+
+[CSTRCPSR4] Cannot redefine deftemplate u8 while it is in use.
+
+ERROR:
+(deftemplate A::u8
+FALSE
+u9
+
+[CSTRCPSR4] Cannot redefine deftemplate u9 while it is in use.
+
+ERROR:
+(deftemplate A::u9
+FALSE
+v1
+TRUE
+v2
+TRUE
+v3
+TRUE
+initial-fact
+TRUE
+f-0     (initial-fact)
+f-1     (some 0)
+f-2     (v2)
+f-3     (initial-fact 1)
+For a total of 4 facts.

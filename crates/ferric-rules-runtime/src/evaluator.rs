@@ -5863,7 +5863,7 @@ fn watch_construct_exists(ctx: &EvalContext<'_>, construct: &str, raw: &str) -> 
     let lookup_module = crate::effects::dynamic_module(ctx);
     if construct == "deftemplate" {
         return engine.resolve_template_id(raw, lookup_module).is_ok()
-            || engine.has_implicit_template(raw, lookup_module);
+            || engine.implicit_template_owner(raw, lookup_module).is_some();
     }
     let Ok(parsed) = parse_qualified_name(raw) else {
         return false;

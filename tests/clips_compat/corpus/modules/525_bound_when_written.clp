@@ -1,0 +1,25 @@
+; A name in a construct means the relation that the construct's module sees, whoever
+; calls it and whatever is in focus. The text of assert-string uses the current module.
+(defmodule A (export deffunction ?ALL) (export deftemplate t))
+(deftemplate A::t (slot s (default-dynamic (progn (assert (p default)) ok))))
+(deffunction A::add (?x) (assert (p ?x)))
+(deffunction A::text (?x) (assert-string (str-cat "(p " ?x ")")))
+(deffunction A::count () (length$ (find-all-facts ((?f p)) TRUE)))
+(defrule A::see (p ?x) => (printout t "A sees " ?x crlf))
+(defmodule B (import A deffunction ?ALL) (import A deftemplate t))
+(deffacts B::start (go))
+(defrule B::see (p ?x) => (printout t "B sees " ?x crlf))
+(defrule B::act
+  (declare (salience 10))
+  (go)
+  =>
+  (add one)
+  (assert (p two))
+  (text three)
+  (assert (t))
+  (assert (p one))
+  (focus A)
+  (assert (p four))
+  (assert-string "(p five)")
+  (printout t "A has " (count) ", B has " (length$ (find-all-facts ((?f p)) TRUE)) crlf))
+(defrule MAIN::start => (focus B))

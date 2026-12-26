@@ -1,0 +1,12 @@
+; `not`, `exists` and `forall` look at the relations of the rule's module alone.
+(defmodule A)
+(deffacts A::jobs (job 1) (job 2) (done 1) (done 2))
+(defrule A::all (forall (job ?x) (done ?x)) => (printout t "A all done" crlf))
+(defrule A::idle (not (busy)) => (printout t "A idle" crlf))
+(defrule A::late (exists (late ?)) => (printout t "A late" crlf))
+(defmodule B)
+(deffacts B::jobs (job 1) (job 3) (done 1) (busy) (late 1) (late 2))
+(defrule B::all (forall (job ?x) (done ?x)) => (printout t "B all done" crlf))
+(defrule B::idle (not (busy)) => (printout t "B idle" crlf))
+(defrule B::late (exists (late ?)) => (printout t "B late" crlf))
+(defrule MAIN::go => (focus A B))

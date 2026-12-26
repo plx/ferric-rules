@@ -167,7 +167,7 @@ fn replacement_finds_variants_in_the_slots_of_removed_rules() {
             Engine::deserialize(&engine.serialize(Cbor).unwrap(), Cbor).unwrap()
         };
         engine.reset().unwrap();
-        for relation in ["item", "part", "piece"] {
+        for relation in ["A::item", "B::item", "B::part", "B::piece"] {
             engine.assert_ordered(relation, ()).unwrap();
         }
         engine.clear_output_channel("t");

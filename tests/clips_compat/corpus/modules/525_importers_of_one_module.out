@@ -1,0 +1,5 @@
+B phase 2
+B phase 1
+A found 2
+A found 1
+(MAIN::initial-fact MAIN::phase A::found B::found)

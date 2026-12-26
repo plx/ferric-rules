@@ -1,0 +1,10 @@
+; A and B share what they import from MAIN, and nothing else.
+(defmodule MAIN (export ?ALL))
+(deffacts MAIN::d (phase 1))
+(defmodule A (import MAIN ?ALL))
+(defrule A::work (phase ?x) => (assert (found ?x) (phase 2)) (focus B))
+(defrule A::see (found ?x) => (printout t "A found " ?x crlf))
+(defmodule B (import MAIN ?ALL))
+(defrule B::see (found ?x) => (printout t "B found " ?x crlf))
+(defrule B::phase (phase ?x) => (printout t "B phase " ?x crlf))
+(defrule MAIN::go (declare (salience -1)) => (focus A))

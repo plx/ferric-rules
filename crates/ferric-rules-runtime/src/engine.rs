@@ -29,6 +29,7 @@ use crate::host::{
     FactHandle, HostFact, HostState, HostValue, IntoHostFields, SymbolHandle, HOST_VALUE_MAX_ITEMS,
 };
 use crate::modules::{ModuleId, ModuleRegistry};
+use crate::qualified_name::{parse_qualified_name, QualifiedName};
 use crate::router::OutputRouter;
 use crate::template_identity::{declaration_owners, initial_fact_declaration, DeclarationOwners};
 use crate::templates::RegisteredTemplate;
@@ -666,20 +667,10 @@ impl Engine {
         fact: Fact,
     ) -> Result<FactAssertionResult<FactId>, EngineError> {
         self.check_match_limits()?;
-        if let Fact::Ordered(ordered) = &fact {
-            // Almost every relation is already declared. An unqualified name
-            // is its own local name, so check before allocating a copy.
-            if let Some(name) = self
-                .resolve_core_symbol(ordered.relation.name)
-                .filter(|name| !self.template_declaration_owners.contains_key(*name))
-                .map(str::to_owned)
-            {
-                // Only a qualified name from the host can conflict here.
-                let module = self.module_registry.current_module();
-                self.declare_implicit_template(&name, module)
-                    .map_err(EngineError::InvalidHostValue)?;
-            }
-        }
+        debug_assert!(
+            !matches!(&fact, Fact::Ordered(fact) if !self.has_relation(fact.relation)),
+            "asserted fact of a relation that no module has: {fact:?}"
+        );
         Ok(
             match self
                 .fact_base
@@ -698,7 +689,7 @@ impl Engine {
     }
 
     /// Install the protected initial fact as a distinct system assertion.
-    /// A same-named host fact remains a user fact with its original identity.
+    /// A host fact of the same relation remains a user fact with its original identity.
     pub(crate) fn ensure_initial_fact(&mut self) -> Result<(), EngineError> {
         if self.initial_fact_id.is_some() || self.fact_index_starts_at_zero {
             return Ok(());
@@ -749,23 +740,91 @@ impl Engine {
         Ok(fields.into_iter().map(|value| value.value).collect())
     }
 
-    /// Let a new ordered host fact have the name `relation`. As in source text, it
-    /// cannot be that of a deftemplate that the current module sees.
-    fn admit_host_relation(&mut self, relation: &str) -> Result<(), EngineError> {
-        let local = relation.rsplit("::").next().unwrap_or(relation);
-        // Almost no relation shares its name with a deftemplate.
-        if !self.template_local_ids.contains_key(local) {
+    /// The relation that a host names in an assertion. Its module gets a new one if it sees
+    /// none.
+    ///
+    /// A name without a module means what the current module sees, as in source text. A host
+    /// call can change that module unnoticed, so unlike there, a name of which it sees no
+    /// relation while another module has one is refused.
+    fn host_relation(&mut self, raw: &str) -> Result<Relation, EngineError> {
+        if raw.is_empty() {
+            return Err(EngineError::InvalidHostValue(
+                "malformed relation name: it is empty".to_owned(),
+            ));
+        }
+        let qualified = raw.contains("::").then(|| parse_qualified_name(raw));
+        let qualified = qualified
+            .transpose()
+            .map_err(EngineError::InvalidHostValue)?;
+        let (name, module) = match &qualified {
+            Some(QualifiedName::Qualified { module, name }) => {
+                (&**name, self.named_module(module)?)
+            }
+            _ => (raw, self.module_registry.current_module()),
+        };
+        let owner = self.relation_owner(name, module);
+        if let Some(owner) = owner {
+            if self.defines_template(name, owner) {
+                return Err(template_of_host_relation(raw));
+            }
+            if qualified.is_some() && owner != module {
+                let (module, owner) = (self.module_label(module), self.module_label(owner));
+                return Err(EngineError::InvalidHostValue(format!(
+                    "module `{module}` imports relation `{name}` from module `{owner}`; use `{owner}::{name}`"
+                )));
+            }
+        } else if qualified.is_none() {
+            self.check_unseen_relation(name, module)?;
+        }
+        let symbol = self
+            .symbol_table
+            .intern_symbol(name, self.config.string_encoding)?;
+        let owner = if let Some(owner) = owner {
+            owner
+        } else {
+            // An assertion that is refused leaves no declaration.
+            self.check_match_limits()?;
+            self.fact_base.ensure_assertion_capacity()?;
+            self.declare_implicit_template(name, module)
+                .map_err(EngineError::InvalidHostValue)?
+        };
+        Ok(Relation {
+            name: symbol,
+            module: owner,
+        })
+    }
+
+    /// Refuse `name`, of which `module` sees no relation, if other modules have one.
+    fn check_unseen_relation(&self, name: &str, module: ModuleId) -> Result<(), EngineError> {
+        let Some(owners) = self.template_declaration_owners.get(name) else {
             return Ok(());
-        }
-        let module = self.module_registry.current_module();
-        // A qualified name can only mean a deftemplate, even one of another module.
-        if relation != local || !matches!(self.asserted_template(relation, module), Ok(None)) {
-            return Err(EngineError::InvalidHostValue(format!(
-                "ordered relation `{relation}` conflicts with an explicit template; use assert_template_slots"
-            )));
-        }
-        self.declare_implicit_template(relation, module)
-            .map_err(EngineError::InvalidHostValue)
+        };
+        let owners: Vec<_> = owners
+            .iter()
+            .filter(|owner| !self.defines_template(name, **owner))
+            .map(|owner| self.module_label(*owner))
+            .collect();
+        let (belongs, instead) = match &owners[..] {
+            [] => return Ok(()),
+            [owner] => (format!("module `{owner}`"), format!("`{owner}::{name}`")),
+            [first @ .., last] => (
+                format!("modules `{}` and `{last}`", first.join("`, `")),
+                format!("a qualified name such as `{}::{name}`", first[0]),
+            ),
+        };
+        let current = self.module_label(module);
+        let new = if self.definition_conflicts("deftemplate", module, name) {
+            String::new()
+        } else {
+            format!(", or `{current}::{name}` for a new relation")
+        };
+        Err(EngineError::InvalidHostValue(format!(
+            "relation `{name}` belongs to {belongs} and is not visible from module `{current}`; use {instead}{new}"
+        )))
+    }
+
+    fn module_label(&self, module: ModuleId) -> &str {
+        self.module_registry.module_name(module).unwrap_or("?")
     }
 
     fn host_assertion_result(
@@ -786,7 +845,13 @@ impl Engine {
 
     /// Assert an ordered fact into working memory.
     ///
-    /// The relation name is interned as a symbol. Fields can be passed as a
+    /// `relation` is the relation of that name which the current module has or imports, or a
+    /// new one of the current module. `A::name` is the relation of module `A`, whichever
+    /// module is current. [`Self::reset`] makes `MAIN` current. A load, a focus change, a run
+    /// and an assertion that activates a rule with auto-focus can change that, so use
+    /// qualified names in a program with several modules.
+    ///
+    /// Fields can be passed as a
     /// `Vec<Value>`, a single `Value`, a primitive (`i64`, `i32`, `f64`),
     /// a `SymbolHandle`, a `FerricString`, or a fixed-size array of host values.
     ///
@@ -802,8 +867,13 @@ impl Engine {
     /// # Errors
     ///
     /// Returns an error if:
-    /// - The relation name violates encoding constraints (e.g., non-ASCII in ASCII mode)
-    /// - The current module sees a deftemplate of that name
+    /// - The relation name violates encoding constraints (e.g., non-ASCII in ASCII mode),
+    ///   is empty or has a malformed qualifier
+    /// - The module sees a deftemplate of that name
+    /// - The current module sees no relation `relation`, but another module has one
+    /// - `A` imports the relation from another module, whose name goes there instead
+    /// - A new relation would conflict with the imports of a module
+    /// - There is no module `A` ([`EngineError::ModuleNotFound`])
     pub fn assert_ordered<F: IntoHostFields>(
         &mut self,
         relation: &str,
@@ -813,6 +883,7 @@ impl Engine {
     }
 
     /// Assert an ordered fact and report whether it was newly inserted.
+    /// [`Self::assert_ordered`] tells which relation the name means.
     ///
     /// When fact duplication is disabled, structural equality compares the
     /// relation and every ordered field. A rejected duplicate returns
@@ -821,8 +892,8 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns an error if the relation violates encoding constraints, or if the
-    /// current module sees a deftemplate of that name.
+    /// Returns an error if the fact cannot have the relation, as
+    /// [`Self::assert_ordered`] does.
     pub fn assert_ordered_with_result<F: IntoHostFields>(
         &mut self,
         relation: &str,
@@ -832,13 +903,7 @@ impl Engine {
         self.begin_operation();
 
         let fields_small = self.host_fields(fields)?;
-        self.admit_host_relation(relation)?;
-        let relation = Relation {
-            name: self
-                .symbol_table
-                .intern_symbol(relation, self.config.string_encoding)?,
-            module: ModuleId::MAIN,
-        };
+        let relation = self.host_relation(relation)?;
 
         let result = self.assert_fact_internal(Fact::Ordered(ferric_rules_core::OrderedFact {
             relation,
@@ -848,6 +913,9 @@ impl Engine {
     }
 
     /// Reassert a captured owned fact after checking engine ownership and template shape.
+    ///
+    /// An ordered fact goes back to its own relation, whichever module is current. It is
+    /// refused if the name is a deftemplate of that module by now.
     pub fn assert(&mut self, fact: HostFact) -> Result<FactHandle, EngineError> {
         Ok(self.assert_with_result(fact)?.fact_id())
     }
@@ -888,14 +956,13 @@ impl Engine {
             HostValue::validate_contents(value, true, self.config.string_encoding, &mut remaining)?;
         }
         if let Fact::Ordered(ordered) = &fact.fact {
-            let relation = self
-                .resolve_core_symbol(ordered.relation.name)
+            let Relation { name, module } = ordered.relation;
+            let name = self
+                .resolve_core_symbol(name)
                 .ok_or(EngineError::ForeignHandle)?;
-            // A relation that a module still has can get its fact back, whichever
-            // module is current.
-            if !self.has_ordered_relation(relation) {
-                let relation = relation.to_owned();
-                self.admit_host_relation(&relation)?;
+            if !self.declares_relation(name, module) {
+                let module = self.module_label(module);
+                return Err(template_of_host_relation(&format!("{module}::{name}")));
             }
         }
         let result = self.assert_fact_internal(fact.fact)?;
@@ -1228,27 +1295,34 @@ impl Engine {
 
     /// Find ordered facts by relation name.
     ///
-    /// Returns a vector of `(FactHandle, &Fact)` pairs for all ordered facts
-    /// whose relation matches the given name. Returns an empty vector if the
-    /// relation name has not been interned or no matching facts exist.
+    /// Returns a vector of `(FactHandle, &Fact)` pairs for the facts of the relations
+    /// `relation` of all modules, or with `A::name` for those of the relation of module `A`.
+    /// The order is unspecified. The vector is empty if there is no such module, relation or
+    /// fact. [`Self::relation_module_name`] tells which module the relation of a fact
+    /// belongs to.
     ///
     /// The `Result` return type is retained for API compatibility.
     pub fn find_facts(&self, relation: &str) -> Result<Vec<(FactHandle, &Fact)>, EngineError> {
-        // Look up the relation symbol without interning it (read-only query).
+        // The name of a relation has no `::`, so a malformed name finds nothing.
+        let qualified = relation.split_once("::");
+        let (owners, name): (SmallVec<[ModuleId; 1]>, _) = if let Some((module, name)) = qualified {
+            let module = self.module_registry.get_by_name(module);
+            (module.into_iter().collect(), name)
+        } else {
+            let owners = self.template_declaration_owners.get(relation);
+            (owners.cloned().unwrap_or_default(), relation)
+        };
+        // Do not intern the name (read-only query).
         let Some(name) = self
             .symbol_table
-            .find_symbol(relation, self.config.string_encoding)
+            .find_symbol(name, self.config.string_encoding)
         else {
             return Ok(Vec::new());
         };
-        let relation = Relation {
-            name,
-            module: ModuleId::MAIN,
-        };
 
-        Ok(self
-            .fact_base
-            .facts_by_relation(relation)
+        Ok(owners
+            .into_iter()
+            .flat_map(|module| self.fact_base.facts_by_relation(Relation { name, module }))
             .filter_map(|fid| {
                 if Some(fid) == self.initial_fact_id {
                     return None;
@@ -1442,6 +1516,12 @@ impl Engine {
     pub fn template_module_name_by_id(&self, tid: TemplateId) -> Option<&str> {
         let module_id = self.template_modules.get(tid)?;
         self.module_registry.module_name(*module_id)
+    }
+
+    /// Return the name of the module that an ordered relation belongs to, or `None` if
+    /// that module is not registered.
+    pub fn relation_module_name(&self, relation: Relation) -> Option<&str> {
+        self.module_registry.module_name(relation.module)
     }
 
     /// Return the names of all registered modules.
@@ -2375,7 +2455,7 @@ impl Engine {
     ///
     /// Returns `ModuleNotFound` if the module has not been registered.
     pub fn set_focus(&mut self, module_name: &str) -> Result<(), EngineError> {
-        let module_id = self.resolve_focus_module(module_name)?;
+        let module_id = self.named_module(module_name)?;
         self.module_registry.set_focus(module_id);
         Ok(())
     }
@@ -2390,12 +2470,12 @@ impl Engine {
     ///
     /// Returns `ModuleNotFound` if the module has not been registered.
     pub fn push_focus(&mut self, module_name: &str) -> Result<(), EngineError> {
-        let module_id = self.resolve_focus_module(module_name)?;
+        let module_id = self.named_module(module_name)?;
         self.module_registry.push_focus(module_id);
         Ok(())
     }
 
-    fn resolve_focus_module(&self, module_name: &str) -> Result<ModuleId, EngineError> {
+    fn named_module(&self, module_name: &str) -> Result<ModuleId, EngineError> {
         self.module_registry
             .get_by_name(module_name)
             .ok_or_else(|| EngineError::ModuleNotFound(module_name.to_string()))
@@ -2417,18 +2497,8 @@ impl Engine {
         self.globals.debug_assert_consistency();
         self.generics.debug_assert_consistency();
 
-        if let Some(id) = self.initial_fact_id {
-            let fact = &self
-                .fact_base
-                .get(id)
-                .expect("initial-fact ID must be live")
-                .fact;
-            assert!(
-                matches!(fact, Fact::Ordered(fact) if fact.fields.is_empty()
-                && self.resolve_core_symbol(fact.relation.name) == Some("initial-fact")),
-                "initial-fact must be its reserved zero-field fact"
-            );
-        }
+        self.validate_relations()
+            .expect("relation of another module");
         let mut seed_names = HashSet::new();
         for definition in &self.registered_deffacts {
             assert!(self.module_registry.get(definition.module).is_some());
@@ -2624,6 +2694,13 @@ impl Engine {
             }
         }
     }
+}
+
+/// Refuse an ordered fact whose relation `name` is a deftemplate.
+fn template_of_host_relation(name: &str) -> EngineError {
+    EngineError::InvalidHostValue(format!(
+        "ordered relation `{name}` conflicts with an explicit template; use assert_template_slots"
+    ))
 }
 
 /// Errors that can occur during engine operations.
@@ -3784,13 +3861,14 @@ mod tests {
         use crate::execution::RunLimit;
 
         let program = r"
+            (defmodule MAIN (export ?ALL))
             (defrule main-high
                 (declare (salience 10))
                 (go)
                 =>
                 (assert (main-fired)))
 
-            (defmodule SENSOR (export ?ALL))
+            (defmodule SENSOR (import MAIN ?ALL))
             (defrule sensor-low
                 (go)
                 =>

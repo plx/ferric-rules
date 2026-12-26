@@ -1,11 +1,12 @@
 //! Module registry and focus stack for the CLIPS module system.
 //!
-//! Modules scope rule execution via the focus stack. Facts are global;
-//! modules only affect which rules fire (based on focus) and which
-//! templates/constructs are visible across module boundaries.
+//! Modules scope rule execution via the focus stack, and decide which constructs
+//! are visible across module boundaries. A fact belongs to the module of its
+//! deftemplate or ordered relation, and patterns match it where that is visible.
 
 use ferric_rules_parser::{ImportSpec, ModuleSpec};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
+use smallvec::{smallvec, SmallVec};
 use std::collections::HashSet;
 
 pub use ferric_rules_core::ModuleId;
@@ -345,47 +346,6 @@ impl ModuleRegistry {
             .any(|spec| Self::spec_matches(spec, construct_type, construct_name))
     }
 
-    fn is_construct_visible_recursive(
-        &self,
-        from_module: ModuleId,
-        owning_module: ModuleId,
-        construct_type: &str,
-        construct_name: &str,
-        visiting: &mut HashSet<(ModuleId, ModuleId)>,
-    ) -> bool {
-        if from_module == owning_module {
-            return true;
-        }
-
-        if !visiting.insert((from_module, owning_module)) {
-            return false;
-        }
-
-        let visible = self.modules.get(&from_module).is_some_and(|importer| {
-            importer.imports.iter().any(|import| {
-                let Some(&import_from_id) = self.name_to_id.get(import.module_name.as_str()) else {
-                    return false;
-                };
-
-                if !Self::spec_matches(&import.spec, construct_type, construct_name) {
-                    return false;
-                }
-
-                self.module_exports_construct(import_from_id, construct_type, construct_name)
-                    && self.is_construct_visible_recursive(
-                        import_from_id,
-                        owning_module,
-                        construct_type,
-                        construct_name,
-                        visiting,
-                    )
-            })
-        });
-
-        visiting.remove(&(from_module, owning_module));
-        visible
-    }
-
     /// Whether `importer`, with these `imports`, sees more than one of `owners`,
     /// the modules that define a construct. Like CLIPS, this counts each module
     /// once, whatever leads to it.
@@ -481,7 +441,8 @@ impl ModuleRegistry {
     ///
     /// A construct is visible if:
     /// 1. It belongs to `from_module` (always visible within own module), OR
-    /// 2. The owning module exports it AND `from_module` imports it.
+    /// 2. The owning module exports it AND `from_module` imports it, from there or
+    ///    from a module that imports and exports it in turn.
     #[must_use]
     pub fn is_construct_visible(
         &self,
@@ -490,14 +451,30 @@ impl ModuleRegistry {
         construct_type: &str,
         construct_name: &str,
     ) -> bool {
-        let mut visiting = HashSet::new();
-        self.is_construct_visible_recursive(
-            from_module,
-            owning_module,
-            construct_type,
-            construct_name,
-            &mut visiting,
-        )
+        // An assertion looks for its relation here, so do not allocate for a few modules.
+        let mut reached: SmallVec<[ModuleId; 8]> = smallvec![from_module];
+        let mut next = 0;
+        while let Some(&module) = reached.get(next) {
+            if module == owning_module {
+                return true;
+            }
+            next += 1;
+            let Some(importer) = self.modules.get(&module) else {
+                continue;
+            };
+            for import in &importer.imports {
+                if !Self::spec_matches(&import.spec, construct_type, construct_name) {
+                    continue;
+                }
+                let exporter = self.name_to_id.get(import.module_name.as_str());
+                if let Some(&exporter) = exporter.filter(|module| !reached.contains(module)) {
+                    if self.module_exports_construct(exporter, construct_type, construct_name) {
+                        reached.push(exporter);
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Fallible structural checks used before installing snapshot state.
@@ -856,6 +833,40 @@ mod tests {
 
         let main = registry.main_module_id();
         assert!(!registry.is_construct_visible(main, sensor_id, "deftemplate", "reading"));
+    }
+
+    #[test]
+    fn visibility_visits_a_module_once_however_many_imports_lead_to_it() {
+        let import = |module_name: &str| ImportSpec {
+            module_name: module_name.to_string(),
+            spec: ModuleSpec::All,
+            span: dummy_span(),
+        };
+        let mut registry = ModuleRegistry::new();
+        let first = registry.register("M0", vec![ModuleSpec::All], vec![]);
+        let hidden = registry.register("M1", vec![ModuleSpec::None], vec![import("M0")]);
+        let mut last = registry.register("M2", vec![ModuleSpec::All], vec![import("M0")]);
+        // The number of ways from the last module to the first one doubles with each.
+        for index in 3..60 {
+            let imports = (index.max(4) - 2..index).map(|it| import(&format!("M{it}")));
+            let imports = imports.chain([import("M1")]).collect();
+            last = registry.register(&format!("M{index}"), vec![ModuleSpec::All], imports);
+        }
+        // A cycle through MAIN, which can be defined again.
+        registry.register("MAIN", vec![ModuleSpec::All], vec![import("M59")]);
+        registry.register(
+            "M2",
+            vec![ModuleSpec::All],
+            vec![import("MAIN"), import("M0")],
+        );
+
+        let main = registry.main_module_id();
+        for module in [last, main] {
+            assert!(registry.is_construct_visible(module, first, "deftemplate", "reading"));
+            assert!(!registry.is_construct_visible(module, hidden, "deftemplate", "reading"));
+        }
+        assert!(registry.is_construct_visible(hidden, first, "deftemplate", "reading"));
+        assert!(!registry.is_construct_visible(first, last, "deftemplate", "reading"));
     }
 
     #[test]

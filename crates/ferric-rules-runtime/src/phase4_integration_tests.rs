@@ -2316,13 +2316,14 @@ fn focus_changes_execution_order() {
     // This mirrors the structure of the phase3_defmodule fixture which is known to work.
     let mut engine = new_utf8_engine();
     let source = r#"
+(defmodule MAIN (export ?ALL))
 (defrule MAIN::kick
     (go)
     =>
     (assert (reading))
     (focus SENSOR)
     (printout t "setup" crlf))
-(defmodule SENSOR (export ?ALL))
+(defmodule SENSOR (import MAIN ?ALL))
 (defrule SENSOR::sense (reading) => (printout t "sensed" crlf))
 (deffacts startup (go) (reading))
 "#;
@@ -2330,13 +2331,9 @@ fn focus_changes_execution_order() {
     engine.reset().expect("reset");
     run_to_completion(&mut engine);
     let output = engine.get_output("t").unwrap_or("");
-    // At least the MAIN::kick rule should fire (focus starts on MAIN).
-    // After focus SENSOR, SENSOR::sense fires for the second (reading) fact.
-    assert!(
-        output.contains("setup"),
-        "expected 'setup' in output, got: {output}, diagnostics: {:?}",
-        engine.action_diagnostics()
-    );
+    // SENSOR imports the relation of MAIN, so that one fact activates its rule. The
+    // `assert` finds it as a duplicate.
+    assert_eq!(output, "setup\nsensed\n");
 }
 
 // ===========================================================================

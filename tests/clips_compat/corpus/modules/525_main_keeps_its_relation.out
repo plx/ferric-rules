@@ -1,0 +1,8 @@
+2
+MAIN sees 2 3
+f-0     (initial-fact)
+f-1     (p (v 1))
+f-2     (q (v 1))
+f-3     (p 2)
+f-4     (q 3)
+For a total of 5 facts.

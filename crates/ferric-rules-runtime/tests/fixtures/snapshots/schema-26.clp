@@ -237,3 +237,23 @@
 (defrule fixture-wish-lost
   (fixture-wish ?x) (not (and (fixture-fair) (exists (fixture-chosen $? ?x $?))))
   => (printout t "lost " ?x crlf))
+
+; Two modules have a relation `fixture-own`, and a third imports that of the first. Their
+; rules have the same conditions, but each asks for the facts that its module sees.
+(defmodule FIXTURE-OWNER (export deftemplate fixture-tick fixture-own))
+(deffacts FIXTURE-OWNER::seed (fixture-own 5))
+(defrule FIXTURE-OWNER::see (declare (auto-focus TRUE))
+  (fixture-tick ?n) (fixture-own ?x)
+  (test (any-factp ((?own fixture-own)) (> (nth$ 1 ?own:implied) ?n)))
+  => (printout t "owner " ?n " " ?x crlf))
+(defmodule FIXTURE-IMPORTER (import FIXTURE-OWNER deftemplate ?ALL))
+(defrule FIXTURE-IMPORTER::see (declare (auto-focus TRUE))
+  (fixture-tick ?n) (fixture-own ?x)
+  (test (any-factp ((?own fixture-own)) (> (nth$ 1 ?own:implied) ?n)))
+  => (printout t "importer " ?n " " ?x crlf))
+(defmodule FIXTURE-OTHER (import FIXTURE-OWNER deftemplate fixture-tick))
+(deffacts FIXTURE-OTHER::seed (fixture-own 1))
+(defrule FIXTURE-OTHER::see (declare (auto-focus TRUE))
+  (fixture-tick ?n) (fixture-own ?x)
+  (test (any-factp ((?own fixture-own)) (> (nth$ 1 ?own:implied) ?n)))
+  => (printout t "other " ?n " " ?x crlf))

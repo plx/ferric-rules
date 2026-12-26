@@ -1,0 +1,16 @@
+C p c q c
+C p c q b
+(MAIN::initial-fact A::p A::q B::q C::p)
+f-1     (p a)
+f-2     (q a)
+f-3     (p b)
+For a total of 3 facts.
+f-1     (p a)
+f-3     (p b)
+f-4     (q b)
+f-6     (q c)
+For a total of 4 facts.
+f-4     (q b)
+f-5     (p c)
+f-6     (q c)
+For a total of 3 facts.

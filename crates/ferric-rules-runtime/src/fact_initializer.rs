@@ -579,14 +579,14 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<PreparedFact, LoadError> {
-        self.declare_implicit_template(name, module)
-            .map_err(LoadError::Compile)?;
         let relation = Relation {
             name: self
                 .symbol_table
                 .intern_symbol(name, self.config.string_encoding)
                 .map_err(|error| LoadError::Engine(error.into()))?,
-            module: ModuleId::MAIN,
+            module: self
+                .declare_implicit_template(name, module)
+                .map_err(LoadError::Compile)?,
         };
         let fields = self.prepare_fields(fields, module, allow_local_reads)?;
         Ok(PreparedFact::Ordered { relation, fields })

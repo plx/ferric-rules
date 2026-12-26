@@ -511,7 +511,7 @@ pub open spec fn accepting<V>(net: Net<V>, f: FactId, v: V) -> Set<nat> {
 /// Models `NetworkDrive::assert_fact` (crates/ferric-rules-core/src/rete.rs:1130)
 /// for a chain of joins without sequence patterns. `s.wm` already holds `f` (the
 /// engine inserts the fact into the `FactBase` first:
-/// crates/ferric-rules-runtime/src/engine.rs:686). The order among the pattern
+/// crates/ferric-rules-runtime/src/engine.rs:677). The order among the pattern
 /// nodes is a scheduler choice (any order is covered, including production's).
 pub open spec fn assert_fact<V>(net: Net<V>, sc: Sched, s: St<V>, f: FactId) -> St<V> {
     let ps = (sc.ord)(s.clock, accepting(net, f, s.wm[f]));
@@ -3029,7 +3029,7 @@ pub enum Op<V> {
 /// One engine operation. An assertion carries a fresh fact id (`FactBase`
 /// issues SlotMap keys; an id already present is treated as a no-op, which
 /// the engine never issues); retracting an absent id is rejected by the
-/// engine (`EngineError::FactNotFound`, engine.rs:1167-1189), modelled as a
+/// engine (`EngineError::FactNotFound`, engine.rs:1234-1256), modelled as a
 /// no-op.
 pub open spec fn step<V>(net: Net<V>, sc: Sched, s: St<V>, op: Op<V>) -> St<V> {
     match op {

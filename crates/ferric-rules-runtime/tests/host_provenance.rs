@@ -376,20 +376,21 @@ fn ordered_host_names_cannot_bypass_visible_or_qualified_templates() {
     let mut engine =
         Engine::with_rules("(defmodule PRIVATE) (deftemplate PRIVATE::item (slot value))").unwrap();
     engine.eval_str("(set-current-module PRIVATE)").unwrap();
-    for relation in ["item", "PRIVATE::item", "MAIN::item"] {
+    for relation in ["item", "PRIVATE::item"] {
         assert!(matches!(
             engine.assert_ordered(relation, 7_i64),
             Err(EngineError::InvalidHostValue(_))
         ));
     }
     engine.eval_str("(set-current-module MAIN)").unwrap();
-    for relation in ["PRIVATE::item", "MAIN::item"] {
-        assert!(matches!(
-            engine.assert_ordered(relation, 7_i64),
-            Err(EngineError::InvalidHostValue(_))
-        ));
-    }
+    assert!(matches!(
+        engine.assert_ordered("PRIVATE::item", 7_i64),
+        Err(EngineError::InvalidHostValue(_))
+    ));
     assert_eq!(engine.fact_count(), 0);
+    // MAIN does not see the deftemplate, so it can have a relation of that name.
+    engine.assert_ordered("MAIN::item", 7_i64).unwrap();
+    assert_eq!(engine.find_facts("item").unwrap().len(), 1);
 }
 
 #[test]

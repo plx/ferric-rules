@@ -2040,9 +2040,10 @@ mod tests {
         load_ok(
             &mut engine,
             r"
+            (defmodule MAIN (export ?ALL))
             (defrule kickoff (start) => (focus WORKER))
 
-            (defmodule WORKER (export ?ALL))
+            (defmodule WORKER (import MAIN ?ALL))
             (defrule process (job ?x) => (assert (done ?x)))
         ",
         );
@@ -2081,10 +2082,11 @@ mod tests {
         load_ok(
             &mut engine,
             r"
+            (defmodule MAIN (export ?ALL))
             (defrule step1 (start) => (assert (step1-done)) (focus HELPER))
             (defrule step3 (step2-done) => (assert (all-done)))
 
-            (defmodule HELPER (export ?ALL))
+            (defmodule HELPER (import MAIN ?ALL))
             (defrule step2 (step1-done) => (assert (step2-done)))
         ",
         );
@@ -2477,12 +2479,13 @@ mod tests {
         load_ok(
             &mut engine,
             r"
+            (defmodule MAIN (export ?ALL))
             (defrule init-chain (go) => (assert (phase-a)) (focus A))
 
-            (defmodule A (export ?ALL))
+            (defmodule A (import MAIN ?ALL) (export ?ALL))
             (defrule a-work (phase-a) => (assert (a-done)) (focus B))
 
-            (defmodule B (export ?ALL))
+            (defmodule B (import A ?ALL))
             (defrule b-work (a-done) => (assert (b-done)))
         ",
         );

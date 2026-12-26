@@ -276,7 +276,7 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
             let bytes = envelope(encode(&state, format).unwrap(), format).unwrap();
             assert!(
                 matches!(Engine::deserialize(&bytes, format),
-                Err(SerializationError::InvalidState(message)) if message.contains("dangling symbol")),
+                Err(SerializationError::InvalidState(message)) if message.contains("does not belong")),
                 "{format:?} {pool}: reject before installing dormant code"
             );
 
@@ -288,7 +288,7 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
             };
             relation.name = serde_json::from_value(forged).unwrap();
             assert!(matches!(invalid.serialize(format),
-                Err(SerializationError::InvalidState(message)) if message.contains("dangling symbol")));
+                Err(SerializationError::InvalidState(message)) if message.contains("does not belong")));
             assert!(invalid.get_output("t").unwrap_or_default().is_empty());
         }
 
@@ -296,7 +296,7 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
         state["registered_deffacts"][0]["facts"][0]["Ordered"]["relation"]["module"] = 9.into();
         let bytes = envelope(encode(&state, format).unwrap(), format).unwrap();
         assert!(matches!(Engine::deserialize(&bytes, format),
-            Err(SerializationError::InvalidState(message)) if message.contains("dangling module")));
+            Err(SerializationError::InvalidState(message)) if message.contains("does not belong")));
     }
 }
 

@@ -707,7 +707,10 @@ fn eval_assert(
                         .symbol_table
                         .intern_symbol(&pattern.name, ctx.engine.config.string_encoding)
                         .map_err(|error| failure(name, error.to_string(), span))?,
-                    module: ModuleId::MAIN,
+                    module: ctx
+                        .engine
+                        .declare_implicit_template(&pattern.name, ctx.current_module)
+                        .map_err(|error| failure(name, error, span))?,
                 };
                 with_active_fact(ctx, FactIdentity::Ordered(relation), |ctx| {
                     let fact = Fact::Ordered(OrderedFact {

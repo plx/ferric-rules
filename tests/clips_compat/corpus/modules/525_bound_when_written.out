@@ -1,0 +1,20 @@
+A has 4, B has 3
+A sees five
+A sees default
+A sees three
+A sees one
+B sees four
+B sees one
+B sees two
+f-2     (p one)
+f-4     (p three)
+f-5     (p default)
+f-6     (t (s ok))
+f-9     (p five)
+For a total of 5 facts.
+f-1     (go)
+f-3     (p two)
+f-6     (t (s ok))
+f-7     (p one)
+f-8     (p four)
+For a total of 5 facts.

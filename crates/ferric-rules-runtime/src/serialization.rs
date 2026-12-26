@@ -1216,6 +1216,7 @@ mod tests {
         ));
         assert!(failure.to_string().contains("reset the engine"));
         assert!(restored.find_facts("overflow").unwrap().is_empty());
+        assert!(!restored.declares_relation("overflow", ModuleId::MAIN));
         assert!(restored.get_fact(last).unwrap().is_some());
         // Existing duplicates require no new timestamp.
         restored.set_fact_duplication(false);
@@ -1892,6 +1893,9 @@ mod tests {
         // rejects this value before assertion, independently of persistence.
         let relation = main_relation(&mut engine, "broken");
         engine
+            .declare_implicit_template("broken", ModuleId::MAIN)
+            .unwrap();
+        engine
             .assert_fact_internal(Fact::Ordered(ferric_rules_core::OrderedFact {
                 relation,
                 fields: smallvec::smallvec![Value::String(ferric_rules_core::FerricString::Ascii(
@@ -1908,6 +1912,9 @@ mod tests {
             value = Value::Multifield(Box::new(vec![value].into_iter().collect()));
         }
         let relation = main_relation(&mut engine, "deep");
+        engine
+            .declare_implicit_template("deep", ModuleId::MAIN)
+            .unwrap();
         engine
             .assert_fact_internal(Fact::Ordered(ferric_rules_core::OrderedFact {
                 relation,
@@ -3697,6 +3704,185 @@ mod tests {
             restored.run(RunLimit::Unlimited).unwrap();
             assert_eq!(restored.get_output("t"), Some("none above 2\n"));
         }
+    }
+
+    #[test]
+    fn committed_snapshot_keeps_the_relations_of_modules_apart() {
+        // CLIPS 6.30 prints the same. The conditions of the rules differ only in the
+        // relation that `fixture-own` means in their modules.
+        let bytes = include_bytes!("../tests/fixtures/snapshots/schema-26.cbor");
+        for &format in SerializationFormat::ALL {
+            let resume = |engine: &Engine| {
+                let bytes = engine.serialize(format).unwrap();
+                let mut restored = Engine::deserialize(&bytes, format).unwrap();
+                restored.clear_output_channel("t");
+                restored
+            };
+            let engine = Engine::deserialize(bytes, SerializationFormat::Cbor).unwrap();
+            let mut engine = resume(&engine);
+            engine.run(RunLimit::Unlimited).unwrap();
+            let tick = "FIXTURE-OWNER::fixture-tick";
+            engine.assert_ordered(tick, 3_i64).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(engine.get_output("t"), Some("owner 3 5\nimporter 3 5\n"));
+
+            let mut engine = resume(&engine);
+            engine.assert_ordered(tick, 0_i64).unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(
+                engine.get_output("t"),
+                Some("owner 0 5\nimporter 0 5\nother 0 1\n")
+            );
+
+            engine.clear_output_channel("t");
+            engine
+                .load_str(
+                    "(defrule FIXTURE-OTHER::late
+                       (fixture-tick ?n)
+                       (test (any-factp ((?own fixture-own)) (> (nth$ 1 ?own:implied) ?n)))
+                       => (printout t \"late \" ?n crlf))",
+                )
+                .unwrap();
+            engine.set_focus("FIXTURE-OTHER").unwrap();
+            engine.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(engine.get_output("t"), Some("late 0\n"));
+
+            assert_eq!(integer_rows(&engine, "fixture-own"), [[1], [5]]);
+            assert_eq!(integer_rows(&engine, "FIXTURE-OTHER::fixture-own"), [[1]]);
+            assert!(engine.action_diagnostics().is_empty());
+        }
+    }
+
+    /// Forge a snapshot of three modules, and expect an error that contains `expected`.
+    fn reject_forged_relation(
+        forged: &str,
+        expected: &str,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) {
+        // MAIN = 0, A = 1, B = 2 and C = 3. A and C have a relation and B a deftemplate
+        // `item`.
+        let engine = Engine::with_rules(
+            "(defmodule A) (deffacts A::seed (item 1))
+             (defrule A::see (other) (test (any-factp ((?f item)) TRUE)) =>)
+             (defmodule B) (deftemplate B::item (slot x)) (deffacts B::seed (own 1))
+             (defmodule C) (deffacts C::seed (item 1))",
+        )
+        .unwrap();
+        assert!(alter_state(&engine, |_| {}).is_ok());
+        let result = alter_state(&engine, change);
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains(expected)),
+            "{forged}: {:?}",
+            result.err()
+        );
+    }
+
+    #[test]
+    fn snapshots_reject_facts_of_relations_that_their_modules_do_not_have() {
+        for (forged, module) in [
+            ("a fact of a relation that no module declares", 0),
+            (
+                "a fact of a relation that is a deftemplate in its module",
+                2,
+            ),
+            ("a fact of a relation of a missing module", 9),
+        ] {
+            // Change the module of the only fact of A.
+            reject_forged_relation(forged, "does not belong", |state| {
+                let facts = &mut state["fact_base"];
+                for slot in facts["facts"].as_array_mut().unwrap() {
+                    if let Some(owner) = slot.pointer_mut("/value/fact/Ordered/relation/module") {
+                        if *owner == 1 {
+                            *owner = module.into();
+                        }
+                    }
+                }
+                for entry in facts["by_relation"].as_array_mut().unwrap() {
+                    if entry[0]["module"] == 1 {
+                        entry[0]["module"] = module.into();
+                    }
+                }
+            });
+        }
+        for (forged, module, expected) in [
+            (
+                "a deffacts with a relation that is a deftemplate",
+                2,
+                "does not belong",
+            ),
+            (
+                "a deffacts with a relation that its module does not see",
+                3,
+                "does not see",
+            ),
+        ] {
+            reject_forged_relation(forged, expected, |state| {
+                let fact = &mut state["registered_deffacts"][0]["facts"][0];
+                fact["Ordered"]["relation"]["module"] = module.into();
+            });
+        }
+        reject_forged_relation("a relation without an owner", "does not belong", |state| {
+            let declared = state["template_declarations"].as_array_mut().unwrap();
+            declared.retain(|it| it[1] != "own");
+        });
+    }
+
+    #[test]
+    fn snapshots_reject_patterns_and_queries_of_relations_that_their_modules_do_not_have() {
+        fn change_each(value: &mut serde_json::Value, change: fn(&mut serde_json::Value)) {
+            change(value);
+            match value {
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        change_each(item, change);
+                    }
+                }
+                serde_json::Value::Object(fields) => {
+                    for field in fields.values_mut() {
+                        change_each(field, change);
+                    }
+                }
+                _ => {}
+            }
+        }
+        reject_forged_relation("a pattern", "does not belong", |state| {
+            change_each(state, |it| {
+                if let Some(relation) = it.get_mut("OrderedRelation") {
+                    relation["module"] = 0.into();
+                }
+            });
+        });
+        reject_forged_relation("a query", "does not belong", |state| {
+            change_each(state, |it| {
+                // The stored form of `ExpressionToken::Relation`.
+                if it.as_array().is_some_and(|it| it.len() == 3 && it[0] == 14) {
+                    it[2] = 0.into();
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn snapshots_reject_an_initial_fact_of_another_module() {
+        // A has an ordinary relation `initial-fact` with a fact like the protected one.
+        let mut engine = Engine::with_rules("(defmodule A)").unwrap();
+        engine.assert_ordered("A::initial-fact", ()).unwrap();
+        let result = alter_state(&engine, |state| {
+            let facts = state["fact_base"]["facts"].as_array().unwrap();
+            let own = facts.iter().find_map(|slot| {
+                let entry = &slot["value"];
+                let of_a = entry["fact"]["Ordered"]["relation"]["module"] == 1;
+                of_a.then(|| entry["id"].clone())
+            });
+            state["initial_fact_id"] = own.unwrap();
+        });
+        assert!(
+            matches!(&result, Err(SerializationError::InvalidState(message))
+                if message.contains("invalid initial-fact identity")),
+            "{:?}",
+            result.err()
+        );
     }
 
     #[test]

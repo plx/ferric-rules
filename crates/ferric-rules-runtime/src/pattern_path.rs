@@ -24,6 +24,7 @@ use crate::engine::Engine;
 use crate::loader::LoadError;
 use crate::matching::{function_name, global_name};
 use crate::modules::ModuleId;
+use crate::query_targets::QueryReference;
 
 /// One slot of a pattern. An ordered pattern is a single multifield slot.
 pub(crate) struct PatternSlot<'a> {
@@ -664,10 +665,10 @@ impl<'e> PathBuilder<'e> {
             Some((name, reference.ok()?))
         });
         let token = match named {
-            Some((_, Some(id))) => ExpressionToken::Template(id),
-            Some((name, None)) => ExpressionToken::Relation(Relation {
+            Some((_, QueryReference::Template(id))) => ExpressionToken::Template(id),
+            Some((name, QueryReference::Ordered(module))) => ExpressionToken::Relation(Relation {
                 name: self.symbol(name)?,
-                module: ModuleId::MAIN,
+                module,
             }),
             None => return self.expression(restriction),
         };
