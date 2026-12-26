@@ -81,7 +81,7 @@ fn rejected_spelling_and_distinct_qualified_templates_remain_persistable() {
 fn programs_and_messages_give_the_plain_name() {
     for spelling in ["t", "A::t"] {
         let mut engine = Engine::with_rules(&format!(
-            "(defmodule A) (deftemplate {spelling} (slot x (type INTEGER)))
+            "(defmodule A) (deftemplate {spelling} (slot x (type INTEGER) (default ?NONE)))
              (deffacts A::d (t (x 1)))"
         ))
         .unwrap();
@@ -94,6 +94,7 @@ fn programs_and_messages_give_the_plain_name() {
             ("(fact-slot-value 1 y)", "in template `t`"),
             ("(modify 1 (y 1))", "in template `t`"),
             ("(modify 1 (x a))", "in template `t`"),
+            ("(assert (t))", "in template `t` requires a value"),
             (
                 "(deftemplate-slot-types A::t y)",
                 "corresponding deftemplate t.",
@@ -199,4 +200,31 @@ fn the_name_of_a_declaration_means_the_same_template_in_every_module() {
             ],
         );
     }
+}
+
+#[test]
+fn the_name_of_a_template_can_start_with_a_colon() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("facts.fct");
+    let mut engine = Engine::with_rules("(defmodule A) (deftemplate A:::t (slot x))").unwrap();
+    // The engine can be saved and restored.
+    #[cfg(feature = "serde")]
+    {
+        let format = ferric_rules_runtime::SerializationFormat::Cbor;
+        engine = Engine::deserialize(&engine.serialize(format).unwrap(), format).unwrap();
+    }
+    engine.set_focus("A").unwrap();
+    engine.eval_str("(assert (:t (x 1)))").unwrap();
+    engine
+        .eval_str(&format!(
+            "(printout t (get-deftemplate-list) (save-facts \"{}\" local :t))",
+            path.display()
+        ))
+        .unwrap();
+    assert_eq!(engine.get_output("t"), Some("(:t)TRUE"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "(:t (x 1))\n");
+    assert!(engine.assert_ordered(":t", 1_i64).is_err());
+    assert_eq!(owner_of(&mut engine, "A:::t").as_deref(), Some("A"));
+    // The name without the colon is free.
+    engine.assert_ordered("t", 1_i64).unwrap();
 }

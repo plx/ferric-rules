@@ -22426,6 +22426,16 @@
           "diagnostics": []
         }
       }
+    },
+    {
+      "path": "modules/525_template_name_with_a_colon.clp",
+      "level": "boundary",
+      "covers": [
+        "modules",
+        "deftemplate",
+        "qualified-names",
+        "get-deftemplate-list"
+      ]
     }
   ]
 }

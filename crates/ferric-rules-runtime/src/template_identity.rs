@@ -393,7 +393,7 @@ impl Engine {
     }
 
     pub(crate) fn declare_explicit_template(&mut self, raw: &str, module: ModuleId) {
-        let local = raw.rsplit("::").next().unwrap_or(raw);
+        let local = Self::template_ref_parts(raw).1;
         if let Some(owners) = self.template_declaration_owners.get_mut(local) {
             if owners.contains(&module) {
                 owners.retain(|owner| *owner != module);
@@ -452,10 +452,7 @@ impl Engine {
 
     /// Whether `module` has an explicit deftemplate `name` of its own.
     pub(crate) fn defines_template(&self, name: &str, module: ModuleId) -> bool {
-        self.template_local_ids.get(name).is_some_and(|ids| {
-            ids.iter()
-                .any(|id| self.template_modules.get(*id) == Some(&module))
-        })
+        self.template_defined_in(module, name).is_some()
     }
 
     /// Check that each relation of a fact, a pattern, a query of a pattern or a `deffacts`

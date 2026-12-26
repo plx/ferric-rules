@@ -3057,7 +3057,10 @@ impl Engine {
                 };
                 return Err(Self::compile_error_at(
                     &fact.span,
-                    &format!("slot `{name}` in template `{}` {reason}", template.name),
+                    &format!(
+                        "slot `{name}` in template `{}` {reason}",
+                        template.local_name()
+                    ),
                 ));
             }
         }

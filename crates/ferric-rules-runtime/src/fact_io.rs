@@ -176,10 +176,7 @@ impl<'a, F: Fn(ModuleId, &str) -> bool> FactFilter<'a, F> {
                             return false;
                         };
                         let owner = engine.template_modules.get(*id).copied();
-                        accepts(
-                            owner.unwrap_or(ModuleId::MAIN),
-                            template.name.rsplit("::").next().unwrap_or(&template.name),
-                        )
+                        accepts(owner.unwrap_or(ModuleId::MAIN), template.local_name())
                     })
             }
             Fact::Ordered(fact) => {
