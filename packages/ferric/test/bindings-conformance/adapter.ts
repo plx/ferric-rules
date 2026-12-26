@@ -15,8 +15,10 @@ import {
   FerricFactAddress,
   FerricFactNotFoundError,
   FerricInstanceName,
+  FerricModuleNotFoundError,
   FerricParseError,
   FerricResourceLimitError,
+  FerricRuntimeError,
   FerricSymbol,
   Format,
   HaltReason,
@@ -365,6 +367,40 @@ function factLifecycle(): unknown {
   }
 }
 
+/** Assert and look up relations by name in a program with several modules. */
+function factRelationModules(): unknown {
+  const engine = Engine.fromSource(fixture("relation-modules.clp"));
+  try {
+    let relation: string | undefined;
+    const asserted: Record<string, string> = {};
+    for (const name of [
+      "item", "A::item", "fresh", "B::fresh",
+      "A::shared", "MAIN::shared", "MAIN::record", "NONE::item",
+    ]) {
+      try {
+        const id = engine.assertFact(name, 7);
+        if (name === "A::item") relation = engine.getFact(id)?.relation;
+        asserted[name] = "accepted";
+      } catch (error) {
+        if (error instanceof FerricModuleNotFoundError) asserted[name] = "not_found";
+        else if (error instanceof FerricRuntimeError) asserted[name] = "invalid";
+        else asserted[name] = "other_error";
+      }
+    }
+    const found: Record<string, number> = {};
+    for (const name of [
+      "item", "A::item", "B::item", "MAIN::item",
+      "A::shared", "fresh", "MAIN::fresh", "NONE::item",
+    ]) {
+      found[name] = engine.findFacts(name).length;
+    }
+    engine.run();
+    return { asserted, found, output: engine.getOutput("t"), relation };
+  } finally {
+    engine.close();
+  }
+}
+
 function reason(value: HaltReason): string {
   switch (value) {
     case HaltReason.AgendaEmpty:
@@ -604,6 +640,8 @@ async function runCase(caseId: string): Promise<unknown> {
       return configurationSplitAttemptLimit();
     case "fact.lifecycle":
       return factLifecycle();
+    case "fact.relation-modules":
+      return factRelationModules();
     case "execution.run-limits":
       return executionRunLimits();
     case "execution.step":

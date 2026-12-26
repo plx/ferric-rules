@@ -1,0 +1,10 @@
+; A and B each have a relation `item`; `shared` belongs to MAIN, and A imports it.
+(defmodule MAIN (export deftemplate shared))
+(deftemplate MAIN::record (slot value))
+(defrule MAIN::start (shared ?) => (focus A B))
+(defmodule A (import MAIN deftemplate shared))
+(deffacts A::seed (item a))
+(defrule A::report (item ?x) => (printout t "A " ?x crlf))
+(defmodule B)
+(deffacts B::seed (item b))
+(defrule B::report (item ?x) => (printout t "B " ?x crlf))

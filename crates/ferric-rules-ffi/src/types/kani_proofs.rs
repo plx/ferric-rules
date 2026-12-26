@@ -2137,7 +2137,7 @@ fn detached_engine<'a>() -> &'a mut Engine {
 /// `ferric_to_value` for one value whose pointers are null: is it accepted at
 /// nesting `depth`? Integers and floats are; an empty multifield is iff
 /// `depth` is below `HOST_VALUE_MAX_DEPTH` (host.rs:15 "Maximum host
-/// multifield nesting"; the top-level field is depth 0, engine.rs:1662);
+/// multifield nesting"; the top-level field is depth 0, engine.rs:1677);
 /// unknown tags (types.rs:476-478), Void ("void cannot be stored in a
 /// fact"), ExternalAddress (docs/compatibility.md: "Engine assertion and
 /// value-conversion APIs reject `ExternalAddress`"), FactAddress (output
@@ -2191,7 +2191,7 @@ fn forget_host_number(host: HostValue) {
 }
 
 /// `ferric_to_value` (C value -> engine value; the structured assertion APIs
-/// call it, engine.rs:1662 and :2602) on one value with tag `TAG`, any
+/// call it, engine.rs:1677 and :2617) on one value with tag `TAG`, any
 /// payload, null pointers, multifield length `mf_len` (`None`: any), any value
 /// budget and any depth: the discriminant is validated without UB and the
 /// result matches `spec_ferric_to_value_ok`; a zero budget is rejected ("too

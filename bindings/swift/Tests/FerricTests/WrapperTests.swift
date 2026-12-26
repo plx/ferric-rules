@@ -112,6 +112,38 @@ struct WrapperTests {
   }
 
   @Test
+  func relationNamesSayWhichModule() async throws {
+    let engine = try await Engine.create()
+    try await engine.load(
+      """
+      (defmodule A) (deffacts A::seed (item 0))
+      (defmodule B) (deffacts B::seed (item 0))
+      """
+    )
+    try await engine.reset()
+    for (name, expected, text) in [
+      ("item", Int32(9), "use a qualified name such as `A::item`"),
+      ("NONE::item", 3, "module not found: NONE"),
+    ] {
+      do {
+        _ = try await engine.assertFact(name, fields: [.integer(7)])
+        Issue.record("\(name) was accepted")
+      } catch EngineError.native(let code, let message) {
+        #expect(code == expected)
+        #expect(message.contains(text), "\(message)")
+      }
+    }
+    let id = try await engine.assertFact("A::item", fields: [.integer(7)])
+    #expect(try await engine.findFacts(relation: "A::item").contains(
+      .ordered(id: id, relation: "item", fields: [.integer(7)])
+    ))
+    for (name, count) in [("item", 3), ("A::item", 2), ("B::item", 1), ("NONE::item", 0)] {
+      #expect(try await engine.findFacts(relation: name).count == count, "\(name)")
+    }
+    try await engine.close()
+  }
+
+  @Test
   func stepReportsAllStatusesAndOwnsActionFailures() async throws {
     let engine = try await Engine.create()
     #expect(try await engine.agendaCount == 0)

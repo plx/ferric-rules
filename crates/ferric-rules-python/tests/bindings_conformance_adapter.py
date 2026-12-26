@@ -336,6 +336,53 @@ def fact_lifecycle() -> Any:
         engine.close()
 
 
+def fact_relation_modules() -> Any:
+    """Assert and look up relations by name in a program with several modules."""
+    with ferric.Engine.from_source(fixture("relation-modules.clp")) as engine:
+        relation = None
+        asserted = {}
+        for name in (
+            "item",
+            "A::item",
+            "fresh",
+            "B::fresh",
+            "A::shared",
+            "MAIN::shared",
+            "MAIN::record",
+            "NONE::item",
+        ):
+            try:
+                fact_id = engine.assert_fact(name, 7)
+            except ferric.FerricModuleNotFoundError:
+                asserted[name] = "not_found"
+            except ferric.FerricRuntimeError:
+                asserted[name] = "invalid"
+            else:
+                asserted[name] = "accepted"
+                if name == "A::item":
+                    relation = engine.get_fact(fact_id).relation
+        found = {
+            name: len(engine.find_facts(name))
+            for name in (
+                "item",
+                "A::item",
+                "B::item",
+                "MAIN::item",
+                "A::shared",
+                "fresh",
+                "MAIN::fresh",
+                "NONE::item",
+            )
+        }
+        engine.run()
+        return {
+            "asserted": asserted,
+            "found": found,
+            "output": engine.get_output("t"),
+            "relation": relation,
+        }
+
+
 def reason(value: ferric.HaltReason) -> str:
     if value == ferric.HaltReason.AGENDA_EMPTY:
         return "agenda_empty"
@@ -509,6 +556,8 @@ def run_case(case_id: str) -> Any:
         return configuration_split_attempt_limit()
     if case_id == "fact.lifecycle":
         return fact_lifecycle()
+    if case_id == "fact.relation-modules":
+        return fact_relation_modules()
     if case_id == "execution.run-limits":
         return execution_run_limits()
     if case_id == "execution.step":

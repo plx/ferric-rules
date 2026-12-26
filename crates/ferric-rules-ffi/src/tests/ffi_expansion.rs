@@ -28,12 +28,12 @@ use crate::engine::{
     ferric_engine_find_fact_ids, ferric_engine_focus_stack_depth, ferric_engine_focus_stack_entry,
     ferric_engine_free, ferric_engine_get_fact_relation, ferric_engine_get_fact_template_name,
     ferric_engine_get_fact_type, ferric_engine_get_focus, ferric_engine_halt,
-    ferric_engine_is_halted, ferric_engine_load_string, ferric_engine_module_count,
-    ferric_engine_module_name, ferric_engine_new, ferric_engine_new_with_source,
-    ferric_engine_new_with_source_config, ferric_engine_push_input, ferric_engine_reset,
-    ferric_engine_rule_count, ferric_engine_rule_info, ferric_engine_run, ferric_engine_run_ex,
-    ferric_engine_template_count, ferric_engine_template_name, ferric_engine_template_slot_count,
-    ferric_engine_template_slot_name,
+    ferric_engine_is_halted, ferric_engine_last_error, ferric_engine_load_string,
+    ferric_engine_module_count, ferric_engine_module_name, ferric_engine_new,
+    ferric_engine_new_with_source, ferric_engine_new_with_source_config, ferric_engine_push_input,
+    ferric_engine_reset, ferric_engine_rule_count, ferric_engine_rule_info, ferric_engine_run,
+    ferric_engine_run_ex, ferric_engine_template_count, ferric_engine_template_name,
+    ferric_engine_template_slot_count, ferric_engine_template_slot_name,
 };
 use crate::error::FerricError;
 use crate::types::{
@@ -710,6 +710,72 @@ fn assert_ordered_null_out_fact_id() {
             FerricError::Ok
         );
         assert_eq!(count, 1, "fact must exist even when out_fact_id was null");
+
+        ferric_engine_free(engine);
+    }
+}
+
+#[test]
+fn relation_names_say_which_module() {
+    unsafe {
+        let source = CString::new(
+            "(defmodule A) (deffacts A::seed (item 0)) (defmodule B) (deffacts B::seed (item 0))",
+        )
+        .unwrap();
+        let engine = ferric_engine_new_with_source(source.as_ptr());
+        assert!(!engine.is_null());
+        let field = ferric_value_integer(7);
+        let assert_named = |name: &str, id: &mut u64| {
+            let name = CString::new(name).unwrap();
+            ferric_engine_assert_ordered(engine, name.as_ptr(), &field, 1, id)
+        };
+        let last_error = || {
+            CStr::from_ptr(ferric_engine_last_error(engine))
+                .to_str()
+                .unwrap()
+        };
+        let find = |name: &str| {
+            let name = CString::new(name).unwrap();
+            let mut ids = [0_u64; 4];
+            let mut count = 0;
+            assert_eq!(
+                ferric_engine_find_fact_ids(
+                    engine,
+                    name.as_ptr(),
+                    ids.as_mut_ptr(),
+                    ids.len(),
+                    &mut count
+                ),
+                FerricError::Ok
+            );
+            ids[..count].to_vec()
+        };
+
+        let mut id = 0;
+        assert_eq!(assert_named("item", &mut id), FerricError::InvalidArgument);
+        assert_eq!(
+            last_error(),
+            "invalid host value: relation `item` belongs to modules `A` and `B` and is not visible from module \
+             `MAIN`; use a qualified name such as `A::item`, or `MAIN::item` for a new relation"
+        );
+        assert_eq!(assert_named("NONE::item", &mut id), FerricError::NotFound);
+        assert_eq!(last_error(), "module not found: NONE");
+        assert_eq!(id, 0);
+
+        assert_eq!(assert_named("A::item", &mut id), FerricError::Ok);
+        assert_eq!(find("item").len(), 3);
+        assert_eq!(find("A::item").len(), 2);
+        assert!(find("A::item").contains(&id) && !find("B::item").contains(&id));
+        assert_eq!(find("B::item").len(), 1);
+        assert!(find("NONE::item").is_empty());
+
+        let mut name = [0; 16];
+        let mut length = 0;
+        assert_eq!(
+            ferric_engine_get_fact_relation(engine, id, name.as_mut_ptr(), name.len(), &mut length),
+            FerricError::Ok
+        );
+        assert_eq!(CStr::from_ptr(name.as_ptr()).to_str(), Ok("item"));
 
         ferric_engine_free(engine);
     }

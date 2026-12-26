@@ -99,7 +99,10 @@ names the relation `p` of module A, whichever module is current, and gives A a n
 it sees none. If A only imports one, the name is rejected; use the module that has it.
 These errors, and that for a malformed or empty name, are `EngineError::InvalidHostValue`.
 An unknown module is `EngineError::ModuleNotFound`. An assertion that is rejected for its
-name changes nothing.
+name changes nothing. The other bindings report the two errors as
+`FERRIC_ERROR_INVALID_ARGUMENT` and `FERRIC_ERROR_NOT_FOUND` (C, and as their codes 9 and 3
+in Swift), `ErrInvalidArgument` and `ErrNotFound` (Go), or `FerricRuntimeError` and
+`FerricModuleNotFoundError` (Node and Python).
 
 `reset` makes `MAIN` current, a load leaves its last module current, and focus calls and
 runs change the [current module](compatibility.md#current-module). So does an assertion

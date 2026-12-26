@@ -70,6 +70,12 @@ These rules also apply inside nested multifields and template slots. Owned
 returned values remain usable after closing their engine and can be asserted
 into another engine, which interns their symbol text in its own symbol table.
 
+In a program with several modules, `assert_fact("A::item")` names the relation `item` of
+module `A`; a plain name depends on the current module (see
+[host-api.md](https://github.com/plx/ferric-rules/blob/main/docs/host-api.md)).
+`find_facts("item")` reads the relations of that name in all modules, and
+`find_facts("A::item")` that of `A`.
+
 Fact IDs are opaque, engine-scoped unsigned 64-bit integers. Pass them back to
 the engine that returned them; IDs from another engine or before reset/restore
 do not identify live facts. Store application IDs in fact fields for persistence

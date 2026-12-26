@@ -740,6 +740,85 @@ static bool fact_lifecycle(void) {
     return true;
 }
 
+/* Assert and look up relations by name in a program with several modules. */
+static bool fact_relation_modules(void) {
+    static const char *const asserted[] = {"item",
+                                           "A::item",
+                                           "fresh",
+                                           "B::fresh",
+                                           "A::shared",
+                                           "MAIN::shared",
+                                           "MAIN::record",
+                                           "NONE::item"};
+    static const char *const found[] = {"item",
+                                        "A::item",
+                                        "B::item",
+                                        "MAIN::item",
+                                        "A::shared",
+                                        "fresh",
+                                        "MAIN::fresh",
+                                        "NONE::item"};
+    struct FerricEngine *engine = engine_from_fixture("relation-modules.clp");
+    struct FerricValue field = ferric_value_integer(7);
+    char relation[16];
+    uintptr_t relation_len = 0;
+    uint64_t item = 0;
+    uint64_t fired = 0;
+    const char *output;
+    size_t index;
+
+    if (engine == NULL) {
+        return false;
+    }
+    fputs("{\"asserted\":{", stdout);
+    for (index = 0; index < sizeof(asserted) / sizeof(asserted[0]); index++) {
+        uint64_t fact_id = 0;
+        const char *outcome;
+        switch (ferric_engine_assert_ordered(engine, asserted[index], &field, 1U, &fact_id)) {
+        case FERRIC_ERROR_OK:
+            outcome = "accepted";
+            break;
+        case FERRIC_ERROR_INVALID_ARGUMENT:
+            outcome = "invalid";
+            break;
+        case FERRIC_ERROR_NOT_FOUND:
+            outcome = "not_found";
+            break;
+        default:
+            outcome = "other_error";
+            break;
+        }
+        if (strcmp(asserted[index], "A::item") == 0) {
+            item = fact_id;
+        }
+        printf("%s\"%s\":\"%s\"", index == 0U ? "" : ",", asserted[index], outcome);
+    }
+    fputs("},\"found\":{", stdout);
+    for (index = 0; index < sizeof(found) / sizeof(found[0]); index++) {
+        uintptr_t count = 0;
+        if (ferric_engine_find_fact_ids(engine, found[index], NULL, 0U, &count) !=
+            FERRIC_ERROR_OK) {
+            ferric_engine_free(engine);
+            return false;
+        }
+        printf("%s\"%s\":%" PRIuPTR, index == 0U ? "" : ",", found[index], count);
+    }
+    if (ferric_engine_get_fact_relation(
+            engine, item, relation, sizeof(relation), &relation_len) != FERRIC_ERROR_OK ||
+        ferric_engine_run(engine, -1, &fired) != FERRIC_ERROR_OK ||
+        (output = ferric_engine_get_output(engine, "t")) == NULL) {
+        ferric_engine_free(engine);
+        return false;
+    }
+    fputs("},\"output\":", stdout);
+    print_json_string(output);
+    fputs(",\"relation\":", stdout);
+    print_json_string(relation);
+    putchar('}');
+    ferric_engine_free(engine);
+    return true;
+}
+
 static const char *halt_reason_name(enum FerricHaltReason reason) {
     switch (reason) {
     case FERRIC_HALT_REASON_AGENDA_EMPTY:
@@ -1017,6 +1096,9 @@ static bool run_case(const char *case_id) {
     }
     if (strcmp(case_id, "fact.lifecycle") == 0) {
         return fact_lifecycle();
+    }
+    if (strcmp(case_id, "fact.relation-modules") == 0) {
+        return fact_relation_modules();
     }
     if (strcmp(case_id, "execution.run-limits") == 0) {
         return execution_run_limits();

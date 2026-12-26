@@ -7,6 +7,8 @@ import * as assert from "node:assert/strict";
 import {
   EnginePool,
   FerricFactAddress,
+  FerricModuleNotFoundError,
+  FerricRuntimeError,
   FerricSymbol,
   HaltReason,
 } from "../../../helpers/ferric";
@@ -135,6 +137,33 @@ test("B-012 fact addresses in EnginePool results are FerricFactAddress values", 
       pool.evaluate("test", { facts: [{ kind: "ordered", relation: "copy", fields: [address] }] }),
       /fact addresses are output only/,
     );
+  } finally {
+    await pool.close();
+  }
+});
+
+test("B-014 EnginePool.evaluate relation names say which module", async () => {
+  const pool = await EnginePool.create(
+    [{
+      name: "test",
+      source: `
+        (defrule MAIN::start => (focus A B))
+        (defmodule A) (defrule A::r (item ?x) => (printout t "A " ?x crlf))
+        (defmodule B) (defrule B::r (item ?x) => (printout t "B " ?x crlf))
+      `,
+    }],
+    { threads: 1 },
+  );
+  const evaluate = (...relations: string[]) =>
+    pool.evaluate("test", {
+      facts: relations.map((relation) => ({ kind: "ordered", relation, fields: [7] })),
+    });
+  try {
+    await assert.rejects(evaluate("item"), FerricRuntimeError);
+    await assert.rejects(evaluate("NONE::item"), FerricModuleNotFoundError);
+    const { facts, output } = await evaluate("A::item", "MAIN::item");
+    assert.deepStrictEqual(facts.map((fact) => fact.relation), ["item", "item"]);
+    assert.strictEqual(output["stdout"], "A 7\n");
   } finally {
     await pool.close();
   }

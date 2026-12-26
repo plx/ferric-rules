@@ -10,6 +10,7 @@ import {
   Engine,
   FerricFactAddress,
   FerricInstanceName,
+  FerricModuleNotFoundError,
   FerricRuntimeError,
   FerricSymbol,
   HaltReason,
@@ -357,6 +358,29 @@ test("B-013 JSON of facts and multifields keeps symbols apart from strings", () 
     );
     assert.ok(copy.fields![0] instanceof FerricSymbol);
     assert.ok(copy.fields![3] instanceof FerricInstanceName);
+  } finally {
+    e.close();
+  }
+});
+
+test("B-014 relation names say which module", () => {
+  const e = Engine.fromSource(`
+    (defmodule A) (deffacts A::seed (item 0))
+    (defmodule B) (deffacts B::seed (item 0))
+  `);
+  try {
+    assert.throws(() => e.assertFact("item", 7), (error: unknown) => {
+      assert.ok(error instanceof FerricRuntimeError);
+      assert.match(error.message, /use a qualified name such as `A::item`/);
+      return true;
+    });
+    assert.throws(() => e.assertFact("NONE::item", 7), FerricModuleNotFoundError);
+    const id = e.assertFact("A::item", 7);
+    assert.strictEqual(e.getFact(id)!.relation, "item");
+    assert.strictEqual(e.findFacts("item").length, 3);
+    assert.strictEqual(e.findFacts("A::item").length, 2);
+    assert.strictEqual(e.findFacts("B::item").length, 1);
+    assert.deepStrictEqual(e.findFacts("NONE::item"), []);
   } finally {
     e.close();
   }

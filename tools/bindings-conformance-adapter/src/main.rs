@@ -621,6 +621,65 @@ fn high_fact_id() -> Result<JsonValue, String> {
     Ok(json!({"roundtrip": roundtrip}))
 }
 
+/// Assert and look up relations by name in a program with several modules.
+fn fact_relation_modules() -> Result<JsonValue, String> {
+    let mut engine = new_with_fixture("relation-modules.clp")?;
+    let mut asserted = serde_json::Map::new();
+    let mut item = None;
+    for name in [
+        "item",
+        "A::item",
+        "fresh",
+        "B::fresh",
+        "A::shared",
+        "MAIN::shared",
+        "MAIN::record",
+        "NONE::item",
+    ] {
+        let result = engine.assert_ordered(name, vec![Value::Integer(7)]);
+        let outcome = match &result {
+            Ok(_) => "accepted",
+            Err(EngineError::InvalidHostValue(_)) => "invalid",
+            Err(EngineError::ModuleNotFound(_)) => "not_found",
+            Err(_) => "other_error",
+        };
+        asserted.insert(name.to_owned(), json!(outcome));
+        if name == "A::item" {
+            item = result.ok();
+        }
+    }
+    let mut found = serde_json::Map::new();
+    for name in [
+        "item",
+        "A::item",
+        "B::item",
+        "MAIN::item",
+        "A::shared",
+        "fresh",
+        "MAIN::fresh",
+        "NONE::item",
+    ] {
+        let facts = engine.find_facts(name).map_err(|error| error.to_string())?;
+        found.insert(name.to_owned(), json!(facts.len()));
+    }
+    let item = item.ok_or_else(|| "`A::item` was not asserted".to_string())?;
+    let relation = match engine.get_fact(item).map_err(|error| error.to_string())? {
+        Some(Fact::Ordered(fact)) => engine
+            .resolve_core_symbol(fact.relation.name)
+            .map(str::to_owned),
+        _ => None,
+    };
+    engine
+        .run(RunLimit::Unlimited)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "asserted": asserted,
+        "found": found,
+        "output": engine.get_output("t"),
+        "relation": relation
+    }))
+}
+
 fn run_case(case_id: &str) -> Result<JsonValue, String> {
     if case_id.starts_with("value.") {
         return value_case(case_id);
@@ -635,6 +694,7 @@ fn run_case(case_id: &str) -> Result<JsonValue, String> {
         "configuration.partial-match-limit" => configuration_partial_match_limit(),
         "configuration.split-attempt-limit" => configuration_split_attempt_limit(),
         "fact.lifecycle" => fact_lifecycle(),
+        "fact.relation-modules" => fact_relation_modules(),
         "execution.run-limits" => execution_run_limits(),
         "execution.step" => execution_step(),
         "execution.halt" => execution_fixture("halt.clp").map(|(_, result)| result),
