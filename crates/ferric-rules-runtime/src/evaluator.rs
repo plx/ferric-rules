@@ -3348,7 +3348,7 @@ fn sexpr_atom_to_runtime(
 // ---------------------------------------------------------------------------
 
 /// Convert a `LiteralKind` to a runtime `Value`.
-fn literal_to_value(
+pub(crate) fn literal_to_value(
     lit: &ferric_rules_parser::LiteralKind,
     symbol_table: &mut SymbolTable,
     config: &EngineConfig,

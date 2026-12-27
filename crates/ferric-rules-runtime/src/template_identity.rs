@@ -186,7 +186,7 @@ impl Engine {
             || self
                 .registered_deffacts
                 .iter()
-                .flat_map(|seed| &seed.facts)
+                .flat_map(|seed| seed.facts.iter())
                 .any(|fact| matches!(fact, PreparedFact::Ordered { relation: it, .. } if *it == relation))
     }
 

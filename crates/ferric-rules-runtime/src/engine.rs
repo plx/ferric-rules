@@ -66,7 +66,9 @@ pub(crate) type RuleNameIndex = ModuleNameMap<SmallVec<[RuleId; 1]>>;
 pub(crate) struct RegisteredDeffacts {
     pub module: ModuleId,
     pub name: String,
-    pub facts: Vec<crate::fact_initializer::PreparedFact>,
+    /// A reset holds the definitions it started with while evaluating them
+    /// against the mutable engine. Share their immutable expression trees.
+    pub facts: Arc<Vec<crate::fact_initializer::PreparedFact>>,
 }
 
 /// A defglobal definition. Vector order is definition order; a redefinition
@@ -2048,10 +2050,10 @@ impl Engine {
                 module = Some(definition.module);
                 self.module_registry.set_current_module(definition.module);
             }
-            for initializer in definition.facts {
+            for initializer in definition.facts.iter() {
                 self.with_active_fact(initializer.identity(), |engine| {
                     let fact = engine
-                        .evaluate_prepared_fact(&initializer, definition.module)
+                        .evaluate_prepared_fact(initializer, definition.module)
                         .map_err(|reason| EngineError::FactInitialization {
                             definition: definition.name.clone(),
                             reason,
