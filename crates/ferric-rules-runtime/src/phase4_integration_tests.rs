@@ -566,6 +566,45 @@ fn rhs_bind_can_rebind_local_variable() {
 }
 
 #[test]
+fn rhs_integer_expressions_keep_wrapping_and_local_shadowing() {
+    let mut engine = new_utf8_engine();
+    load_ok(
+        &mut engine,
+        r#"(deffacts seed (number 7))
+           (defrule compute (number ?x) =>
+               (bind ?y 9223372036854775807)
+               (bind ?y (+ ?y 1))
+               (bind ?z (- ?y 1))
+               (bind ?x (* ?x 2))
+               (bind ?total (+ ?x (* ?x 3)))
+               (printout t ?y "|" ?z "|" ?total))"#,
+    );
+    engine.reset().unwrap();
+    run_to_completion(&mut engine);
+    assert_eq!(
+        engine.get_output("t"),
+        Some("-9223372036854775808|9223372036854775807|56")
+    );
+}
+
+#[test]
+fn rhs_integer_fallback_keeps_float_and_nested_effects() {
+    let mut engine = new_utf8_engine();
+    load_ok(
+        &mut engine,
+        r#"(defrule compute =>
+               (bind ?n 3)
+               (bind ?half (+ ?n 0.5))
+               (bind ?next (+ ?n (bind ?n (+ ?n 1))))
+               (bind ?sum (+ ?next (+ ?n (* 2 3))))
+               (printout t ?half "|" ?n "|" ?next "|" ?sum))"#,
+    );
+    engine.reset().unwrap();
+    run_to_completion(&mut engine);
+    assert_eq!(engine.get_output("t"), Some("3.5|4|7|17"));
+}
+
+#[test]
 fn repeated_rhs_binds_read_current_values_and_preserve_nested_effects() {
     let mut engine = new_utf8_engine();
     load_ok(

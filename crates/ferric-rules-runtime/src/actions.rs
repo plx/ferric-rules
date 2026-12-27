@@ -179,6 +179,59 @@ impl ActionEvalEnv {
         Ok(value)
     }
 
+    /// Read a small integer expression without moving the RHS locals into a
+    /// callable frame. Only side-effect-free reads are allowed. On a miss the
+    /// evaluator must still see every operand in its original order.
+    fn integer_expression(
+        &self,
+        expr: &crate::evaluator::RuntimeExpr,
+        matched: &BindingSet,
+        names: &VarMap,
+        engine: &Engine,
+        levels: usize,
+    ) -> Option<i64> {
+        use crate::evaluator::RuntimeExpr;
+        let value: &Value = match expr {
+            RuntimeExpr::Literal(value) => value,
+            RuntimeExpr::BoundVar { name, .. } => {
+                let name = name.strip_prefix("$?").unwrap_or(name);
+                // As in ordinary_binding, lexical field indexes shadow locals.
+                let local = self
+                    .runtime_bindings
+                    .get(name)
+                    .filter(|_| !self.index_names.contains(name));
+                if let Some(local) = local {
+                    local
+                } else {
+                    let symbol = engine
+                        .symbol_table
+                        .find_symbol(name, engine.config.string_encoding)?;
+                    matched.get(names.lookup(symbol)?)?
+                }
+            }
+            RuntimeExpr::Call { name, args, .. } if levels > 0 => {
+                let [left, right] = args.as_slice() else {
+                    return None;
+                };
+                // The integer kernels in fold_arithmetic wrap at each step.
+                let operation = match name.as_str() {
+                    "+" => i64::wrapping_add,
+                    "-" => i64::wrapping_sub,
+                    "*" => i64::wrapping_mul,
+                    _ => return None,
+                };
+                let left = self.integer_expression(left, matched, names, engine, levels - 1)?;
+                let right = self.integer_expression(right, matched, names, engine, levels - 1)?;
+                return Some(operation(left, right));
+            }
+            _ => return None,
+        };
+        match value {
+            Value::Integer(value) => Some(*value),
+            _ => None,
+        }
+    }
+
     fn eval_even_if_halting(
         &mut self,
         matched: &BindingSet,
@@ -188,6 +241,26 @@ impl ActionEvalEnv {
     ) -> Result<Value, ActionError> {
         let merge = !self.runtime_bindings.is_empty()
             && !canonical_frame(matched, &rule_info.var_map, context.engine);
+        // At depth zero, two binary operations and their leaves always
+        // fit the expression depth limit. Preserve per-call tracing and
+        // let the evaluator handle aliases, conditions and nested calls.
+        if !cfg!(feature = "tracing")
+            && !merge
+            && self.allow_engine_effects
+            && !self.runtime_bindings.is_empty()
+            && context.engine.eval_depth_floor.1 == 0
+            && matches!(runtime_expr, crate::evaluator::RuntimeExpr::Call { .. })
+        {
+            if let Some(value) = self.integer_expression(
+                runtime_expr,
+                matched,
+                &rule_info.var_map,
+                context.engine,
+                2,
+            ) {
+                return Ok(Value::Integer(value));
+            }
+        }
         if merge {
             // Canonicalize activation aliases, but leave mutable RHS names in
             // CallableLocals alone: unbind must not resurrect a stale overlay.
