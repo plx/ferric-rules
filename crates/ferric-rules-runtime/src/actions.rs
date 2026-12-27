@@ -186,8 +186,9 @@ impl ActionEvalEnv {
         runtime_expr: &crate::evaluator::RuntimeExpr,
         context: &mut ActionExecutionContext<'_>,
     ) -> Result<Value, ActionError> {
-        let has_locals = !self.runtime_bindings.is_empty();
-        if has_locals {
+        let merge = !self.runtime_bindings.is_empty()
+            && !canonical_frame(matched, &rule_info.var_map, context.engine);
+        if merge {
             // Canonicalize activation aliases, but leave mutable RHS names in
             // CallableLocals alone: unbind must not resurrect a stale overlay.
             build_runtime_eval_bindings(
@@ -208,7 +209,7 @@ impl ActionEvalEnv {
         } else {
             crate::evaluator::CallableLocals::for_condition()
         };
-        let result = if has_locals {
+        let result = if merge {
             let (bindings, var_map) = &self.merged_frame;
             Self::eval_runtime_expr_with_bindings(
                 runtime_expr,
@@ -232,7 +233,9 @@ impl ActionEvalEnv {
                 .map_err(ActionError::from_action_evaluation)
         };
         (self.runtime_bindings, self.index_names) = locals.into_parts();
-        self.merged_frame.0.clear();
+        if merge {
+            self.merged_frame.0.clear();
+        }
         result
     }
 
@@ -710,7 +713,34 @@ fn seed_compact_fact_addresses(
 
 fn insert_runtime_binding(env: &mut RuntimeBindingEnv, name: &str, value: Value) {
     // Both spellings share one current value, including after an RHS bind.
-    env.insert(name.strip_prefix("$?").unwrap_or(name).to_string(), value);
+    let name = name.strip_prefix("$?").unwrap_or(name);
+    if let Some(previous) = env.get_mut(name) {
+        *previous = value;
+    } else {
+        env.insert(name.to_owned(), value);
+    }
+}
+
+/// Locals already live in `CallableLocals`. If every name is its own
+/// canonical symbol, the original frame gives exactly the same lookup as
+/// copying its bound entries into a new map. Keep the merge for multifield
+/// aliases and for symbols interned under another encoding.
+fn canonical_frame(matched: &BindingSet, names: &VarMap, engine: &Engine) -> bool {
+    let symbols = &engine.symbol_table;
+    (0..names.len()).all(|index| {
+        #[allow(clippy::cast_possible_truncation)] // VarMap limits IDs to u16.
+        let id = VarId(index as u16);
+        // A nested query or loop can add variables. An unbound name
+        // would have been omitted by the merge, leaving room for one more.
+        if matched.get(id).is_none() {
+            return false;
+        }
+        let symbol = names.name(id);
+        symbols.resolve_symbol_str(symbol).is_some_and(|name| {
+            !name.starts_with("$?")
+                && symbols.find_symbol(name, engine.config.string_encoding) == Some(symbol)
+        })
+    })
 }
 
 /// Build the frame that RHS expressions see while RHS locals exist, reusing
@@ -886,8 +916,22 @@ fn dispatch_action(
         },
         "bind" if !call.args.iter().any(is_expansion) => {
             if let [ActionExpr::Variable(name, _), value_expr] = call.args.as_slice() {
-                let value =
-                    eval_env.eval_expr(matched, rule_info, value_expr, context, collected_facts)?;
+                // The loader translates the whole call, including nested loop
+                // bodies. Evaluate just the value at the usual expression depth.
+                // A body whose translation was deferred still has its source.
+                let compiled = match runtime_call {
+                    Some(crate::evaluator::RuntimeExpr::Call {
+                        name: function,
+                        args,
+                        ..
+                    }) if function == "bind" => args.get(1),
+                    _ => None,
+                };
+                let value = if let Some(value) = compiled {
+                    eval_env.eval_runtime_expr(matched, rule_info, value, context)?
+                } else {
+                    eval_env.eval_expr(matched, rule_info, value_expr, context, collected_facts)?
+                };
                 insert_runtime_binding(&mut eval_env.runtime_bindings, name, value);
                 Ok(())
             } else {
