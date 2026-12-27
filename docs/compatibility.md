@@ -11,6 +11,10 @@ Exact CLIPS compatibility claims are limited to the reviewed differential
 policy cases and the granular corpus programs, and are qualified by the known
 gaps below.
 
+[Where CLIPS compatibility constrains optimization](compatibility-tradeoffs.md)
+examines possible future tradeoffs. The behavior documented here remains the
+current contract.
+
 ## Reviewed Compatibility Evidence
 
 The blocking pinned-CLIPS lane requires equivalent observations for every
