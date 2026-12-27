@@ -5,6 +5,8 @@
 //! never from recording an earlier engine result.
 #![allow(dead_code)]
 
+pub mod phases;
+
 use ferric_rules::core::{Fact, Value};
 use ferric_rules::runtime::{Engine, EngineConfig, FactHandle as FactId, HaltReason, RunLimit};
 

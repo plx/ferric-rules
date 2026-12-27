@@ -4,7 +4,8 @@ use std::fmt::Write as FmtWrite;
 
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use ferric_rules::core::{Fact, Value};
-use ferric_rules::runtime::{Engine, EngineConfig, RunLimit};
+use ferric_rules::runtime::{Engine, RunLimit};
+use support::phases::{self, prepare, GROUP_QUERY};
 
 /// Host-side template queries over the public fact inspection API. Each category
 /// requires a full scan; the workload reports both a count and a value sum.
@@ -21,13 +22,6 @@ fn generate_query_source(n_items: usize, n_categories: usize) -> String {
     }
     source.push_str(")\n");
     source
-}
-
-fn prepare(source: &str) -> Engine {
-    let mut engine = Engine::new(EngineConfig::utf8());
-    engine.load_str(source).unwrap();
-    engine.reset().unwrap();
-    engine
 }
 
 fn query_summaries(engine: &Engine, n_categories: usize) -> Vec<(usize, i64)> {
@@ -122,10 +116,22 @@ fn bench_rhs_queries(c: &mut Criterion) {
 /// selects 1% of 10,000 facts, one that rejects every pair of a product, and
 /// one over facts with long multislots.
 fn bench_expression_queries(c: &mut Criterion) {
-    let mut items = String::from("(deftemplate item (slot id) (slot group))\n(deffacts seed\n");
-    for i in 0..10_000 {
-        writeln!(items, "(item (id {i}) (group {}))", i % 100).unwrap();
-    }
+    let items = phases::grouped_items(10_000);
+    c.bench_function("expression_query_find_all_10k_first", |b| {
+        phases::check_traversals(&items);
+        b.iter_batched_ref(
+            || prepare(&items),
+            |engine| phases::traverse(engine, GROUP_QUERY),
+            BatchSize::PerIteration,
+        );
+    });
+    c.bench_function("expression_query_find_all_10k_repeat", |b| {
+        phases::check_traversals(&items);
+        let mut engine = prepare(&items);
+        assert_eq!(phases::traverse(&mut engine, GROUP_QUERY), 100);
+        b.iter(|| phases::traverse(&mut engine, GROUP_QUERY));
+    });
+
     let mut pairs =
         String::from("(deftemplate p (slot v))\n(deftemplate q (slot v))\n(deffacts seed\n");
     for i in 0..100 {
@@ -139,31 +145,16 @@ fn bench_expression_queries(c: &mut Criterion) {
         }
         wide.push_str("))\n");
     }
-    for (name, facts, query, expected) in [
-        (
-            "find_all_10k",
-            items,
-            "(length$ (find-all-facts ((?f item)) (= ?f:group ?n)))",
-            100,
-        ),
-        (
-            "any_product_100x100",
-            pairs,
-            "(if (any-factp ((?x p) (?y q)) (= ?x:v ?y:v)) then 1 else 0)",
-            0,
-        ),
-        (
-            "find_all_wide_1k",
-            wide,
-            "(length$ (find-all-facts ((?f row)) (< ?f:id ?n)))",
-            7,
-        ),
+    pairs.push_str(
+        ")\n(deffunction query (?n) (if (any-factp ((?x p) (?y q)) (= ?x:v ?y:v)) then 1 else 0))",
+    );
+    wide.push_str(")\n(deffunction query (?n) (length$ (find-all-facts ((?f row)) (< ?f:id ?n))))");
+    for (name, mut source, expected) in [
+        ("find_all_10k", items, 100),
+        ("any_product_100x100", pairs, 0),
+        ("find_all_wide_1k", wide, 7),
     ] {
-        let source = format!(
-            "{facts})
-            (deffunction query (?n) {query})
-            (defrule ask => (assert (answer (query 7))))"
-        );
+        source.push_str("\n(defrule ask => (assert (answer (query 7))))");
         c.bench_function(&format!("expression_query_{name}"), |b| {
             let mut engine = prepare(&source);
             support::verify_run(&mut engine, 1);
