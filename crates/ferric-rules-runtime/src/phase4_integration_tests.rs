@@ -3084,6 +3084,64 @@ fn loop_for_count_handles_zero_descending_and_negative_ranges() {
 }
 
 #[test]
+fn rejected_query_charges_each_prefix_and_shares_the_rule_budget() {
+    // Two outer facts, three inner facts, and the first alternative repeated:
+    // 4 outer visits + 12 inner visits, followed by one loop iteration.
+    for (function, action) in [
+        (
+            "do-for-all-facts",
+            "(do-for-all-facts ((?a p p) (?b q)) FALSE (assert (bad)))",
+        ),
+        (
+            "delayed-do-for-all-facts",
+            "(delayed-do-for-all-facts ((?a p p) (?b q)) FALSE (assert (bad)))",
+        ),
+        (
+            "find-all-facts",
+            "(bind ?found (find-all-facts ((?a p p) (?b q)) FALSE))",
+        ),
+        (
+            "any-factp",
+            "(if (any-factp ((?a p p) (?b q)) FALSE) then (assert (bad)))",
+        ),
+    ] {
+        let source = format!(
+            "(deftemplate q (slot id))
+             (deffacts seed (p 1) (p 2) (q (id 1)) (q (id 2)) (q (id 3)))
+             (defrule check => {action} (loop-for-count 1 (assert (done))))"
+        );
+        for budget in [1, 2, 15, 16, 17] {
+            let (engine, run) = run_with_action_loop_budget(&source, budget);
+            assert_no_fact_with_relation(&engine, "bad");
+            if budget == 17 {
+                assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+                assert_has_fact_with_relation(&engine, "done");
+            } else {
+                assert_eq!(run.halt_reason, crate::HaltReason::ActionError);
+                assert_no_fact_with_relation(&engine, "done");
+                let failed = if budget == 16 {
+                    "loop-for-count"
+                } else {
+                    function
+                };
+                assert_action_iteration_limit(&engine, failed, budget);
+            }
+        }
+    }
+}
+
+#[test]
+fn rejecting_the_first_tuple_does_not_skip_a_dynamic_predicate() {
+    let (engine, run) = run_with_action_loop_budget(
+        "(deftemplate row (slot id)) (deffacts data (row (id 1)) (row (id 2)))
+         (defrule check => (do-for-all-facts ((?x row)) (= ?x:id 2) (assert (found))))",
+        2,
+    );
+    assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+    assert_has_fact_with_relation(&engine, "found");
+}
+
+#[test]
 fn loop_for_count_accepts_exact_budget_and_rejects_budget_plus_one() {
     let exact_source = r#"
 (defrule exact

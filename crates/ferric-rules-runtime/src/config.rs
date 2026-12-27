@@ -256,6 +256,12 @@ impl EngineConfig {
     /// Consume one iteration, returning `false` when the active budget is
     /// exhausted.
     pub(crate) fn take_action_loop_iteration(&self) -> bool {
+        self.take_action_loop_iterations(1)
+    }
+
+    /// Charge a sequence of visits with no intervening effects. On failure
+    /// every available iteration was consumed before reaching the limit.
+    pub(crate) fn take_action_loop_iterations(&self, count: usize) -> bool {
         if !self.action_loop_budget_active.load(Ordering::Relaxed) {
             debug_assert!(false, "loop iteration consumed without an active budget");
             return false;
@@ -263,12 +269,9 @@ impl EngineConfig {
         let remaining = self
             .action_loop_iterations_remaining
             .load(Ordering::Relaxed);
-        let Some(next) = remaining.checked_sub(1) else {
-            return false;
-        };
         self.action_loop_iterations_remaining
-            .store(next, Ordering::Relaxed);
-        true
+            .store(remaining.saturating_sub(count), Ordering::Relaxed);
+        remaining >= count
     }
 }
 
