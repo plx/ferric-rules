@@ -3561,6 +3561,59 @@ fn delayed_do_for_all_facts_retracts_each_selected_fact_once() {
     assert_eq!(engine.get_output("t"), Some("3:FALSE\n"));
 }
 
+#[test]
+fn numeric_query_keeps_order_across_templates_and_compares_mixed_numbers() {
+    let (engine, run) = run_with_action_loop_budget(
+        r#"(deftemplate row (slot id))
+           (deftemplate other (slot ignored) (slot id))
+           (deffacts data (row (id 1)) (row (id 2.5)) (row (id 3))
+                          (other (ignored 0) (id 4)))
+           (deffunction above (?limit)
+               (find-all-facts ((?r row other row)) (> ?r:id ?limit)))
+           (defrule check =>
+               (progn$ (?f (above 2)) (printout t (fact-slot-value ?f id) "|")))"#,
+        12,
+    );
+    assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+    assert_eq!(engine.get_output("t"), Some("2.5|3|4|2.5|3|"));
+    assert!(engine.action_diagnostics().is_empty());
+}
+
+#[test]
+fn numeric_query_charges_prefixes_and_stops_at_first_match() {
+    let source = "(deftemplate p (slot id)) (deftemplate q (slot id))
+                  (deffacts data (p (id 1)) (p (id 2)) (q (id 3)) (q (id 2)))
+                  (defrule check =>
+                      (if (any-factp ((?x p) (?y q)) (= ?x:id ?y:id))
+                          then (assert (found))))";
+    let (engine, run) = run_with_action_loop_budget(source, 5);
+    assert_eq!(run.halt_reason, crate::HaltReason::ActionError);
+    assert_action_iteration_limit(&engine, "any-factp", 5);
+    let (engine, run) = run_with_action_loop_budget(source, 6);
+    assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+    assert_has_fact_with_relation(&engine, "found");
+}
+
+#[test]
+fn numeric_query_reports_a_late_type_error_only_if_visited() {
+    for (function, expected) in [
+        ("find-fact", crate::HaltReason::AgendaEmpty),
+        ("find-all-facts", crate::HaltReason::ActionError),
+    ] {
+        let source = format!(
+            "(deftemplate row (slot id))
+             (deffacts data (row (id 1)) (row (id 2)) (row (id bad)))
+             (defrule check => (bind ?found ({function} ((?r row)) (= ?r:id 2))))"
+        );
+        let (engine, run) = run_with_action_loop_budget(&source, 3);
+        assert_eq!(run.halt_reason, expected);
+        assert_eq!(
+            engine.action_diagnostics().is_empty(),
+            function == "find-fact"
+        );
+    }
+}
+
 /// `any-factp` evaluates existing template facts inside an `if` condition.
 #[test]
 fn any_factp_in_if_condition_reads_matching_facts() {
