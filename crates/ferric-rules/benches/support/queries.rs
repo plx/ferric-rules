@@ -1,5 +1,16 @@
 use std::fmt::Write as _;
 
+pub const GROUPS: [usize; 3] = [2, 10, 100];
+pub const COUNT_GROUP: &str = "(query 1)";
+pub const GROUP_ADDRESSES: &str = "(select-group 1)";
+
+pub fn selective_rows(n: usize, groups: usize) -> String {
+    let mut source = super::phases::items_by_group(n, groups);
+    source
+        .push_str("\n(deffunction select-group (?n) (find-all-facts ((?f item)) (= ?f:group ?n)))");
+    source
+}
+
 /// The same numeric scan with and without an escaping multifield.
 pub fn counted_rows() -> String {
     let mut source = super::phases::grouped_items(10_000);

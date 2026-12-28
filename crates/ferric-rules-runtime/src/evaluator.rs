@@ -1706,6 +1706,7 @@ fn eval_expanded_query(
 mod query_comparison_tests;
 #[cfg(test)]
 mod query_count_tests;
+pub(crate) mod query_index;
 mod query_product;
 
 /// Evidence for a pure numeric predicate on a resolved result query. The
@@ -1884,10 +1885,7 @@ fn run_fact_query(
     let mut field_count = 0_usize;
     let mut selected = Vec::new();
     let mut found = ferric_rules_core::Multifield::new();
-    let mut result = clips_false(
-        &mut ctx.engine.symbol_table,
-        ctx.engine.config.string_encoding,
-    );
+    let mut result = boolean(ctx, false);
     let mut comparison: Option<QueryComparison> = None;
     while let Some(visit) = cursor.advance(ctx.engine, name)? {
         let matches = if let Some(result) = comparison
@@ -1914,13 +1912,14 @@ fn run_fact_query(
                 }
                 Ok(result)
             })?;
-            if prepare && !matched && name == "any-factp" && !is_halted(ctx) {
-                if let Some(answer) = comparison
-                    .as_ref()
-                    .and_then(|comparison| comparison.probe_product(ctx.engine, cursor))
-                {
-                    ActionQueryCursor::charge_visits(ctx.engine, name, answer.visits)?;
-                    return Ok(boolean(ctx, answer.found));
+            if let Some(comparison) = &comparison {
+                if name == "find-all-facts" && !is_halted(ctx) {
+                    cursor.indexed = comparison.indexed_visits(ctx.engine, cursor);
+                } else if name == "any-factp" && !matched && !is_halted(ctx) {
+                    if let Some(answer) = comparison.probe_product(ctx.engine, cursor) {
+                        ActionQueryCursor::charge_visits(ctx.engine, name, answer.visits)?;
+                        return Ok(boolean(ctx, answer.found));
+                    }
                 }
             }
             matched
@@ -1936,12 +1935,7 @@ fn run_fact_query(
             continue;
         }
         match name {
-            "any-factp" => {
-                return Ok(clips_true(
-                    &mut ctx.engine.symbol_table,
-                    ctx.engine.config.string_encoding,
-                ));
-            }
+            "any-factp" => return Ok(boolean(ctx, true)),
             "find-all-facts" if matches!(operation, QueryOperation::CountFields) => {
                 // The result is flat. A successful tuple contributes one
                 // address for each member, including repeated alternatives.
@@ -1974,6 +1968,12 @@ fn run_fact_query(
             Ok(value) => result = value,
             Err(EvalError::BreakControl { .. }) => return Ok(break_value(ctx)),
             Err(error) => return Err(error),
+        }
+    }
+    if name == "find-all-facts" {
+        if let Some(comparison) = &comparison {
+            // Only one of the two result consumers is active.
+            comparison.remember_scan(ctx.engine, cursor, field_count + found.len());
         }
     }
     Ok(if matches!(operation, QueryOperation::CountFields) {

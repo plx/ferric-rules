@@ -118,6 +118,22 @@ fn probe(name: &str, source: &str, expected: usize, check: impl Fn(&Engine)) {
 }
 
 fn probe_query_storage() {
+    for (n, groups) in queries::GROUPS
+        .into_iter()
+        .map(|g| (10_000, g))
+        .chain([(32_768, 256), (32_769, 256)])
+    {
+        let mut engine = phases::prepare(&queries::selective_rows(n, groups));
+        for phase in ["first", "second", "repeat"] {
+            let (count, stats) = measure(|| phases::traverse(&mut engine, queries::COUNT_GROUP));
+            assert_eq!(
+                usize::try_from(count).unwrap(),
+                (1..n).step_by(groups).count()
+            );
+            assert!(engine.action_diagnostics().is_empty());
+            report(&format!("indexed_{n}_{groups}"), phase, stats);
+        }
+    }
     for (name, n, hit) in
         queries::equality_cases().chain([("second_outer_4097".into(), 4097, Some((1, 0)))])
     {

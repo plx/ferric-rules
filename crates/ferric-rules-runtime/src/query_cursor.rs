@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use ferric_rules_core::{Fact, FactAddress, FactBase, FactEntry, FactId, Timestamp};
 
+use crate::evaluator::query_index::IndexedVisits;
 use crate::evaluator::EvalError;
 use crate::query_targets::{QueryTarget, ResolvedQueryMember};
 use crate::Engine;
@@ -48,6 +49,10 @@ impl SelectedFact {
 
     fn address(self) -> FactAddress {
         FactAddress::new(self.id, self.epoch, self.timestamp, self.index)
+    }
+
+    pub(crate) fn still_last(self, engine: &Engine) -> bool {
+        self.live(engine).is_some() && engine.fact_base.fact_successor(self.id).is_none()
     }
 }
 
@@ -234,11 +239,21 @@ pub(crate) struct ActionQueryCursor {
     current: smallvec::SmallVec<[SelectedFact; 2]>,
     /// Already materialized prefix of `current`, reused across inner visits.
     addresses: QueryCandidate,
+    pub(crate) indexed: Option<IndexedVisits>,
     level: usize,
     finished: bool,
 }
 
 impl ActionQueryCursor {
+    /// An ordinary one-member scan leaves its last selection in place.
+    pub(crate) fn scanned_tail(&self) -> Option<SelectedFact> {
+        if self.finished && self.indexed.is_none() && self.single_template_domains(1) {
+            self.current.first().copied()
+        } else {
+            None
+        }
+    }
+
     /// Each member covers one complete template, with no repeated alternatives.
     pub(crate) fn single_template_domains(&self, arity: usize) -> bool {
         self.members.len() == arity
@@ -279,6 +294,7 @@ impl ActionQueryCursor {
             target_index: vec![0; members.len()],
             current: smallvec::SmallVec::new(),
             addresses: QueryCandidate::new(),
+            indexed: None,
             members,
             level: 0,
             finished,
@@ -354,12 +370,16 @@ impl ActionQueryCursor {
         let mut starts_outer = false;
         while !self.finished {
             let target = self.members[self.level].targets[self.target_index[self.level]];
-            let next = engine.retracted_facts.next(
-                self.level,
-                target,
-                engine.fact_epoch,
-                &engine.fact_base,
-            );
+            let next = if let Some(indexed) = &mut self.indexed {
+                indexed.next(engine, query_name)?
+            } else {
+                engine.retracted_facts.next(
+                    self.level,
+                    target,
+                    engine.fact_epoch,
+                    &engine.fact_base,
+                )
+            };
             // Charge traversal as well as predicates: mutation can empty an
             // inner set while many outer prefixes remain to be visited.
             if let Some((fact_id, timestamp)) = next {

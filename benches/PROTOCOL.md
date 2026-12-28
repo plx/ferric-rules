@@ -39,6 +39,10 @@ selectivities, including the first call and cold load.
 `audit-equality` extends `audit-queries` with a size sweep of existential
 equality joins, first, second and last tuple matches and two adjacent
 matches on opposite sides of the temporary table build.
+`audit-index` compares repeated equality lookups at three selectivities,
+including the second call, changing facts, query batches and full cold
+cycles. It also runs the original scans, address results, churn and
+unqueried lifecycle controls.
 
 The historical `audit-pilot` and `audit-decision` suites reproduce the
 [expression interpreter experiment](../docs/project-overview.md#expression-execution).

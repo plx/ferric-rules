@@ -65,6 +65,10 @@ Compare the same workload, compiler, target and features across fresh processes.
 - `equality_*` measures the first and repeated existential queries described
   below. The probe adds a case that first matches on the second outer row
   one row beyond the 4,096-row limit for the temporary map.
+- `indexed_N_G` measures the first, second and third calls to `(query 1)`
+  on N items in G groups. The 32,768 and 32,769 cases straddle the
+  retention limit. Compare the second and third calls to see the cost of
+  preparing the index on unchanged facts.
 - Engine creation is outside all other counters. Source generation, checking
   answers and printing reports are always outside. At startup a known allocation
   between two no-op samples checks that the counter works and clears between phases.
@@ -258,6 +262,27 @@ one call through `eval_str`, including any temporary table construction,
 lookup and destruction. Only the two `cold_*` cases include engine creation,
 load, reset and destruction. Repeated calls and a second reset must yield
 the expected 0 or 1 with an empty agenda, no output and no action diagnostics.
+
+`query_index` uses 10,000 items partitioned by integer group, as in the
+10k result query. The final number in each name is the number of groups.
+2, 10 and 100 groups give 50%, 10% and 1% matches. All calls include
+parsing the expression through `eval_str`.
+
+- `first` and `second` time just the indicated count on a fresh engine.
+  The first call is outside the second timer. Any index construction on
+  the second call is inside it. `repeat`, `addresses` and `miss` measure
+  a count, a full address result or an absent group after two counts.
+- `batch_K` times the first K counts on freshly reset inputs. `cold_K`
+  also includes engine creation, load, reset and destruction. The calls
+  alternate groups 1 and 0 to exercise reuse across keys. Compare batch
+  and cold medians directly at each K to find the break-even range.
+- `change_K` starts with an extra item and two untimed counts. Each sample
+  retracts the last item by handle, appends its replacement in the other
+  group and performs K counts. The number of live facts stays at 10,001.
+
+The untimed check compares counts and every public index in assertion
+order on both sides of a reset, including a missing group and repeated
+replacements. It requires an empty agenda, no output and no diagnostics.
 
 ### Comparability after correctness repairs
 
