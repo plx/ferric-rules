@@ -303,6 +303,12 @@ The original `manners_128_guests` uses depth. The `_breadth`, `_lex` and
 `_mea` variants change only the strategy. Before timing, each checks the guest
 at every seat, the firing count and quiescence.
 
+The `agenda_salience` group holds 1,024 activations at one, two or 1,024
+distinct priorities. The measured operation includes queuing, cancelling
+every fourth token and popping the rest. The untimed check sorts by
+priority and uses the expected tie order for each strategy. Recencies are
+empty and rule specificities are equal, so only depth breaks ties newest first.
+
 ### Small ordered memberships
 
 `storage_indices_bench` includes `beta_membership_sizes/{1,2,3,32,1024}`. It times

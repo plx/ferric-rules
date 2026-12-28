@@ -37,14 +37,14 @@
 //! - `add_never_overflows_sequence_counter`: on an empty agenda with any
 //!   `next_seq`, `add` assigns the current sequence (zero after the exhaustion
 //!   rebase), advances the counter without overflow, and indexes the
-//!   activation once (one entry in `activations`, `ordering` and the token
-//!   index; the tree entry has the stored activation’s `build_key`;
+//!   activation once (one entry in `activations`, the bucket and the token
+//!   index; both bucket ends at that salience name the activation;
 //!   no per-rule index is created).
 //! - `add_to_empty_agenda_is_indexed`: after one `add` to an empty agenda
 //!   (depth; symbolic salience, complexity and starting `next_seq`), every
 //!   condition `validate_consistency` checks for a one-activation agenda holds,
-//!   checked directly: the activation is the first `ordering` entry under its
-//!   current key (the entry `pop` removes), the
+//!   checked directly: the activation occupies its own salience bucket,
+//!   has neither neighbor, and is the entry `pop` selects. The
 //!   token index lists exactly that activation, its `id` is its slot key, and
 //!   its sequence is below `next_seq`.
 //! - `clear_resets_sequence_and_indexes`: `clear` empties every index, drops
@@ -58,17 +58,16 @@
 //! Kani 0.68 / CBMC 6.11 under a 7 GB address-space limit; "out of memory" is
 //! CBMC exit status 6, "timed out" is the 20-minute limit):
 //!
-//! - Every operation that removes from the `ordering` `BTreeMap` (`pop`,
+//! - Operations removing entries from the primary order (`pop`,
 //!   `pop_matching`, `pop_matching_rule`, `remove_activations_for_token`,
 //!   `remove_activations_for_rule`). `BTreeMap::pop_first` on a one-entry
 //!   `BTreeMap<AgendaKey, u32>` with concrete keys runs out of memory in
 //!   propositional reduction (84 s; reproduced in review at unwind 2: out of
 //!   memory after 34 s of symbolic execution); one concrete `add` followed by
 //!   `pop` runs out of memory (615 s). That `pop` returns the
-//!   highest-priority activation therefore rests on the `build_key`
-//!   characterization above, on `BTreeMap::pop_first` removing the least key
-//!   (standard library contract), and on the agenda invariant; it is not
-//!   checked end to end.
+//!   highest-priority activation rests on the key characterization above
+//!   and the agenda invariant. Kani does not check multi-entry bucket
+//!   linkage or end-to-end removal on either representation.
 //! - `validate_consistency` on any agenda that has held an activation: one
 //!   concrete `add` followed by `validate_consistency` runs out of memory
 //!   (584 s), as does `clear` followed by `validate_consistency`. Only the
@@ -465,15 +464,13 @@ fn add_never_overflows_sequence_counter() {
     let activation = agenda.get(id).unwrap();
     assert_eq!(activation.activation_seq, ActivationSeq::new(expected));
     assert_eq!(agenda.next_seq, ActivationSeq::new(expected + 1));
-    // The activation is indexed once, under the key of the current strategy
-    // built from its assigned sequence (the per-activation checks of
-    // `validate_consistency` that do not search a map).
+    // Check the concrete slot and both ends of its salience bucket.
     assert_eq!(activation.id, id);
     assert_eq!(agenda.len(), 1);
-    assert_eq!(agenda.ordering.len(), 1);
     assert_eq!(agenda.token_to_activations.len(), 1);
-    let key = agenda.build_key(activation);
-    assert_eq!(agenda.ordering.first_key_value(), Some((&key, &id)));
+    agenda
+        .ordering
+        .assert_only_bucket_entry(id, activation.salience);
     assert!(agenda.rule_ordering.is_none());
     kani::cover!(start == u64::MAX);
     kani::cover!(start == u64::MAX - 1);
@@ -481,8 +478,7 @@ fn add_never_overflows_sequence_counter() {
 
 /// After one `add` to an empty agenda, for any salience, complexity and
 /// starting `next_seq` (exhaustion rebase included), the activation is the
-/// first entry of `ordering` under the key the strategy builds for it (the
-/// entry `pop` removes), and the token index
+/// sole member of its salience bucket, and the token index
 /// lists exactly that activation: the `validate_consistency` conditions for a
 /// one-activation agenda, checked directly (calling `validate_consistency`
 /// itself runs out of memory). Bounds: depth strategy (a symbolic strategy
@@ -500,9 +496,9 @@ fn add_to_empty_agenda_is_indexed() {
     let id = agenda.add(activation);
     let stored = agenda.get(id).unwrap();
     assert_eq!(stored.id, id);
-    let key = agenda.build_key(stored);
-    assert_eq!(agenda.ordering.len(), 1);
-    assert_eq!(agenda.ordering.first_key_value(), Some((&key, &id)));
+    agenda
+        .ordering
+        .assert_only_bucket_entry(id, stored.salience);
     assert_eq!(agenda.token_to_activations.len(), 1);
     let indexed = agenda.token_to_activations.get(&token(0)).unwrap();
     assert!(indexed.len() == 1 && indexed.contains(&id));
@@ -541,7 +537,7 @@ fn clear_resets_sequence_and_indexes() {
     assert!(!agenda.is_empty());
     agenda.clear();
     assert!(agenda.is_empty());
-    assert!(agenda.ordering.is_empty());
+    agenda.ordering.assert_empty_buckets();
     assert!(agenda.token_to_activations.is_empty());
     assert!(agenda.rule_ordering.is_none());
     assert_eq!(agenda.next_seq, ActivationSeq::ZERO);

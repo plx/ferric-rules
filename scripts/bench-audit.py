@@ -41,6 +41,10 @@ SUITES = {
         "ferric-rules": ["strategy_bench", "manners_bench", "module_bench"],
         "ferric-rules-core": ["storage_indices_bench"],
     },
+    "audit-buckets": {
+        "ferric-rules": ["strategy_bench", "manners_bench", "module_bench", "churn_bench", "engine_bench"],
+        "ferric-rules-core": ["storage_indices_bench"],
+    },
     "audit-core": {"ferric-rules-core": ["storage_indices_bench"]},
     "audit-full": {"ferric-rules": ["*"]},
     "audit-runtime": {"ferric-rules-runtime": ["*"]},
@@ -79,6 +83,12 @@ FOCUSED_CASES = {
         "lifecycle_load_only_1000", "lifecycle_reset_only_1000", "lifecycle_reset_run_1000",
         *(f"token_parent_walk/{case}" for case in ("one_3", "two_9", "two_21", "five_21", "sparse_21")),
     },
+}
+FOCUSED_CASES["audit-buckets"] = {
+    *FOCUSED_CASES["audit-agenda"],
+    "churn_500_facts", "churn_2000_facts",
+    *(f"lifecycle_{phase}_1000" for phase in ("load_only", "reset_only", "run_only", "reset_run", "load_reset_run")),
+    *(f"agenda_salience/{s}/{n}" for s in STRATEGIES for n in (1, 2, 1024)),
 }
 
 

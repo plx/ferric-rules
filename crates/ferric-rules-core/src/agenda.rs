@@ -15,6 +15,9 @@ use crate::strategy::ConflictResolutionStrategy;
 use crate::token::TokenId;
 use crate::tracing_support::ferric_span;
 
+mod order;
+use order::Order;
+
 slotmap::new_key_type! {
     /// Unique identifier for an activation.
     pub struct ActivationId;
@@ -162,8 +165,8 @@ mod wire;
 pub struct Agenda {
     /// Derived ordering within each rule, allocated only after a focus miss.
     rule_ordering: Option<RuleOrdering>,
-    /// Ordered activations: key -> `ActivationId`.
-    ordering: BTreeMap<AgendaKey, ActivationId>,
+    /// A single primary order, selected by the strategy.
+    ordering: Order,
     /// All activations: `ActivationId` -> `Activation`.
     activations: SlotMap<ActivationId, Activation>,
     /// Reverse index: `TokenId` -> `ActivationId`s for retraction, oldest first. Any
@@ -201,7 +204,7 @@ impl Agenda {
     pub fn with_strategy(strategy: ConflictResolutionStrategy) -> Self {
         Self {
             rule_ordering: None,
-            ordering: BTreeMap::new(),
+            ordering: Order::new(strategy),
             activations: SlotMap::with_key(),
             token_to_activations: HashMap::default(),
             next_seq: ActivationSeq::ZERO,
@@ -277,18 +280,13 @@ impl Agenda {
         self.next_seq = self.next_seq.next();
         self.created += 1;
 
-        let key = self.build_key(&activation);
         let token = activation.token;
-        let rule = activation.rule;
         let id = self.activations.insert_with_key(|id| {
             activation.id = id;
             activation
         });
 
-        if let Some(index) = &mut self.rule_ordering {
-            index.entry(rule).or_default().insert(key.clone(), id);
-        }
-        self.ordering.insert(key, id);
+        self.index_activation(id);
 
         // Update token reverse index
         let indexed = self.token_to_activations.entry(token).or_default();
@@ -297,14 +295,54 @@ impl Agenda {
         id
     }
 
-    /// Reclaim sequence space while preserving the chronology of live matches.
-    fn rebase_sequences(&mut self) {
+    /// Called in creation order for depth and breadth. Those strategies
+    /// need full keys only in the secondary index after a focus miss.
+    fn index_activation(&mut self, id: ActivationId) {
+        let activation = &self.activations[id];
+        if let Order::Buckets(buckets) = &mut self.ordering {
+            buckets.push(
+                activation.salience,
+                id,
+                self.strategy == ConflictResolutionStrategy::Depth,
+            );
+            if self.rule_ordering.is_none() {
+                return;
+            }
+        }
+        let key = self.build_key(activation);
+        match &mut self.ordering {
+            Order::Keys(tree) => {
+                if let Some(index) = &mut self.rule_ordering {
+                    index
+                        .entry(activation.rule)
+                        .or_default()
+                        .insert(key.clone(), id);
+                }
+                tree.insert(key, id);
+            }
+            Order::Buckets(_) => {
+                if let Some(index) = &mut self.rule_ordering {
+                    index.entry(activation.rule).or_default().insert(key, id);
+                }
+            }
+        }
+    }
+
+    /// The slot map may reuse holes, so a change of strategy cannot infer
+    /// chronology from its iteration order.
+    fn chronological_ids(&self) -> Vec<(ActivationSeq, ActivationId)> {
         let mut chronological: Vec<_> = self
             .activations
             .iter()
             .map(|(id, activation)| (activation.activation_seq, id))
             .collect();
         chronological.sort_unstable_by_key(|&(sequence, _)| sequence);
+        chronological
+    }
+
+    /// Reclaim sequence space while preserving the chronology of live matches.
+    fn rebase_sequences(&mut self) {
+        let chronological = self.chronological_ids();
         for (sequence, &(_, id)) in chronological.iter().enumerate() {
             self.activations[id].activation_seq = ActivationSeq::new(
                 u64::try_from(sequence).expect("live activations fit the sequence space"),
@@ -313,33 +351,70 @@ impl Agenda {
         self.next_seq = ActivationSeq::new(
             u64::try_from(chronological.len()).expect("live activations fit the sequence space"),
         );
-        self.rebuild_ordering();
+        // Renumbering preserves every bucket link. Only full keys contain
+        // the old sequence, including those in the lazy rule index.
+        self.rule_ordering = None;
+        if matches!(self.ordering, Order::Keys(_)) {
+            self.ordering = Order::Keys(self.key_tree());
+        }
     }
 
-    /// Rebuild after a change of strategy or sequence. A future focus
-    /// miss will recreate the per-rule index if one is needed.
+    fn key_tree(&self) -> BTreeMap<AgendaKey, ActivationId> {
+        self.activations
+            .iter()
+            .map(|(id, a)| (self.build_key(a), id))
+            .collect()
+    }
+
     fn rebuild_ordering(&mut self) {
         self.rule_ordering = None;
-        self.ordering.clear();
-        for (id, activation) in &self.activations {
-            self.ordering.insert(self.build_key(activation), id);
+        self.ordering = Order::new(self.strategy);
+        if matches!(self.ordering, Order::Buckets(_)) {
+            for (_, id) in self.chronological_ids() {
+                self.index_activation(id);
+            }
+        } else {
+            self.ordering = Order::Keys(self.key_tree());
         }
+    }
+
+    /// Unlink a known activation when neither index has been popped.
+    fn unindex(&mut self, activation: &Activation) {
+        if let Order::Buckets(buckets) = &mut self.ordering {
+            buckets.unlink(activation.id, activation.salience);
+            if self.rule_ordering.is_none() {
+                return;
+            }
+        }
+        let key = self.build_key(activation);
+        if let Order::Keys(tree) = &mut self.ordering {
+            tree.remove(&key);
+        }
+        if let Some(index) = &mut self.rule_ordering {
+            remove_rule_key(index, activation.rule, &key);
+        }
+    }
+
+    fn take_selected(&mut self, id: ActivationId) -> Option<Activation> {
+        let activation = self.activations.remove(id)?;
+        self.unindex(&activation);
+        remove_from_token_index(&mut self.token_to_activations, activation.token, id);
+        Some(activation)
     }
 
     /// Pop the highest-priority activation from the agenda.
     ///
     /// Returns `None` if the agenda is empty.
     pub fn pop(&mut self) -> Option<Activation> {
-        let (key, id) = self.ordering.pop_first()?;
-
+        let Order::Keys(tree) = &mut self.ordering else {
+            return self.take_selected(self.ordering.first()?);
+        };
+        let (key, id) = tree.pop_first()?;
         let activation = self.activations.remove(id)?;
         if let Some(index) = &mut self.rule_ordering {
             remove_rule_key(index, activation.rule, &key);
         }
-
-        // Clean up token reverse index
         remove_from_token_index(&mut self.token_to_activations, activation.token, id);
-
         Some(activation)
     }
 
@@ -349,34 +424,12 @@ impl Agenda {
     /// for which `predicate` returns `true`. Returns `None` if no matching
     /// activation exists.
     pub fn pop_matching(&mut self, predicate: impl Fn(&Activation) -> bool) -> Option<Activation> {
-        let (_, &first) = self.ordering.first_key_value()?;
+        let first = self.ordering.first()?;
         if self.activations.get(first).is_some_and(&predicate) {
             return self.pop();
         }
-        let mut target_key = None;
-        let mut target_id = None;
-
-        for (key, &id) in self.ordering.iter().skip(1) {
-            if let Some(activation) = self.activations.get(id) {
-                if predicate(activation) {
-                    target_key = Some(key.clone());
-                    target_id = Some(id);
-                    break;
-                }
-            }
-        }
-
-        let key = target_key?;
-        let id = target_id?;
-
-        self.ordering.remove(&key);
-        let activation = self.activations.remove(id)?;
-        if let Some(index) = &mut self.rule_ordering {
-            remove_rule_key(index, activation.rule, &key);
-        }
-        remove_from_token_index(&mut self.token_to_activations, activation.token, id);
-
-        Some(activation)
+        let id = self.iter_ordered().skip(1).find(|a| predicate(a))?.id;
+        self.take_selected(id)
     }
 
     /// Pop the highest-priority activation whose rule is eligible.
@@ -405,8 +458,13 @@ impl Agenda {
         if entries.is_empty() {
             index.remove(&rule);
         }
-        self.ordering.remove(&key);
         let activation = self.activations.remove(id)?;
+        match &mut self.ordering {
+            Order::Buckets(buckets) => buckets.unlink(id, activation.salience),
+            Order::Keys(tree) => {
+                tree.remove(&key);
+            }
+        }
         remove_from_token_index(&mut self.token_to_activations, activation.token, id);
         Some(activation)
     }
@@ -426,25 +484,39 @@ impl Agenda {
     /// Whether the rule of the first activation is eligible, or `None` if the
     /// agenda is empty.
     fn first_matches(&self, predicate: impl Fn(RuleId) -> bool) -> Option<bool> {
-        let (_, &first) = self.ordering.first_key_value()?;
+        let first = self.ordering.first()?;
         let activation = self.activations.get(first);
         Some(activation.is_some_and(|activation| predicate(activation.rule)))
     }
 
     /// The derived per-rule index, built when it is first needed.
     fn rule_index(&mut self) -> &mut RuleOrdering {
-        self.rule_ordering.get_or_insert_with(|| {
-            let mut index = RuleOrdering::default();
-            for (key, &id) in &self.ordering {
-                if let Some(activation) = self.activations.get(id) {
-                    index
-                        .entry(activation.rule)
-                        .or_default()
-                        .insert(key.clone(), id);
+        if self.rule_ordering.is_none() {
+            self.rule_ordering = Some(self.make_rule_index());
+        }
+        self.rule_ordering.as_mut().unwrap()
+    }
+
+    fn make_rule_index(&self) -> RuleOrdering {
+        let mut index = RuleOrdering::default();
+        match &self.ordering {
+            Order::Keys(tree) => {
+                for (key, &id) in tree {
+                    if let Some(a) = self.activations.get(id) {
+                        index.entry(a.rule).or_default().insert(key.clone(), id);
+                    }
                 }
             }
-            index
-        })
+            Order::Buckets(_) => {
+                for (id, a) in &self.activations {
+                    index
+                        .entry(a.rule)
+                        .or_default()
+                        .insert(self.build_key(a), id);
+                }
+            }
+        }
+        index
     }
 
     /// Check whether any activation matches the given predicate.
@@ -473,11 +545,7 @@ impl Agenda {
         };
         for &id in &act_ids {
             if let Some(activation) = self.activations.remove(id) {
-                let key = self.build_key(&activation);
-                self.ordering.remove(&key);
-                if let Some(index) = &mut self.rule_ordering {
-                    remove_rule_key(index, activation.rule, &key);
-                }
+                self.unindex(&activation);
                 removed.push(activation);
             }
         }
@@ -499,7 +567,7 @@ impl Agenda {
         let mut removed = Vec::with_capacity(act_ids.len());
         for id in act_ids {
             if let Some(activation) = self.activations.remove(id) {
-                self.ordering.remove(&self.build_key(&activation));
+                self.unindex(&activation);
                 remove_from_token_index(&mut self.token_to_activations, activation.token, id);
                 removed.push(activation);
             }
@@ -534,8 +602,8 @@ impl Agenda {
     /// Inspect activations in conflict-resolution order without consuming them.
     pub fn iter_ordered(&self) -> impl Iterator<Item = &Activation> {
         self.ordering
-            .values()
-            .filter_map(|id| self.activations.get(*id))
+            .ids()
+            .filter_map(|id| self.activations.get(id))
     }
 
     /// Get the current conflict resolution strategy.
@@ -581,13 +649,28 @@ impl Agenda {
     /// Validate activation identity and ordering indexes without panicking.
     #[doc(hidden)]
     pub fn validate_consistency(&self) -> Result<(), String> {
-        // With the same cardinality, finding the correct (key, id) for
-        // every live activation below also rules out any surplus entries.
-        crate::snapshot::require_eq!(
-            self.ordering.len(),
-            self.activations.len(),
-            "ordering and activation counts differ"
-        );
+        match &self.ordering {
+            Order::Buckets(buckets) => {
+                crate::snapshot::require!(
+                    matches!(
+                        self.strategy,
+                        ConflictResolutionStrategy::Depth | ConflictResolutionStrategy::Breadth
+                    ),
+                    "agenda buckets require chronological order"
+                );
+                buckets.validate(
+                    &self.activations,
+                    self.strategy == ConflictResolutionStrategy::Depth,
+                )?;
+            }
+            Order::Keys(tree) => {
+                crate::snapshot::require_eq!(
+                    tree.len(),
+                    self.activations.len(),
+                    "ordering and activation counts differ"
+                );
+            }
+        }
 
         // Each token indexes only its own live activations.
         for (token_id, activation_ids) in &self.token_to_activations {
@@ -632,22 +715,20 @@ impl Agenda {
                 activation.activation_seq < self.next_seq,
                 "activation sequence exceeds next sequence"
             );
-            let key = self.build_key(activation);
-            crate::snapshot::require!(
-                self.ordering.get(&key) == Some(&activation_id),
-                "activation ordering key does not match current strategy"
-            );
+            if let Order::Keys(tree) = &self.ordering {
+                crate::snapshot::require!(
+                    tree.get(&self.build_key(activation)) == Some(&activation_id),
+                    "activation ordering key does not match current strategy"
+                );
+            }
         }
 
         if let Some(index) = &self.rule_ordering {
-            let mut expected = RuleOrdering::default();
-            for (key, &id) in &self.ordering {
-                expected
-                    .entry(self.activations[id].rule)
-                    .or_default()
-                    .insert(key.clone(), id);
-            }
-            crate::snapshot::require_eq!(index, &expected, "rule ordering index mismatch");
+            crate::snapshot::require_eq!(
+                index,
+                &self.make_rule_index(),
+                "rule ordering index mismatch"
+            );
         }
 
         Ok(())
@@ -2013,6 +2094,52 @@ mod proptests {
     // ---------------------------------------------------------------------------
 
     #[test]
+    fn middle_cancellation_and_slot_reuse_survive_rebase_and_strategy_changes() {
+        use ConflictResolutionStrategy::{Breadth, Depth, Lex, Mea};
+        let (_pool, tokens) = make_token_pool();
+        for start in [Depth, Breadth] {
+            let mut agenda = Agenda::with_strategy(start);
+            let add = |agenda: &mut Agenda, index: usize| {
+                agenda.add(make_activation(
+                    RuleId(u32::try_from(index).unwrap()),
+                    tokens[index],
+                    Salience::DEFAULT,
+                    Timestamp::ZERO,
+                ))
+            };
+            let first = add(&mut agenda, 0);
+            let middle = add(&mut agenda, 1);
+            let last = add(&mut agenda, 2);
+            assert!(!agenda.has_matching_rule(|_| false));
+            assert_eq!(agenda.remove_activations_for_token(tokens[1])[0].id, middle);
+            let reused = add(&mut agenda, 3);
+            assert!(agenda.get(middle).is_none());
+            agenda.next_seq = ActivationSeq::new(u64::MAX);
+            let newest = add(&mut agenda, 4);
+            assert_eq!(agenda.take_created(), 5);
+            for strategy in [start, Lex, Depth, Mea, Breadth] {
+                agenda.set_strategy(strategy);
+                let mut expected = [first, last, reused, newest];
+                if strategy == Depth {
+                    expected.reverse();
+                }
+                assert!(agenda.iter_ordered().map(|a| a.id).eq(expected));
+                assert!(!agenda.has_matching_rule(|_| false));
+                agenda.debug_assert_consistency();
+            }
+            assert_eq!(agenda.take_created(), 0);
+            assert_eq!(
+                agenda.pop_matching_rule(|r| r == RuleId(3)).unwrap().id,
+                reused
+            );
+            assert_eq!(agenda.remove_activations_for_rule(RuleId(2))[0].id, last);
+            assert_eq!(agenda.pop().unwrap().id, first);
+            assert_eq!(agenda.pop().unwrap().id, newest);
+            agenda.debug_assert_consistency();
+        }
+    }
+
+    #[test]
     fn eligible_front_keeps_rule_ordering_unallocated() {
         let (_tokens, tokens) = make_token_pool();
         for strategy in ALL_STRATEGIES {
@@ -2073,6 +2200,8 @@ mod proptests {
             for strategy in ALL_STRATEGIES {
                 let mut indexed = Agenda::with_strategy(strategy);
                 let mut scanned = Agenda::with_strategy(strategy);
+                // Keep the scan oracle on full keys even for depth and breadth.
+                scanned.ordering = Order::Keys(BTreeMap::new());
                 for &(operation, rule, token, mask, salience, timestamp) in &operations {
                     let rule = RuleId(u32::from(rule));
                     let token = tokens[token];
@@ -2104,7 +2233,9 @@ mod proptests {
                         7 => { indexed.clear(); scanned.clear(); }
                         9 => {
                             let next = ALL_STRATEGIES[usize::from(mask) % ALL_STRATEGIES.len()];
-                            prop_assert_eq!(indexed.set_strategy(next), scanned.set_strategy(next));
+                            prop_assert_eq!(indexed.set_strategy(next), scanned.strategy);
+                            scanned.strategy = next;
+                            scanned.ordering = Order::Keys(scanned.key_tree());
                             prop_assert_eq!(indexed.strategy(), next);
                         }
                         _ => {

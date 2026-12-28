@@ -31,25 +31,25 @@
 //!   fewer than `u64::MAX` operations never reach the rebase, which is why the
 //!   general start state matters.)
 //! - `exhaustion_example`: the rebase branch is reachable and reproduces the
-//!   production unit test at agenda.rs:676 (three adds from
+//!   production unit test at agenda.rs:757 (three adds from
 //!   `u64::MAX - 2` give sequences 0, 1, 2 and `next_seq == 3`).
 //!
 //! Model and abstractions (see each function for the production line it
 //! models):
 //!
 //! - Only the sequence state is modeled: `seqs` holds the `activation_seq` of
-//!   every live activation (`activations`, agenda.rs:168), and `next_seq` is
-//!   `Agenda::next_seq` (agenda.rs:173). The position order of `seqs` is the
+//!   every live activation (`activations`, agenda.rs:171), and `next_seq` is
+//!   `Agenda::next_seq` (agenda.rs:176). The position order of `seqs` is the
 //!   model's own (`add` appends, `remove` closes the gap); it is not the
 //!   `SlotMap` slot order, which reuses freed slots (slotmap 1.1.1
 //!   `try_insert_with_key`). This does not affect the results: `rebase`
 //!   accepts every sorted permutation of the positions, and every invariant
 //!   and postcondition quantifies over all pairs of live activations.
-//!   Keys, the ordering tree, token and per-rule indexes, the
+//!   Keys, salience buckets, the key tree, token and per-rule indexes, the
 //!   `created` count and which activation a removal path selects are not
 //!   modeled here.
 //! - `rebase` receives `chron`, the slot order produced in production by
-//!   `collect` + `sort_unstable_by_key` (agenda.rs:302-307). The model does not
+//!   `chronological_ids` (agenda.rs:333-341). The model does not
 //!   re-implement the standard sort; it takes the sort's contract as a
 //!   precondition (`sorted_permutation`: a permutation of the live slots in
 //!   strictly increasing old sequence, strict because live sequences are
@@ -65,7 +65,7 @@
 //!   production this is guaranteed by the `SlotMap` capacity (fewer than
 //!   `u32::MAX` slots; slotmap 1.1.1 `try_insert_with_key` panics with
 //!   "SlotMap is full"), not by the `expect("live activations fit the
-//!   sequence space")` calls at agenda.rs:310 and 314, which only guard the
+//!   sequence space")` calls at agenda.rs:348 and 352, which only guard the
 //!   `usize` to `u64` conversion and cannot fail on 64-bit targets.
 //!
 //! Trusted base: Verus and vstd's specifications of `Vec` (`new`, `push`,
@@ -91,7 +91,7 @@ pub open spec fn same_order(s: Seq<u64>, t: Seq<int>) -> bool {
 }
 
 /// Contract of `collect` + `sort_unstable_by_key` over distinct sequences
-/// (agenda.rs:302-307): `chron` lists every live slot exactly once, by strictly
+/// (agenda.rs:333-341): `chron` lists every live slot exactly once, by strictly
 /// increasing old sequence.
 pub open spec fn sorted_permutation(seqs: Seq<u64>, chron: Seq<usize>) -> bool {
     &&& chron.len() == seqs.len()
@@ -114,9 +114,9 @@ pub open spec fn pos(chron: Seq<usize>, i: int) -> int {
 
 /// The sequence state of an `Agenda`.
 pub struct SeqState {
-    /// `activation_seq` of each live activation in slot order (agenda.rs:168).
+    /// `activation_seq` of each live activation in slot order (agenda.rs:171).
     pub seqs: Vec<u64>,
-    /// `Agenda::next_seq` (agenda.rs:173).
+    /// `Agenda::next_seq` (agenda.rs:176).
     pub next_seq: u64,
     /// Ghost creation counter value of each live activation.
     pub created: Ghost<Seq<int>>,
@@ -133,7 +133,7 @@ impl SeqState {
         &&& same_order(self.seqs@, self.created@)
     }
 
-    /// Models agenda.rs:201 `Agenda::with_strategy` (`next_seq: ActivationSeq::ZERO`).
+    /// Models agenda.rs:204 `Agenda::with_strategy` (`next_seq: ActivationSeq::ZERO`).
     pub fn new() -> (r: Self)
         ensures
             r.inv(),
@@ -143,9 +143,9 @@ impl SeqState {
         SeqState { seqs: Vec::new(), next_seq: 0, created: Ghost(Seq::empty()), clock: Ghost(0) }
     }
 
-    /// Models agenda.rs:301 `Agenda::rebase_sequences` (lines 302-315: the
-    /// chronological renumbering and the new `next_seq`; lines 316-327 rebuild
-    /// keys and are not modeled).
+    /// Models agenda.rs:344 `Agenda::rebase_sequences`, including
+    /// chronological renumbering and the new `next_seq`. Index maintenance
+    /// is outside this model.
     pub fn rebase(&mut self, chron: &Vec<usize>)
         requires
             old(self).inv(),
@@ -225,9 +225,9 @@ impl SeqState {
         }
     }
 
-    /// Models the sequence handling of agenda.rs:269 `Agenda::add`
-    /// (lines 249-253) and the new live entry (`activations.insert_with_key`,
-    /// line 258). `chron` is consulted only when the rebase branch is taken.
+    /// Models the sequence handling of agenda.rs:272 `Agenda::add`
+    /// and the new live entry (`activations.insert_with_key`).
+    /// `chron` is consulted only when the rebase branch is taken.
     pub fn add(&mut self, chron: &Vec<usize>) -> (seq: u64)
         requires
             old(self).inv(),
@@ -256,7 +256,7 @@ impl SeqState {
         }
         // `activation.activation_seq = self.next_seq;`
         let seq = self.next_seq;
-        // `self.next_seq = self.next_seq.next();` (ActivationSeq::next, agenda.rs:50)
+        // `self.next_seq = self.next_seq.next();` (ActivationSeq::next, agenda.rs:53)
         self.next_seq = seq + 1;
         self.seqs.push(seq);
         self.created = Ghost(self.created@.push(self.clock@));
@@ -277,8 +277,8 @@ impl SeqState {
     }
 
     /// Models the effect on live sequences of removing the activation at slot
-    /// position `i`: agenda.rs:332 `pop`, :351 `pop_matching`, :390
-    /// `pop_matching_rule`, :466 `remove_activations_into` and :489
+    /// position `i` in `pop`, `pop_matching`, `pop_matching_rule`,
+    /// `remove_activations_into` and
     /// `remove_activations_for_rule` (`self.activations.remove(id)`).
     pub fn remove(&mut self, i: usize) -> (seq: u64)
         requires
@@ -337,7 +337,7 @@ impl SeqState {
         seq
     }
 
-    /// Models agenda.rs:564 `Agenda::clear` (`activations.clear()`,
+    /// Models agenda.rs:632 `Agenda::clear` (`activations.clear()`,
     /// `next_seq = ActivationSeq::ZERO`).
     pub fn clear(&mut self)
         requires
@@ -514,7 +514,7 @@ pub fn run_ops(kinds: &Vec<u8>, indexes: &Vec<usize>) -> (st: SeqState)
 
 /// Witness that the exhaustion path is reachable and behaves as the
 /// production unit test `sequence_exhaustion_preserves_live_chronology_and_indexes`
-/// (agenda.rs:676) expects: from `next_seq == u64::MAX - 2`, three adds give
+/// (agenda.rs:757) expects: from `next_seq == u64::MAX - 2`, three adds give
 /// `u64::MAX - 2`, `u64::MAX - 1`, then (after rebasing the two live
 /// activations to 0 and 1) 2, leaving `next_seq == 3` and the live sequences
 /// in creation order.

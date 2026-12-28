@@ -1,6 +1,6 @@
 //! Older snapshots include a second copy of each key indexed by activation ID.
-//! Keep the same slots on the wire, borrowing the tree's keys only during a
-//! save. On restore, check that copy before discarding it.
+//! Keep the same slots on the wire. Materialize keys only during a save
+//! for depth and breadth, and borrow the existing keys for LEX and MEA.
 
 use serde::de::Error as _;
 use serde::ser::{Error as _, SerializeStruct};
@@ -9,13 +9,21 @@ use slotmap::SecondaryMap;
 
 use super::{
     Activation, ActivationId, ActivationSeq, Agenda, AgendaKey, BTreeMap,
-    ConflictResolutionStrategy, HashMap, OrderedSet, SlotMap, TokenId,
+    ConflictResolutionStrategy, HashMap, Order, OrderedSet, SlotMap, TokenId,
 };
 
 impl Serialize for Agenda {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let temporary;
+        let ordering = match &self.ordering {
+            Order::Keys(tree) => tree,
+            Order::Buckets(_) => {
+                temporary = self.key_tree();
+                &temporary
+            }
+        };
         let mut id_to_key = SecondaryMap::with_capacity(self.len());
-        for (key, &id) in &self.ordering {
+        for (key, &id) in ordering {
             // Never size a secondary map from an unchecked slot number.
             if !self.activations.contains_key(id) {
                 return Err(S::Error::custom("ordering references a missing activation"));
@@ -23,7 +31,7 @@ impl Serialize for Agenda {
             id_to_key.insert(id, key);
         }
         let mut state = serializer.serialize_struct("Agenda", 6)?;
-        state.serialize_field("ordering", &self.ordering.iter().collect::<Vec<_>>())?;
+        state.serialize_field("ordering", &ordering.iter().collect::<Vec<_>>())?;
         state.serialize_field("activations", &self.activations)?;
         state.serialize_field("id_to_key", &id_to_key)?;
         state.serialize_field(
@@ -62,14 +70,37 @@ impl<'de> Deserialize<'de> for Agenda {
                 "agenda reverse keys disagree with ordering",
             ));
         }
-        Ok(Self {
+        let mut agenda = Self {
             rule_ordering: None,
-            ordering: saved.ordering,
+            ordering: Order::new(saved.strategy),
             activations: saved.activations,
             token_to_activations: saved.token_to_activations,
             next_seq: saved.next_seq,
             strategy: saved.strategy,
             created: 0,
-        })
+        };
+        // Use only checked live IDs as slot numbers. Preserve inconsistent
+        // trees for the engine's usual InvalidState check instead of silently
+        // repairing them during decoding.
+        if matches!(agenda.ordering, Order::Buckets(_))
+            && saved.ordering.len() == agenda.len()
+            && saved.ordering.iter().all(|(key, &id)| {
+                agenda
+                    .activations
+                    .get(id)
+                    .is_some_and(|a| a.id == id && agenda.build_key(a) == *key)
+            })
+        {
+            if let Order::Buckets(buckets) = &mut agenda.ordering {
+                // The saved tree is already in firing order, so append to
+                // each bucket even when the next new activation goes first.
+                for (key, id) in saved.ordering {
+                    buckets.push(key.salience.0, id, false);
+                }
+            }
+        } else {
+            agenda.ordering = Order::Keys(saved.ordering);
+        }
+        Ok(agenda)
     }
 }

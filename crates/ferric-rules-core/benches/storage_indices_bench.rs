@@ -1312,6 +1312,65 @@ fn bench_long_agenda(c: &mut Criterion) {
     group.finish();
 }
 
+/// Hold the activation count constant while changing the number of priorities.
+/// Empty recencies and equal complexity make all LEX and MEA ties oldest-first.
+fn bench_salience(c: &mut Criterion) {
+    let tokens = token_ids(1024);
+    let mut group = c.benchmark_group("agenda_salience");
+    for strategy in [
+        ConflictResolutionStrategy::Depth,
+        ConflictResolutionStrategy::Breadth,
+        ConflictResolutionStrategy::Lex,
+        ConflictResolutionStrategy::Mea,
+    ] {
+        for levels in [1, 2, tokens.len()] {
+            // An odd multiplier permutes each power-of-two range.
+            let salience = |i: usize| (i * 1999 % levels) as i32 - (levels / 2) as i32;
+            let input: Vec<_> = tokens
+                .iter()
+                .enumerate()
+                .map(|(i, &token)| Activation {
+                    id: ActivationId::default(),
+                    rule: RuleId((i % levels) as u32),
+                    token,
+                    salience: Salience::new(salience(i)),
+                    complexity: 0,
+                    timestamp: Timestamp::new(i as u64),
+                    activation_seq: ActivationSeq::ZERO,
+                    recency: SmallVec::new(),
+                })
+                .collect();
+            group.bench_function(BenchmarkId::new(format!("{strategy:?}"), levels), |b| {
+                let mut oracle = queued(strategy, input.clone());
+                assert_eq!(cancel_quarter(&mut oracle, &tokens), tokens.len() / 4);
+                oracle.validate_consistency().unwrap();
+                let mut expected: Vec<_> = (0..tokens.len()).filter(|i| i % 4 != 0).collect();
+                if strategy == ConflictResolutionStrategy::Depth {
+                    expected.reverse();
+                }
+                expected.sort_by_key(|&i| std::cmp::Reverse(salience(i)));
+                for i in expected {
+                    assert_eq!(oracle.pop().unwrap().token, tokens[i]);
+                }
+                assert!(oracle.pop().is_none());
+                oracle.validate_consistency().unwrap();
+                b.iter_batched(
+                    || input.clone(),
+                    |batch| {
+                        let mut agenda = queued(strategy, batch);
+                        black_box(cancel_quarter(&mut agenda, &tokens));
+                        while let Some(activation) = agenda.pop() {
+                            black_box(activation.id);
+                        }
+                    },
+                    BatchSize::PerIteration,
+                );
+            });
+        }
+    }
+    group.finish();
+}
+
 fn bench_agenda_token_index_cycle(c: &mut Criterion) {
     let token_pool = token_ids(128);
 
@@ -1472,5 +1531,6 @@ criterion_group!(
     bench_ncc_memory_outer_index_cycle,
     bench_agenda_token_index_cycle,
     bench_long_agenda,
+    bench_salience,
 );
 criterion_main!(benches);
