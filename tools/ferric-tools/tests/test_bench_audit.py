@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -55,3 +56,63 @@ def test_audit_rejects_non_sha_input_before_accessing_git(tmp_path, monkeypatch)
         bench_audit.main()
     assert error.value.code == 2
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize(
+    "suite,missing", [("audit-matches", False), ("audit-reset", False), ("audit-reset", True)]
+)
+def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypatch, suite, missing):
+    output = tmp_path / "output"
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "a" * 40, "b" * 40, suite, str(output)])
+    monkeypatch.setattr(bench_audit.subprocess, "check_output", lambda *args, **kwargs: "")
+    monkeypatch.setattr(bench_audit.platform, "platform", lambda: "test")
+    monkeypatch.setattr(bench_audit.platform, "processor", lambda: "test")
+    calls = []
+    cases = bench_audit.FOCUSED_CASES[suite]
+
+    def simulate(command, *, cwd, **kwargs):
+        if command[0] == "git":
+            return
+        assert command[:2] == ["cargo", "bench"]
+        if "--no-run" in command:
+            calls.append(("build", cwd.name))
+            return
+        pattern = re.compile(command[command.index("--") + 1])
+        assert all(pattern.search(case) for case in cases)
+        assert not pattern.search("lifecycle_reset_only_10000")
+        if "--test" in command:
+            calls.append(("check", cwd.name))
+            return
+        calls.append(("measure", cwd.name))
+        label = command[command.index("--save-baseline") + 1]
+        for case in cases:
+            if missing and case == "lifecycle_reset_only_100":
+                continue
+            dest = cwd / "target" / "criterion" / case / label
+            dest.mkdir(parents=True)
+            value = 10 if cwd.name == "base" else 8
+            (dest / "estimates.json").write_text(json.dumps({"median": {"point_estimate": value}}))
+
+    monkeypatch.setattr(bench_audit.subprocess, "run", simulate)
+    if missing:
+        with pytest.raises(ValueError, match="lifecycle_reset_only_100"):
+            bench_audit.main()
+        assert not (output / "measurements.json").exists()
+        return
+
+    bench_audit.main()
+    assert calls == [
+        ("build", "base"),
+        ("build", "head"),
+        ("check", "base"),
+        ("check", "head"),
+        ("measure", "base"),
+        ("measure", "head"),
+        ("measure", "head"),
+        ("measure", "base"),
+    ]
+    rounds = json.loads((output / "measurements.json").read_text())["rounds"]
+    assert len(rounds) == 2
+    for result in rounds:
+        assert result.keys() == cases
+        assert all(m["before_ns"] == 10 and m["after_ns"] == 8 for m in result.values())

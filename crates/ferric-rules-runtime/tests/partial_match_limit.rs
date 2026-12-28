@@ -118,6 +118,64 @@ fn an_assertion_stops_at_the_limit() {
     assert_consistent(&engine);
 }
 
+/// A match can have empty steps, small bindings and a split with more fields
+/// than fit inline. A restore reconstructs the values from the original facts.
+#[cfg(feature = "serde")]
+#[test]
+fn restored_matches_read_across_a_split_and_pass_through_nodes_at_the_limit() {
+    use ferric_rules_runtime::SerializationFormat;
+
+    let rules = r#"
+        (deffacts inputs (key 7) (fee 7 42) (ready 7) (name "blue") (end 7))
+        (defrule read
+            (row ?k ?name ?fee $?left cut $?right)
+            (key ?k) (not (hidden ?k)) (fee ?k ?fee)
+            (exists (ready ?k)) (name ?name) (end ?k)
+            => (printout t ?name "/" ?fee "/" (length$ ?left) "/" (length$ ?right) crlf))"#;
+    let make = |limit| {
+        let mut engine = limited(limit);
+        engine.load_str(rules).unwrap();
+        engine.reset().unwrap();
+        engine
+    };
+    let row = r#"(assert (row 7 "blue" 42 a b cut z))"#;
+    let mut probe = make(1_000);
+    probe.eval_str(row).unwrap();
+    let needed = probe.rete().partial_matches();
+    let mut short = make(needed - 1);
+    assert!(short.eval_str(row).is_err());
+    assert_stopped(&mut short, needed - 1);
+
+    let mut original = make(needed);
+    original.eval_str(row).unwrap();
+    assert_eq!(original.rete().partial_matches(), needed);
+    assert_eq!(original.agenda_len(), 1);
+    let pending = original.agenda_entries();
+    for &format in SerializationFormat::ALL {
+        let mut engine = Engine::deserialize(&original.serialize(format).unwrap(), format).unwrap();
+        assert_consistent(&engine);
+        assert_eq!(engine.agenda_entries(), pending);
+        let leaf = engine.rete().agenda.iter_ordered().next().unwrap().token;
+        let store = &engine.rete().token_store;
+        assert_eq!(store.collect_all_facts(leaf).len(), 5);
+        let fired = engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(fired.rules_fired, 1);
+        assert_eq!(fired.halt_reason, HaltReason::AgendaEmpty);
+        assert_eq!(engine.get_output("t"), Some("blue/42/2/1\n"));
+
+        let old = engine.find_facts("row").unwrap()[0].0;
+        engine.retract(old).unwrap();
+        engine
+            .eval_str(r#"(assert (row 7 "blue" 42 cut x y z))"#)
+            .unwrap();
+        assert!(engine.rete().token_store.get(leaf).is_none());
+        assert_eq!(engine.run(RunLimit::Unlimited).unwrap().rules_fired, 1);
+        assert_eq!(engine.get_output("t"), Some("blue/42/2/1\nblue/42/0/3\n"));
+        assert!(engine.action_diagnostics().is_empty());
+        assert_consistent(&engine);
+    }
+}
+
 #[test]
 fn splits_stop_at_the_limit_before_they_fill_memory() {
     // 32 fields among 8 captures split in 15,380,937 ways.

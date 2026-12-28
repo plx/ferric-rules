@@ -29,10 +29,33 @@ SUITES = {
         "ferric-rules": ["cascade_bench", "churn_bench", "negation_bench", "forall_bench", "engine_bench", "manners_bench"],
         "ferric-rules-core": ["storage_indices_bench"],
     },
+    "audit-reset": {"ferric-rules": ["engine_bench", "exists_bench"]},
+    "audit-matches": {
+        "ferric-rules": ["join_bench", "manners_bench", "waltz_bench", "engine_bench", "query_bench"],
+        "ferric-rules-core": ["storage_indices_bench"],
+    },
     "audit-core": {"ferric-rules-core": ["storage_indices_bench"]},
     "audit-full": {"ferric-rules": ["*"]},
     "audit-runtime": {"ferric-rules-runtime": ["*"]},
     "audit-ffi": {"ferric-rules-ffi": ["capi_bench"]},
+}
+
+
+# Select exact Criterion IDs. Comparing equal but incomplete sets would hide
+# a missing control, e.g. after a benchmark rename on the overlaid head.
+FOCUSED_CASES = {
+    "audit-reset": {
+        "exists_200s_50r/exists_200s_50r",
+        *(f"lifecycle_{phase}_{size}" for size in (100, 1000)
+          for phase in ("load_only", "reset_only", "run_only", "reset_run", "load_reset_run")),
+    },
+    "audit-matches": {
+        "join_3_wide", "join_9_wide", "join_21/join_21_wide", "join_nested_multifields_100",
+        "manners_8_guests", "manners_32_guests", "manners_128/manners_128_guests",
+        "waltz_5_junctions", "waltz_100_junctions", "expression_query_find_all_10k",
+        "lifecycle_load_only_1000", "lifecycle_reset_only_1000", "lifecycle_reset_run_1000",
+        *(f"token_parent_walk/{case}" for case in ("one_3", "two_9", "two_21", "five_21", "sparse_21")),
+    },
 }
 
 
@@ -90,7 +113,12 @@ def main() -> None:
     command += ["--features", "serde"]
     for bench in dict.fromkeys(bench for benches in suite.values() for bench in benches):
         command += ["--bench", bench]
-    sampling = ["--noplot", "--sample-size", "20", "--warm-up-time", "1", "--measurement-time", "1"]
+    cases = FOCUSED_CASES.get(args.suite)
+    selection = ["^(" + "|".join(map(re.escape, sorted(cases))) + ")$"] if cases else []
+    sampling = [*selection, "--noplot", "--sample-size", "20", "--warm-up-time", "1",
+                "--measurement-time", "2" if cases else "1"]
+    if cases:
+        sampling += ["--nresamples", "10000"]
     metadata = {
         "base_revision": args.base, "head_revision": args.head,
         "benchmark_source_revision": args.head, "suite": args.suite,
@@ -99,7 +127,7 @@ def main() -> None:
         "machine": platform.machine(), "rustflags": os.environ.get("RUSTFLAGS", ""),
         "profile": profiles["head"],
         "cpu": Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else platform.processor(),
-        "note": "Identical benchmark sources; both builds finish before alternating base/head/base/head measurements. Existing per-group sample-size overrides remain in effect.",
+        "note": "Identical benchmark sources; both builds finish before base/head then head/base measurements. Existing per-group sample-size overrides remain in effect.",
     }
     (output / "environment.json").write_text(json.dumps(metadata, indent=2) + "\n")
     with tempfile.TemporaryDirectory(prefix="ferric-audit-") as temporary:
@@ -119,13 +147,18 @@ def main() -> None:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         destination.write_bytes(subprocess.check_output(["git", "show", f"{args.head}:{filename}"], cwd=repo))
                 run(command + ["--no-run"], trees[name], f"build-{name}.log")
+            if cases:
+                for name, tree in trees.items():
+                    run(command + ["--", *selection, "--test"], tree, f"check-{name}.log")
             rounds = []
-            for number in (1, 2):
+            for number, order in enumerate((("base", "head"), ("head", "base")), start=1):
                 values = {}
-                for name in ("base", "head"):
+                for name in order:
                     label = f"audit-{name}-{number}"
                     run(command + ["--", *sampling, "--save-baseline", label], trees[name], f"{label}.log")
                     values[name] = read_medians(trees[name] / "target/criterion", label, output / "criterion")
+                    if cases and values[name].keys() != cases:
+                        raise ValueError(f"{label} unexpected workload set: {sorted(values[name].keys() ^ cases)}")
                 if values["base"].keys() != values["head"].keys():
                     raise ValueError("base and head measured different workloads")
                 rounds.append({case: {"before_ns": before, "after_ns": values["head"][case],
