@@ -98,7 +98,8 @@ ferric-rules-runtime = { version = "=0.1.0", path = "crates/ferric-rules-runtime
 unsafe_code = "deny"
 # `cfg(kani)` gates the bounded model-checking harnesses run by `cargo kani`
 # (see docs/verification.md); declaring it keeps ordinary builds warning-free.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# The expression pilot is an opt-in benchmark build, outside the feature set.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(ferric_expression_pilot)"] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

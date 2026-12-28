@@ -106,6 +106,12 @@ struct CallableCode {
     /// Shared by restriction queries and the body, even for recursive calls.
     parameters: OnceLock<Arc<ParameterLayout>>,
     body: OnceLock<Vec<RuntimeExpr>>,
+    #[cfg(all(
+        any(test, ferric_expression_pilot),
+        not(feature = "tracing"),
+        not(kani)
+    ))]
+    instructions: OnceLock<Option<Box<crate::evaluator::instructions::Program>>>,
     /// The queries of a method's fixed parameters, then that of its wildcard.
     queries: OnceLock<Vec<Option<MethodQuery>>>,
 }
@@ -231,6 +237,30 @@ fn translate_body<'a>(
 }
 
 impl CallableEntry<UserFunction> {
+    /// Cache ineligibility as well as successful lowering. Replacement and
+    /// restore both construct a fresh entry with empty derived caches.
+    #[cfg(all(
+        any(test, ferric_expression_pilot),
+        not(feature = "tracing"),
+        not(kani)
+    ))]
+    pub(crate) fn instructions(
+        &self,
+        engine: &mut crate::Engine,
+    ) -> Result<Option<&crate::evaluator::instructions::Program>, EvalError> {
+        get_or_translate(&self.code.instructions, || {
+            if self.wildcard_parameter.is_some() {
+                return Ok(None);
+            }
+            let body = self.translated_body(engine)?;
+            Ok(
+                crate::evaluator::instructions::Program::compile(&self.parameters, body)
+                    .map(Box::new),
+            )
+        })
+        .map(Option::as_deref)
+    }
+
     pub(crate) fn parameter_layout(
         &self,
         engine: &mut crate::Engine,

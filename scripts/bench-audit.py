@@ -30,6 +30,7 @@ SUITES = {
         "ferric-rules-core": ["storage_indices_bench"],
     },
     "audit-expressions": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
+    "audit-pilot": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-reset": {"ferric-rules": ["engine_bench", "exists_bench"]},
     "audit-matches": {
         "ferric-rules": ["join_bench", "manners_bench", "waltz_bench", "engine_bench", "query_bench"],
@@ -99,6 +100,10 @@ FOCUSED_CASES["audit-buckets"] = {
     *(f"lifecycle_{phase}_1000" for phase in ("load_only", "reset_only", "run_only", "reset_run", "load_reset_run")),
     *(f"agenda_salience/{s}/{n}" for s in STRATEGIES for n in (1, 2, 1024)),
 }
+FOCUSED_CASES["audit-pilot"] = {
+    *FOCUSED_CASES["audit-expressions"],
+    "eval_callables/warm_one/deffunction", "eval_callables/warm_one/deffunction_untaken_branch",
+}
 
 
 def read_medians(criterion: Path, label: str, destination: Path) -> dict[str, float]:
@@ -128,6 +133,12 @@ def main() -> None:
     parser.add_argument("suite", choices=[*SUITES, *longer])
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
+    selection_name = args.suite.removesuffix("-long")
+    rustflags = os.environ.get("RUSTFLAGS", "")
+    if selection_name == "audit-pilot":
+        if "CARGO_ENCODED_RUSTFLAGS" in os.environ:
+            parser.error("CARGO_ENCODED_RUSTFLAGS overrides the pilot build selection")
+        rustflags = f"{rustflags} --cfg ferric_expression_pilot".strip()
     for revision in (args.base, args.head):
         if not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
             parser.error("base and head must be full 40-digit commit SHAs")
@@ -144,6 +155,8 @@ def main() -> None:
             environment = os.environ.copy()
             if command[0] == "cargo":
                 environment["CARGO_TARGET_DIR"] = str(cwd / "target")
+                if selection_name == "audit-pilot":
+                    environment["RUSTFLAGS"] = rustflags
             subprocess.run(command, cwd=cwd, env=environment, stdout=stream, stderr=subprocess.STDOUT, check=True)
 
     for revision in (args.base, args.head):
@@ -154,7 +167,6 @@ def main() -> None:
         profiles[name] = {key: value for key, value in manifest.get("profile", {}).items() if key in {"release", "bench"}}
     if profiles["base"] != profiles["head"]:
         raise ValueError("base and head use different release/bench profiles")
-    selection_name = args.suite.removesuffix("-long")
     suite = SUITES[selection_name]
     command = ["cargo", "bench"]
     for package in suite:
@@ -176,7 +188,7 @@ def main() -> None:
         "benchmark_source_revision": args.head, "suite": args.suite,
         "command": command, "criterion_arguments": sampling,
         "rustc": capture("rustc", "-Vv"), "platform": platform.platform(),
-        "machine": platform.machine(), "rustflags": os.environ.get("RUSTFLAGS", ""),
+        "machine": platform.machine(), "rustflags": rustflags,
         "profile": profiles["head"],
         "cpu": Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else platform.processor(),
         "note": "Identical benchmark sources; both builds finish before base/head then head/base measurements. Existing per-group sample-size overrides remain in effect.",

@@ -502,6 +502,23 @@ fn bench_callables(c: &mut Criterion) {
         });
         let source = case.source(CALLS);
         if matches!(case.name, "deffunction" | "deffunction_untaken_branch") {
+            // Same one-call window as first/, with lazy preparation already
+            // done. Exclude both the preceding execution and its reset.
+            group.bench_function(format!("warm_one/{}", case.name), |b| {
+                let mut engine = support::verify_source(&first, 1);
+                case.check(&engine, 1);
+                support::verify_reset_run(&mut engine, 1);
+                case.check(&engine, 1);
+                b.iter_batched_ref(
+                    || {
+                        let mut engine = support::phases::completed(&first);
+                        engine.reset().unwrap();
+                        engine
+                    },
+                    |engine| engine.run(RunLimit::Unlimited).unwrap(),
+                    BatchSize::PerIteration,
+                );
+            });
             for (label, program, calls) in [("cold_one", &first, 1), ("cold", &source, CALLS)] {
                 group.bench_function(format!("{label}/{}", case.name), |b| {
                     let mut engine = support::verify_source(program, 1);

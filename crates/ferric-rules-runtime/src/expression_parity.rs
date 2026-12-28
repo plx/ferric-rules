@@ -10,6 +10,13 @@ use ferric_rules_core::{Fact, Timestamp};
 use crate::{AgendaEntry, Engine, EngineConfig, ExternalAddress, HaltReason, RunLimit, Value};
 
 mod cases;
+#[cfg(all(not(feature = "tracing"), not(kani)))]
+mod numeric;
+
+#[cfg(all(not(feature = "tracing"), not(kani)))]
+fn candidate(engine: &mut Engine, step: Step<'_>) -> (Outcome, usize) {
+    crate::evaluator::instructions::measure_entries(|| apply(engine, step))
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Step<'a> {
