@@ -1636,6 +1636,132 @@ fn eval_expanded_query(
     result
 }
 
+/// A read-only result query can compare the same two operands many times.
+/// Resolve its slot positions after the first successful evaluation. That
+/// evaluation also checks expression depth and the current lexical bindings.
+struct QueryComparison {
+    op: NumericComparison,
+    left: QueryOperand,
+    right: QueryOperand,
+}
+
+enum QueryOperand {
+    Constant(Numeric),
+    Slot {
+        member: usize,
+        template: ferric_rules_core::TemplateId,
+        index: usize,
+    },
+}
+
+impl QueryOperand {
+    fn prepare(
+        ctx: &mut EvalContext<'_>,
+        members: &[(&str, VarId)],
+        expr: &RuntimeExpr,
+    ) -> Option<Self> {
+        match expr {
+            RuntimeExpr::Literal(value) => Some(Self::Constant(as_numeric(value, "", None).ok()?)),
+            RuntimeExpr::BoundVar { name, .. } => {
+                // A member is a fact address, never a number. All other
+                // ordinary bindings stay constant in this predicate.
+                let value = ordinary_binding(ctx, name)?;
+                Some(Self::Constant(as_numeric(&value, "", None).ok()?))
+            }
+            RuntimeExpr::Call { name, args, .. } if name == COMPACT_FACT_SLOT_REF => {
+                let [RuntimeExpr::BoundVar { name, .. }, RuntimeExpr::Literal(Value::Symbol(slot))] =
+                    args.as_slice()
+                else {
+                    return None;
+                };
+                let member = members.iter().position(|(key, _)| *key == name)?;
+                let binding = ctx.compact_fact_bindings?.get(name)?;
+                let Fact::Template(fact) = binding.record(ctx.engine)? else {
+                    return None;
+                };
+                let template = fact.template_id;
+                let slot = ctx.engine.symbol_table.resolve_symbol_str(*slot)?;
+                let index = *ctx
+                    .engine
+                    .template_defs
+                    .get(template)?
+                    .slot_index
+                    .get(slot)?;
+                Some(Self::Slot {
+                    member,
+                    template,
+                    index,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn read(&self, engine: &crate::Engine, candidate: &[FactAddress]) -> Option<Numeric> {
+        match self {
+            Self::Constant(number) => Some(*number),
+            Self::Slot {
+                member,
+                template,
+                index,
+            } => {
+                // The cursor just selected these live facts. An alternative
+                // target may have a completely different slot layout.
+                let entry = engine.fact_base.get(candidate[*member].fact_id()?)?;
+                let Fact::Template(fact) = &entry.fact else {
+                    return None;
+                };
+                if fact.template_id != *template {
+                    return None;
+                }
+                as_numeric(fact.slots.get(*index)?, "", None).ok()
+            }
+        }
+    }
+}
+
+impl QueryComparison {
+    fn prepare(
+        ctx: &mut EvalContext<'_>,
+        members: &[(&str, VarId)],
+        expr: &RuntimeExpr,
+    ) -> Option<Self> {
+        let RuntimeExpr::Call { name, args, .. } = expr else {
+            return None;
+        };
+        let [left, right] = args.as_slice() else {
+            return None;
+        };
+        let op = match name.as_str() {
+            ">" => NumericComparison::Greater,
+            "<" => NumericComparison::Less,
+            ">=" => NumericComparison::GreaterOrEqual,
+            "<=" => NumericComparison::LessOrEqual,
+            "=" => NumericComparison::Equal,
+            "!=" | "<>" => NumericComparison::NotEqual,
+            _ => return None,
+        };
+        Some(Self {
+            op,
+            left: QueryOperand::prepare(ctx, members, left)?,
+            right: QueryOperand::prepare(ctx, members, right)?,
+        })
+    }
+
+    fn matches(&self, engine: &mut crate::Engine, candidate: &[FactAddress]) -> Option<bool> {
+        let left = self.left.read(engine, candidate)?;
+        let right = self.right.read(engine, candidate)?;
+        let result = self.op.matches(&left, &right);
+        // Preserve symbol interning order, even for the first TRUE result.
+        clips_bool(
+            result,
+            &mut engine.symbol_table,
+            engine.config.string_encoding,
+        );
+        Some(result)
+    }
+}
+
 /// Select tuples and run the query's body on them, in the local scope of its
 /// members. A result query has no body.
 fn run_fact_query(
@@ -1653,12 +1779,28 @@ fn run_fact_query(
         &mut ctx.engine.symbol_table,
         ctx.engine.config.string_encoding,
     );
+    let mut comparison: Option<QueryComparison> = None;
     while let Some(candidate) = cursor.next(ctx.engine, name)? {
-        frame.select(candidate);
-        let matches = frame.evaluate(ctx, |ctx| {
-            let value = eval_inner(ctx, predicate)?;
-            Ok(is_truthy(&value, &ctx.engine.symbol_table))
-        })?;
+        let matches = if let Some(result) = comparison
+            .as_ref()
+            .and_then(|cmp| cmp.matches(ctx.engine, candidate))
+        {
+            result
+        } else {
+            // Keep tracing, action bodies, mixed types and errors on the
+            // normal path. The cursor still accounts for every prefix.
+            let prepare = !cfg!(feature = "tracing")
+                && frame.selected.is_empty()
+                && matches!(name, "any-factp" | "find-fact" | "find-all-facts");
+            frame.select(candidate);
+            frame.evaluate(ctx, |ctx| {
+                let value = eval_inner(ctx, predicate)?;
+                if prepare {
+                    comparison = QueryComparison::prepare(ctx, &frame.members, predicate);
+                }
+                Ok(is_truthy(&value, &ctx.engine.symbol_table))
+            })?
+        };
         if is_halted(ctx) {
             break;
         }
