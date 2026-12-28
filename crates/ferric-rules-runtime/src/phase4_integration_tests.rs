@@ -566,6 +566,48 @@ fn rhs_bind_can_rebind_local_variable() {
 }
 
 #[test]
+fn repeated_rhs_binds_read_current_values_and_preserve_nested_effects() {
+    let mut engine = new_utf8_engine();
+    load_ok(
+        &mut engine,
+        r"
+        (deffacts seed (number 7))
+        (defrule step (number ?x) =>
+            (bind ?total 0)
+            (loop-for-count (?i 1 3)
+                (bind ?total (+ ?total (bind ?x (+ ?x ?i))))
+                (bind ?saved (assert (step ?i ?x ?total))))
+            (bind ?x)
+            (printout t ?x crlf ?total crlf))",
+    );
+    for _ in 0..2 {
+        engine.reset().unwrap();
+        let run = run_to_completion(&mut engine);
+        assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+        assert_eq!(engine.get_output("t"), Some("7\n31\n"));
+        assert_eq!(engine.find_facts("step").unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn loop_binds_keep_multifield_aliases_visible() {
+    let mut engine = new_utf8_engine();
+    load_ok(
+        &mut engine,
+        r"
+        (deffacts seed (data a b c))
+        (defrule count (data $?parts) =>
+            (bind ?n 0)
+            (loop-for-count 2 (bind ?n (+ ?n (length$ ?parts))))
+            (printout t ?n))",
+    );
+    engine.reset().unwrap();
+    let run = run_to_completion(&mut engine);
+    assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+    assert_eq!(engine.get_output("t"), Some("6"));
+}
+
+#[test]
 fn trailing_multivariable_capture_behaves_as_multifield_in_rhs() {
     let mut engine = new_utf8_engine();
     let source = r"
