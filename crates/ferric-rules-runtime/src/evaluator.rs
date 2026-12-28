@@ -2407,10 +2407,7 @@ fn method_may_apply(method: &RegisteredMethod, arg_values: &[Value]) -> bool {
     } else {
         arg_values.len() == fixed_count
     };
-    if !arity
-        || method.parameter_queries.iter().any(Option::is_some)
-        || method.wildcard_query.is_some()
-    {
+    if !arity || method.has_queries() {
         return arity;
     }
     arg_values.iter().enumerate().all(|(i, value)| {
@@ -2525,7 +2522,8 @@ fn select_method(
     start: usize,
     span: Option<&SourceSpan>,
 ) -> Result<Option<SelectedMethod>, EvalError> {
-    for (index, method) in chain.generic.methods.iter().enumerate().skip(start) {
+    for index in chain.generic.candidate_positions(&chain.arg_values, start) {
+        let method = &chain.generic.methods[index];
         // Replacement arguments from override-next-method can change arity
         // and type applicability, so the chain holds every method.
         if !method_may_apply(method, &chain.arg_values) {
@@ -2602,14 +2600,16 @@ fn dispatch_generic_values(
     arg_values: Vec<Value>,
     span: Option<SourceSpan>,
 ) -> Result<Value, EvalError> {
-    if !generic
-        .methods()
-        .any(|method| method_may_apply(method, &arg_values))
-    {
-        return Err(no_applicable_method(&generic.name, &arg_values, span));
-    }
     let max_call_depth = ctx.engine.config.effective_max_call_depth();
     if ctx.call_depth >= max_call_depth {
+        // At the limit a statically impossible call still reports no method.
+        // On the normal path selection itself performs this check once.
+        if !generic
+            .candidate_positions(&arg_values, 0)
+            .any(|i| method_may_apply(&generic.methods[i], &arg_values))
+        {
+            return Err(no_applicable_method(&generic.name, &arg_values, span));
+        }
         ferric_event!(warn, callable = %generic.name, call_depth = ctx.call_depth, max_call_depth, "eval_recursion_limit_reached");
         return Err(EvalError::RecursionLimit {
             name: generic.name.clone(),
@@ -12214,6 +12214,110 @@ mod tests {
                 None
             },
             body: vec![],
+        }
+    }
+
+    #[test]
+    fn indexed_candidates_match_the_linear_prefilter_from_every_position() {
+        use ferric_rules_core::value::{ExternalAddress, ExternalTypeId};
+        let mut engine = crate::Engine::with_rules(
+            "(defmethod g () 0)
+             (defmethod g ((?x INTEGER)) 1)
+             (defmethod g ((?x FLOAT)) 2)
+             (defmethod g ((?x NUMBER)) 3)
+             (defmethod g ((?x SYMBOL)) 4)
+             (defmethod g ((?x STRING)) 5)
+             (defmethod g ((?x LEXEME)) 6)
+             (defmethod g ((?x STRING INTEGER)) 7)
+             (defmethod g ((?x MULTIFIELD)) 8)
+             (defmethod g ((?x INSTANCE-NAME)) 9)
+             (defmethod g ((?x FACT-ADDRESS)) 10)
+             (defmethod g ((?x EXTERNAL-ADDRESS)) 11)
+             (defmethod g ((?x SYMBOL (eq ?x ok)) (?y FLOAT)) 12)
+             (defmethod g ((?x INTEGER) (?y STRING)) 13)
+             (defmethod g (?x ($?rest INTEGER)) 14)
+             (defmethod g ((?x NUMBER) ?y ($?rest (neq ?current-argument 0))) 15)
+             (defmethod g ($?args) 16)",
+        )
+        .unwrap();
+        let values = [
+            Value::Integer(1),
+            Value::Float(1.0),
+            Value::Void,
+            engine.eval_str("ok").unwrap(),
+            engine.eval_str("\"text\"").unwrap(),
+            engine.eval_str("[object]").unwrap(),
+            engine.eval_str("(create$)").unwrap(),
+            Value::FactAddress(FactAddress::dummy()),
+            Value::ExternalAddress(ExternalAddress {
+                type_id: ExternalTypeId(1),
+                token: 2,
+            }),
+        ];
+        let generic = engine
+            .generics
+            .get(engine.module_registry.main_module_id(), "g")
+            .unwrap();
+        let check = |args: &[Value]| {
+            for start in 0..=generic.methods.len() {
+                let eligible = |&i: &usize| method_may_apply(&generic.methods[i], args);
+                let expected = (start..generic.methods.len())
+                    .filter(eligible)
+                    .collect::<Vec<_>>();
+                let actual = generic
+                    .candidate_positions(args, start)
+                    .filter(eligible)
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected, "{args:?} from {start}");
+            }
+        };
+        check(&[]);
+        for x in &values {
+            check(std::slice::from_ref(x));
+            for y in &values {
+                check(&[x.clone(), y.clone()]);
+                check(&[x.clone(), y.clone(), Value::Integer(0)]);
+            }
+        }
+    }
+
+    #[test]
+    fn forty_method_candidates_preserve_the_original_positions() {
+        let kinds = [
+            "INTEGER",
+            "FLOAT",
+            "SYMBOL",
+            "STRING",
+            "MULTIFIELD",
+            "INSTANCE-NAME",
+        ];
+        for (rotation, expected) in [(0, vec![0]), (1, vec![0, 33])] {
+            let mut order = kinds;
+            order.rotate_left(rotation);
+            let mut generic = GenericFunction::new("twice".into());
+            for x in order {
+                for y in kinds {
+                    let method = make_method(0, vec![types(&[x]), types(&[y])], false);
+                    generic.define_method(None, method).unwrap();
+                }
+            }
+            for x in ["STRING", "SYMBOL", "FLOAT", "INTEGER"] {
+                generic
+                    .define_method(None, make_method(0, vec![types(&[x])], false))
+                    .unwrap();
+            }
+            let args = [Value::Integer(1)];
+            let first = generic
+                .methods()
+                .position(|method| method_may_apply(method, &args))
+                .unwrap();
+            let mut visits = Vec::new();
+            let found = generic.candidate_positions(&args, 0).find(|&i| {
+                visits.push(i);
+                method_may_apply(&generic.methods[i], &args)
+            });
+            assert_eq!(found, Some(first));
+            assert_eq!(visits, expected);
         }
     }
 

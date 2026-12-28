@@ -15,8 +15,8 @@ pub struct CallableCase {
 }
 
 /// Small deffunctions called directly and through `funcall`, a long branch that
-/// is never taken, a generic with 40 methods, and a chain of five methods.
-pub fn callable_cases() -> [CallableCase; 5] {
+/// is never taken, small and large generics, and a chain of five methods.
+pub fn callable_cases() -> [CallableCase; 7] {
     let increment = "(deffunction increment (?x) (+ ?x 1))".to_owned();
     let mut long_branch = "(deffunction absolute (?x) (if (< ?x 0) then".to_owned();
     for i in 0..50 {
@@ -31,19 +31,26 @@ pub fn callable_cases() -> [CallableCase; 5] {
         "MULTIFIELD",
         "INSTANCE-NAME",
     ];
-    let mut methods = String::new();
-    for first in kinds {
-        for second in kinds {
-            writeln!(
-                methods,
-                "(defmethod twice ((?x {first}) (?y {second})) (create$ ?x ?y))"
-            )
-            .unwrap();
+    let methods = |order: [&str; 6]| {
+        let mut source = String::new();
+        for first in order {
+            for second in kinds {
+                writeln!(
+                    source,
+                    "(defmethod twice ((?x {first}) (?y {second})) (create$ ?x ?y))"
+                )
+                .unwrap();
+            }
         }
-    }
-    for kind in ["STRING", "SYMBOL", "FLOAT", "INTEGER"] {
-        writeln!(methods, "(defmethod twice ((?x {kind})) (+ ?x ?x))").unwrap();
-    }
+        for kind in ["STRING", "SYMBOL", "FLOAT", "INTEGER"] {
+            writeln!(source, "(defmethod twice ((?x {kind})) (+ ?x ?x))").unwrap();
+        }
+        source
+    };
+    // The original declaration order puts the unary INTEGER method first.
+    // Exercise a late hit too, changing only the order of the binary methods.
+    let mut late = kinds;
+    late.rotate_left(1);
     let mut chain = "(defmethod chain ($?x) (nth$ 1 ?x))".to_owned();
     for parameter in ["?x", "(?x NUMBER)", "(?x INTEGER)", "(?x INTEGER (> ?x 0))"] {
         write!(
@@ -72,8 +79,20 @@ pub fn callable_cases() -> [CallableCase; 5] {
             model: |i| i + 1,
         },
         CallableCase {
+            name: "generic_1_method",
+            definitions: "(defmethod twice ((?x INTEGER)) (+ ?x ?x))".to_owned(),
+            call: "(twice ?i)",
+            model: |i| 2 * i,
+        },
+        CallableCase {
             name: "generic_40_methods",
-            definitions: methods,
+            definitions: methods(kinds),
+            call: "(twice ?i)",
+            model: |i| 2 * i,
+        },
+        CallableCase {
+            name: "generic_40_methods_late",
+            definitions: methods(late),
             call: "(twice ?i)",
             model: |i| 2 * i,
         },

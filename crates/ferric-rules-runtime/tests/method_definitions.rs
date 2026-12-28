@@ -2,7 +2,8 @@
 
 use std::fmt::Write;
 
-use ferric_rules_runtime::{Engine, EngineConfig, RunLimit};
+use ferric_rules_runtime::evaluator::EvalError;
+use ferric_rules_runtime::{Engine, EngineConfig, EvalStrError, RunLimit};
 
 /// What each expression prints, one per line.
 fn call(engine: &mut Engine, expressions: &[&str]) -> String {
@@ -17,7 +18,11 @@ fn call(engine: &mut Engine, expressions: &[&str]) -> String {
     engine.reset().unwrap();
     engine.clear_output_channel("t");
     engine.run(RunLimit::Unlimited).unwrap();
-    assert!(engine.action_diagnostics().is_empty());
+    assert!(
+        engine.action_diagnostics().is_empty(),
+        "{:?}",
+        engine.action_diagnostics()
+    );
     engine.get_output("t").unwrap_or_default().to_owned()
 }
 
@@ -31,6 +36,122 @@ fn with_restored(engine: Engine) -> Vec<Engine> {
     #[cfg(not(feature = "serde"))]
     let restored = Vec::new();
     restored.into_iter().chain([engine]).collect()
+}
+
+#[test]
+fn indexed_chains_recheck_queries_with_original_and_replacement_arguments() {
+    let mut engine = Engine::with_rules(&indexed_generic(
+        "(defglobal ?*seen* = 0)
+         (deffunction mark ()
+           (bind ?*seen* (+ ?*seen* 1)) (printout t ?*seen*) TRUE)
+         (defmethod pick ((?x INTEGER))
+           (create$ (call-next-method) (override-next-method word 9) (call-next-method)))
+         (defmethod pick ((?x NUMBER (mark))) ?*seen*)
+         (defmethod pick ((?x SYMBOL (progn (printout t s) TRUE)) (?y STRING)) wrong)
+         (defmethod pick ((?x SYMBOL) (?y INTEGER)) ?y)
+         (defmethod pick ((?x STRING (/ 1 0))) wrong)",
+    ))
+    .unwrap();
+    // The SYMBOL query prints even though the second type will reject the method.
+    assert_eq!(
+        call(&mut engine, &["(pick 5)", "(funcall pick 7)"]),
+        "1s2(1 9 2)\n3s4(3 9 4)\n"
+    );
+    assert!(matches!(
+        engine.eval_str("(pick \"text\")"),
+        Err(EvalStrError::Evaluation(EvalError::DivisionByZero { .. }))
+    ));
+    assert_eq!(call(&mut engine, &["(pick 1)"]), "1s2(1 9 2)\n");
+}
+
+/// Put unrelated arities in the same definition to exercise indexed selection.
+fn indexed_generic(source: &str) -> String {
+    let mut definitions = String::new();
+    for kind in [
+        "FLOAT",
+        "SYMBOL",
+        "STRING",
+        "INTEGER",
+        "MULTIFIELD",
+        "INSTANCE-NAME",
+        "NUMBER",
+        "LEXEME",
+    ] {
+        writeln!(
+            definitions,
+            "(defmethod pick ((?a FLOAT) (?b {kind}) ?c) unrelated)"
+        )
+        .unwrap();
+    }
+    definitions.push_str(source);
+    definitions
+}
+
+#[test]
+fn method_changes_after_warmup_and_restore_use_the_new_positions() {
+    let mut engine = Engine::with_rules(&indexed_generic(
+        r#"(defmethod pick 20 ((?x INTEGER)) (build "(defmethod pick ((?y INTEGER)) 99)"))
+           (defmethod pick (?x) other)"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        call(&mut engine, &["(pick a)", "(pick 1)"]),
+        "other\nFALSE\n"
+    );
+    assert!(engine.get_output("werror").unwrap().contains("GENRCFUN1"));
+    for mut engine in with_restored(engine) {
+        assert_eq!(call(&mut engine, &["(pick a)"]), "other\n");
+        // Take over the old index, removing its integer restriction.
+        engine
+            .load_str("(defmethod pick 20 ((?v SYMBOL)) symbol)")
+            .unwrap();
+        assert_eq!(
+            call(&mut engine, &["(pick 1)", "(pick a)"]),
+            "other\nsymbol\n"
+        );
+        engine
+            .load_str(
+                "(defmethod pick ((?v SYMBOL)) replaced)
+                 (defmethod pick ((?v INTEGER)) added)",
+            )
+            .unwrap();
+        assert_eq!(
+            call(&mut engine, &["(pick 1)", "(pick a)"]),
+            "added\nreplaced\n"
+        );
+    }
+}
+
+#[test]
+fn recursion_limit_precedes_queries_but_follows_static_rejection() {
+    let mut config = EngineConfig::utf8();
+    config.max_call_depth = 1;
+    let mut engine = Engine::with_rules_config(
+        &indexed_generic(
+            "(defmethod pick ((?x FLOAT)) float)
+         (defmethod pick ((?x SYMBOL (printout t wrong)) ?y) symbol)
+         (deffunction one (?x) (pick ?x))
+         (deffunction two (?x) (pick ?x 2))",
+        ),
+        config,
+    )
+    .unwrap();
+    assert!(matches!(
+        engine.eval_str("(one 1)"),
+        Err(EvalStrError::Evaluation(
+            EvalError::NoApplicableMethod { .. }
+        ))
+    ));
+    for source in ["(one 1.0)", "(two 1)", "(two sym)"] {
+        assert!(
+            matches!(
+                engine.eval_str(source),
+                Err(EvalStrError::Evaluation(EvalError::RecursionLimit { .. }))
+            ),
+            "{source}"
+        );
+    }
+    assert_eq!(engine.get_output("t").unwrap_or_default(), "");
 }
 
 #[test]
