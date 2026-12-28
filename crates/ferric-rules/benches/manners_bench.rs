@@ -1,6 +1,7 @@
 mod support;
 
 use criterion::{criterion_group, criterion_main, Criterion};
+use ferric_rules::core::ConflictResolutionStrategy;
 use ferric_rules::runtime::{Engine, EngineConfig, RunLimit};
 use support::manners::generate_manners_source;
 
@@ -94,18 +95,46 @@ fn bench_manners_96(c: &mut Criterion) {
 }
 
 fn bench_manners_128(c: &mut Criterion) {
+    use ConflictResolutionStrategy::{Breadth, Depth, Lex, Mea};
+
     let source = generate_manners_source(128);
     let mut group = c.benchmark_group("manners_128");
     group.sample_size(10);
-    group.bench_function("manners_128_guests", |b| {
-        validate_workload(&source, 128);
-        b.iter(|| {
-            let mut engine = Engine::new(EngineConfig::utf8());
-            engine.load_str(&source).unwrap();
-            engine.reset().unwrap();
-            engine.run(RunLimit::Unlimited).unwrap()
+    for (name, strategy) in [
+        ("manners_128_guests", Depth),
+        ("manners_128_guests_breadth", Breadth),
+        ("manners_128_guests_lex", Lex),
+        ("manners_128_guests_mea", Mea),
+    ] {
+        group.bench_function(name, |b| {
+            let make_engine = || Engine::new(EngineConfig::utf8().with_strategy(strategy));
+            let mut oracle = make_engine();
+            oracle.load_str(&source).unwrap();
+            support::verify_reset_run(&mut oracle, 128);
+            support::manners::check(&oracle, 128);
+            // Adjacent guests have different hobbies. The first seat goes
+            // to the oldest guest for breadth and the newest otherwise.
+            // The same choice remains available at every subsequent seat.
+            for id in support::template_ids(&oracle, "seating") {
+                let seat = support::integer(oracle.get_fact_slot_by_name(id, "seat").unwrap());
+                let guest = oracle.get_fact_slot_by_name(id, "guest").unwrap();
+                let expected = if strategy == Breadth {
+                    seat - 1
+                } else {
+                    128 - seat
+                };
+                assert_eq!(support::symbol(&oracle, guest), format!("g{expected}"));
+            }
+            assert!(oracle.action_diagnostics().is_empty());
+            drop(oracle);
+            b.iter(|| {
+                let mut engine = make_engine();
+                engine.load_str(&source).unwrap();
+                engine.reset().unwrap();
+                engine.run(RunLimit::Unlimited).unwrap()
+            });
         });
-    });
+    }
     group.finish();
 }
 

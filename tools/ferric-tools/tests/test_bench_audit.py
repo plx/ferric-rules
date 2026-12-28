@@ -19,19 +19,31 @@ def test_audit_uses_median_and_preserves_raw_measurements(tmp_path):
     source.mkdir(parents=True)
     estimates = {"median": {"point_estimate": 7.0}, "mean": {"point_estimate": 99.0}}
     (source / "estimates.json").write_text(json.dumps(estimates))
+    (source / "benchmark.json").write_text('{"full_id": "group/case"}')
     (source / "sample.json").write_text('{"sample": [3, 7, 11]}')
     result = bench_audit.read_medians(tmp_path / "criterion", "paired", tmp_path / "retained")
-    assert result == {"case": 7.0}
-    for filename in ("estimates.json", "sample.json"):
+    assert result == {"group/case": 7.0}
+    for filename in ("estimates.json", "sample.json", "benchmark.json"):
         assert (tmp_path / "retained" / "case" / "paired" / filename).read_bytes() == (
             source / filename
         ).read_bytes()
+
+
+def test_audit_rejects_duplicate_full_ids(tmp_path):
+    for name in ("case", "case_2"):
+        source = tmp_path / "criterion" / name / "paired"
+        source.mkdir(parents=True)
+        (source / "benchmark.json").write_text('{"full_id": "group/case"}')
+        (source / "estimates.json").write_text('{"median": {"point_estimate": 7.0}}')
+    with pytest.raises(ValueError, match="duplicate Criterion ID"):
+        bench_audit.read_medians(tmp_path / "criterion", "paired", tmp_path / "retained")
 
 
 @pytest.mark.parametrize("value", [0, -1, "bad", float("inf"), float("nan")])
 def test_audit_rejects_invalid_medians(tmp_path, value):
     source = tmp_path / "criterion" / "case" / "paired"
     source.mkdir(parents=True)
+    (source / "benchmark.json").write_text('{"full_id": "case"}')
     (source / "estimates.json").write_text(json.dumps({"median": {"point_estimate": value}}))
     with pytest.raises(ValueError, match="invalid median"):
         bench_audit.read_medians(tmp_path / "criterion", "paired", tmp_path / "retained")
@@ -95,6 +107,7 @@ def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypat
                 continue
             dest = cwd / "target" / "criterion" / case / label
             dest.mkdir(parents=True)
+            (dest / "benchmark.json").write_text(json.dumps({"full_id": case}))
             value = 10 if cwd.name == "base" else 8
             (dest / "estimates.json").write_text(json.dumps({"median": {"point_estimate": value}}))
 

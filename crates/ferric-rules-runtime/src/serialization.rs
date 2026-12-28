@@ -1931,6 +1931,30 @@ mod tests {
     }
 
     #[test]
+    fn saved_reverse_keys_must_match_the_agenda_before_they_are_discarded() {
+        let mut engine = Engine::with_rules("(defrule each (item ?) =>)").unwrap();
+        engine.assert_ordered("item", 1_i64).unwrap();
+        engine.assert_ordered("item", 2_i64).unwrap();
+        for change in 0..3 {
+            let result = alter_state(&engine, |state| {
+                let keys = state["rete"]["agenda"]["id_to_key"].as_array_mut().unwrap();
+                assert_eq!(keys.len(), 3); // sentinel and two live slots
+                match change {
+                    0 => {
+                        keys.pop();
+                    }
+                    1 => keys.swap(1, 2),
+                    _ => keys.push(keys[1].clone()),
+                }
+            });
+            assert!(matches!(
+                result,
+                Err(SerializationError::Decode(message)) if message.contains("agenda reverse keys")
+            ));
+        }
+    }
+
+    #[test]
     fn corrupt_runtime_metadata_and_ordering_are_rejected() {
         let mut engine = Engine::with_rules("(deftemplate item (slot value)) (defglobal ?*count* = 0) (defrule pick (item (value ?n)) => (bind ?*count* (+ ?*count* 1)))").unwrap();
         engine

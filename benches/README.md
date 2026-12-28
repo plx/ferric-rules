@@ -288,6 +288,21 @@ retains one activation per input fact. Untimed oracles check firing counts, exac
 output order, retained dormant matches, and quiescence. The scaling gate measures
 execution after setup to catch repeated scans of the dormant agenda.
 
+### Agenda keys with long recency lists
+
+The core `storage_indices_bench` target includes `agenda_long_basis` for depth,
+breadth, LEX and MEA. Every activation has 24 recency tags, with absent and
+out-of-order tags after the newest one. The `cycle` cases add 1,024 activations,
+cancel every fourth token and drain the rest. Input construction and cloning
+stay outside the timer. The `cancel` cases time only those cancellations with
+256 or 1,024 entries after a focus miss has built the per-rule index. Each
+case checks the full remaining order and the indexes outside the timer.
+
+The 128-guest Manners group exercises cancellation in a complete program.
+The original `manners_128_guests` uses depth. The `_breadth`, `_lex` and
+`_mea` variants change only the strategy. Before timing, each checks the guest
+at every seat, the firing count and quiescence.
+
 ### Small ordered memberships
 
 `storage_indices_bench` includes `beta_membership_sizes/{1,2,3,32,1024}`. It times

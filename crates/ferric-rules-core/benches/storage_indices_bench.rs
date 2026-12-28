@@ -7,14 +7,15 @@
     clippy::redundant_closure_for_method_calls
 )]
 
-use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
+use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use ferric_rules_core::{
     Activation, ActivationId, ActivationSeq, Agenda, AlphaEntryType, AlphaMemory, AlphaMemoryId,
     AlphaNetwork, AtomKey, BetaMemory, BetaMemoryId, BetaNetwork, BoundValues, CompilableCondition,
-    CompilablePattern, ConstantTest, ConstantTestType, Decision, Fact, FactBase, FactId,
-    MatchMemory, MatchMemoryId, ModuleId, NccGroupKey, NccMemory, NccMemoryId, NodeId, Relation,
-    ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex, StringEncoding, Symbol, SymbolTable,
-    TemplateId, Timestamp, Token, TokenId, TokenStore, Value, VarMap,
+    CompilablePattern, ConflictResolutionStrategy, ConstantTest, ConstantTestType, Decision, Fact,
+    FactBase, FactId, MatchMemory, MatchMemoryId, ModuleId, NccGroupKey, NccMemory, NccMemoryId,
+    NodeId, RecencyTag, Relation, ReteCompiler, ReteNetwork, RuleId, Salience, SlotIndex,
+    StringEncoding, Symbol, SymbolTable, TemplateId, Timestamp, Token, TokenId, TokenStore, Value,
+    VarMap,
 };
 use slotmap::SlotMap;
 use smallvec::SmallVec;
@@ -1199,6 +1200,118 @@ fn bench_ncc_memory_outer_index_cycle(c: &mut Criterion) {
     });
 }
 
+/// Every basis spills. Its first tag is its unique maximum, so LEX and
+/// MEA must agree with depth even though the rest of the tags are unsorted.
+fn long_activations(tokens: &[TokenId]) -> Vec<Activation> {
+    tokens
+        .iter()
+        .enumerate()
+        .map(|(i, &token)| {
+            let timestamp = Timestamp::new((i + 100) as u64);
+            let mut recency = SmallVec::with_capacity(24);
+            recency.push(RecencyTag::from_timestamp(timestamp).unwrap());
+            for j in 1..24 {
+                recency.push(if j % 5 == 0 {
+                    RecencyTag::ABSENT
+                } else {
+                    RecencyTag::from_timestamp(Timestamp::new(((i + 7 * j) % 37) as u64)).unwrap()
+                });
+            }
+            Activation {
+                id: ActivationId::default(),
+                rule: RuleId((i % 7) as u32),
+                token,
+                salience: Salience::DEFAULT,
+                complexity: 0,
+                timestamp,
+                activation_seq: ActivationSeq::ZERO,
+                recency,
+            }
+        })
+        .collect()
+}
+
+fn queued(strategy: ConflictResolutionStrategy, input: Vec<Activation>) -> Agenda {
+    let mut agenda = Agenda::with_strategy(strategy);
+    for activation in input {
+        agenda.add(activation);
+    }
+    agenda
+}
+
+fn cancel_quarter(agenda: &mut Agenda, tokens: &[TokenId]) -> usize {
+    tokens
+        .iter()
+        .step_by(4)
+        .map(|&token| agenda.remove_activations_for_token(token).len())
+        .sum()
+}
+
+fn check_cancellations(strategy: ConflictResolutionStrategy, tokens: &[TokenId], focus_miss: bool) {
+    let mut agenda = queued(strategy, long_activations(tokens));
+    if focus_miss {
+        assert!(!agenda.has_matching_rule(|_| false));
+    }
+    assert_eq!(cancel_quarter(&mut agenda, tokens), tokens.len() / 4);
+    agenda.validate_consistency().unwrap();
+    let mut expected: Vec<_> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &token)| (i % 4 != 0).then_some(token))
+        .collect();
+    if strategy != ConflictResolutionStrategy::Breadth {
+        expected.reverse();
+    }
+    for token in expected {
+        assert_eq!(agenda.pop().unwrap().token, token);
+    }
+    assert!(agenda.pop().is_none());
+    agenda.validate_consistency().unwrap();
+}
+
+fn bench_long_agenda(c: &mut Criterion) {
+    let mut group = c.benchmark_group("agenda_long_basis");
+    for strategy in [
+        ConflictResolutionStrategy::Depth,
+        ConflictResolutionStrategy::Breadth,
+        ConflictResolutionStrategy::Lex,
+        ConflictResolutionStrategy::Mea,
+    ] {
+        let tokens = token_ids(1024);
+        let input = long_activations(&tokens);
+        group.bench_function(BenchmarkId::new("cycle", format!("{strategy:?}")), |b| {
+            check_cancellations(strategy, &tokens, false);
+            b.iter_batched(
+                || input.clone(),
+                |batch| {
+                    let mut agenda = queued(strategy, batch);
+                    black_box(cancel_quarter(&mut agenda, &tokens));
+                    while let Some(activation) = agenda.pop() {
+                        black_box(activation.id);
+                    }
+                },
+                BatchSize::PerIteration,
+            );
+        });
+        for n in [256, 1024] {
+            let id = BenchmarkId::new(format!("cancel_{strategy:?}"), n);
+            group.bench_function(id, |b| {
+                check_cancellations(strategy, &tokens[..n], true);
+                b.iter_batched_ref(
+                    || {
+                        let mut agenda = queued(strategy, input[..n].to_vec());
+                        assert!(!agenda.has_matching_rule(|_| false));
+                        agenda
+                    },
+                    |agenda| cancel_quarter(agenda, &tokens[..n]),
+                    BatchSize::PerIteration,
+                );
+            });
+        }
+    }
+    group.finish();
+}
+
 fn bench_agenda_token_index_cycle(c: &mut Criterion) {
     let token_pool = token_ids(128);
 
@@ -1316,10 +1429,11 @@ fn bench_token_cascade_stack(c: &mut Criterion) {
                 expected.push(id);
             }
             let removed = oracle.remove_cascade(root);
-            assert_eq!(
-                removed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-                expected
-            );
+            // remove_cascade promises membership, not the stack's sibling order.
+            let mut actual: Vec<_> = removed.iter().map(|(id, _)| *id).collect();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(actual, expected);
             assert_eq!(removed.len(), 1 + width * depth);
             assert!(oracle.is_empty());
             b.iter_batched_ref(
@@ -1357,5 +1471,6 @@ criterion_group!(
     bench_match_memory_outer_index_cycle,
     bench_ncc_memory_outer_index_cycle,
     bench_agenda_token_index_cycle,
+    bench_long_agenda,
 );
 criterion_main!(benches);

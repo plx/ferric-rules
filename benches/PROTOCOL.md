@@ -19,13 +19,15 @@ cargo bench -p ferric-rules --bench waltz_bench -- --noplot
 cargo bench -p ferric-rules --bench manners_bench -- --noplot
 ```
 
-### Paired reset, match and withdrawal comparisons
+### Paired comparisons for selected workloads
 
 The manual **Perf Compare** workflow accepts two full commit SHAs and a
 `workload_set`. Use `audit-reset` for the 100- and 1,000-item lifecycle phases
 and the 200-sensor exists control. Use `audit-matches` for parent walks, joins,
 Manners, Waltz, a result query and lifecycle controls. Use `audit-withdrawal`
 for churn, negation, Manners, cascades and the gate withdrawal controls.
+Use `audit-agenda` for all four strategies, dormant focus, Manners, token
+cancellation and long recency lists.
 To run locally, use
 `python3 scripts/bench-audit.py BASE_SHA HEAD_SHA audit-matches OUTPUT_DIR`
 with Python 3.11 or newer and an output directory outside the repository.

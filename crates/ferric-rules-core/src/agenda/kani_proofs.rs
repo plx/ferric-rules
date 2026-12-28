@@ -38,13 +38,13 @@
 //!   `next_seq`, `add` assigns the current sequence (zero after the exhaustion
 //!   rebase), advances the counter without overflow, and indexes the
 //!   activation once (one entry in `activations`, `ordering` and the token
-//!   index; its `id_to_key` entry is `build_key` of the stored activation;
+//!   index; the tree entry has the stored activation’s `build_key`;
 //!   no per-rule index is created).
 //! - `add_to_empty_agenda_is_indexed`: after one `add` to an empty agenda
 //!   (depth; symbolic salience, complexity and starting `next_seq`), every
 //!   condition `validate_consistency` checks for a one-activation agenda holds,
 //!   checked directly: the activation is the first `ordering` entry under its
-//!   current key (the entry `pop` removes), `id_to_key` holds that key, the
+//!   current key (the entry `pop` removes), the
 //!   token index lists exactly that activation, its `id` is its slot key, and
 //!   its sequence is below `next_seq`.
 //! - `clear_resets_sequence_and_indexes`: `clear` empties every index, drops
@@ -472,7 +472,8 @@ fn add_never_overflows_sequence_counter() {
     assert_eq!(agenda.len(), 1);
     assert_eq!(agenda.ordering.len(), 1);
     assert_eq!(agenda.token_to_activations.len(), 1);
-    assert!(agenda.id_to_key.get(id) == Some(&agenda.build_key(activation)));
+    let key = agenda.build_key(activation);
+    assert_eq!(agenda.ordering.first_key_value(), Some((&key, &id)));
     assert!(agenda.rule_ordering.is_none());
     kani::cover!(start == u64::MAX);
     kani::cover!(start == u64::MAX - 1);
@@ -481,7 +482,7 @@ fn add_never_overflows_sequence_counter() {
 /// After one `add` to an empty agenda, for any salience, complexity and
 /// starting `next_seq` (exhaustion rebase included), the activation is the
 /// first entry of `ordering` under the key the strategy builds for it (the
-/// entry `pop` removes), `id_to_key` holds that key, and the token index
+/// entry `pop` removes), and the token index
 /// lists exactly that activation: the `validate_consistency` conditions for a
 /// one-activation agenda, checked directly (calling `validate_consistency`
 /// itself runs out of memory). Bounds: depth strategy (a symbolic strategy
@@ -502,7 +503,6 @@ fn add_to_empty_agenda_is_indexed() {
     let key = agenda.build_key(stored);
     assert_eq!(agenda.ordering.len(), 1);
     assert_eq!(agenda.ordering.first_key_value(), Some((&key, &id)));
-    assert!(agenda.id_to_key.get(id) == Some(&key));
     assert_eq!(agenda.token_to_activations.len(), 1);
     let indexed = agenda.token_to_activations.get(&token(0)).unwrap();
     assert!(indexed.len() == 1 && indexed.contains(&id));
@@ -542,7 +542,6 @@ fn clear_resets_sequence_and_indexes() {
     agenda.clear();
     assert!(agenda.is_empty());
     assert!(agenda.ordering.is_empty());
-    assert!(agenda.id_to_key.is_empty());
     assert!(agenda.token_to_activations.is_empty());
     assert!(agenda.rule_ordering.is_none());
     assert_eq!(agenda.next_seq, ActivationSeq::ZERO);
