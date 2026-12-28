@@ -180,6 +180,18 @@ def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypat
     measurements = json.loads((output / "measurements.json").read_text())
     assert measurements["rustflags"] == flags
     assert measurements["base_rustflags"] == base_flags
+    if suite.removesuffix("-long") == "audit-stack":
+        reference = set(measurements["selections"]["Reference"])
+        controls = set(measurements["selections"]["Controls"])
+        assert (len(reference), len(controls)) == (37, 29)
+        assert reference.isdisjoint(controls)
+        assert reference | controls == cases
+        assert {"expression_query_find_all_10k", "manners_128/manners_128_guests"} <= reference
+        assert {"eval_callables/first/deffunction", "lifecycle_load_only_1000"} <= controls
+        report = (output / "report.md").read_text()
+        before, after = report.split("## Controls")
+        assert all(f"| {name} |" in before for name in reference)
+        assert all(f"| {name} |" in after for name in controls)
     rounds = measurements["rounds"]
     assert len(rounds) == 2
     for result in rounds:
