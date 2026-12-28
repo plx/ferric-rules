@@ -161,6 +161,21 @@ fn main() {
             case.check(engine, callables::CALLS);
         });
     }
+    let counted = (
+        "counted_100000",
+        support::loops::counted(100_000),
+        5_000_050_000,
+    );
+    for (name, source, answer) in std::iter::once(counted).chain(support::loops::controls()) {
+        probe(name, &source, 1, |engine| {
+            let ids = support::template_ids(engine, "result");
+            assert_eq!(ids.len(), 1);
+            assert_eq!(
+                support::integer(engine.get_fact_slot_by_name(ids[0], "val").unwrap()),
+                answer
+            );
+        });
+    }
     for n in [1_000, 2_000] {
         probe(
             &format!("churn_{n}"),

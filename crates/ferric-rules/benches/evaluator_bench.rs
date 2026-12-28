@@ -149,27 +149,6 @@ fn generate_deffunction_source(n: usize) -> String {
     source
 }
 
-/// Loop-for-count in RHS: single rule fires once with tight loop.
-fn generate_loop_source(n: usize) -> String {
-    let mut source = String::new();
-    writeln!(
-        source,
-        "\
-(deftemplate result (slot val))
-(deffacts init (trigger))
-
-(defrule loop-test
-    (trigger)
-    =>
-    (bind ?sum 0)
-    (loop-for-count (?i 1 {n})
-        (bind ?sum (+ ?sum ?i)))
-    (assert (result (val ?sum))))"
-    )
-    .unwrap();
-    source
-}
-
 /// String operations at scale: rules concatenate string fragments.
 fn generate_string_source(n: usize) -> String {
     let mut source = String::from(
@@ -315,7 +294,7 @@ fn bench_evaluator_deffunction(c: &mut Criterion) {
 fn bench_evaluator_loop(c: &mut Criterion) {
     let mut group = c.benchmark_group("eval_loop");
 
-    let source_1000 = generate_loop_source(1000);
+    let source_1000 = support::loops::counted(1000);
     group.bench_function("eval_loop_1000", |b| {
         validate_sum(&source_1000, 1000);
         b.iter(|| {
@@ -326,7 +305,7 @@ fn bench_evaluator_loop(c: &mut Criterion) {
         });
     });
 
-    let source_10000 = generate_loop_source(10000);
+    let source_10000 = support::loops::counted(10000);
     group.bench_function("eval_loop_10000", |b| {
         validate_sum(&source_10000, 10000);
         b.iter(|| {
@@ -337,7 +316,7 @@ fn bench_evaluator_loop(c: &mut Criterion) {
         });
     });
 
-    let source_100000 = generate_loop_source(100_000);
+    let source_100000 = support::loops::counted(100_000);
     group.sample_size(10);
     group.bench_function("eval_loop_100000", |b| {
         validate_sum(&source_100000, 100_000);
@@ -430,42 +409,8 @@ fn bench_test_ce_matching(c: &mut Criterion) {
 }
 
 fn bench_control_frames(c: &mut Criterion) {
-    let mut members = String::new();
-    for i in 1..=1000 {
-        write!(members, " {i}").unwrap();
-    }
-    let cases = [
-        (
-            "unnamed_10000",
-            "(loop-for-count 10000 (bind ?sum (+ ?sum 1)))".to_owned(),
-            10000_i64,
-        ),
-        (
-            "progn_1000",
-            format!(
-                "(progn$ (?item (create${members})) (bind ?sum (+ ?sum (* ?item ?item-index))))"
-            ),
-            1000 * 1001 * 2001 / 6,
-        ),
-        (
-            "nested_100x100",
-            "(loop-for-count (?i 1 100) (loop-for-count (?j 1 100) (bind ?sum (+ ?sum 1))))"
-                .to_owned(),
-            10000,
-        ),
-        (
-            "conditional_10000",
-            "(loop-for-count (?i 1 10000) (if (= (mod ?i 2) 0) then (bind ?sum (+ ?sum ?i))))"
-                .to_owned(),
-            5000 * 5001,
-        ),
-    ];
     let mut group = c.benchmark_group("eval_control_frames");
-    for (name, body, expected) in cases {
-        let source = format!(
-            "(deftemplate result (slot val)) (deffacts seed (trigger))
-            (defrule control (trigger) => (bind ?sum 0) {body} (assert (result (val ?sum))))"
-        );
+    for (name, source, expected) in support::loops::controls() {
         if matches!(name, "nested_100x100" | "conditional_10000") {
             group.bench_function(format!("cold/{name}"), |b| {
                 checked_sum(&source, expected);
