@@ -117,6 +117,26 @@ fn probe(name: &str, source: &str, expected: usize, check: impl Fn(&Engine)) {
     }
 }
 
+fn probe_query_storage() {
+    let source = queries::counted_rows();
+    for n in [0, 100, 5_000, 10_000] {
+        for function in ["count-rows", "select-rows"] {
+            let mut engine = phases::prepare(&source);
+            let call = format!("({function} {n:5})");
+            for phase in ["first", "repeat"] {
+                let (value, counts) = measure(|| engine.eval_str(&call).unwrap());
+                if function == "count-rows" {
+                    assert_eq!(support::integer(&value), n);
+                } else {
+                    queries::check_rows(&value, u64::try_from(n).unwrap());
+                }
+                assert!(engine.action_diagnostics().is_empty());
+                report(&format!("{function}_{n}"), phase, counts);
+            }
+        }
+    }
+}
+
 fn main() {
     counter::check();
     println!("workload\tphase\talloc\talloc_zeroed\trealloc\trequests\trequested_bytes");
@@ -130,6 +150,7 @@ fn main() {
     }
     let items = phases::grouped_items(10_000);
     let wide = queries::wide_rows();
+    probe_query_storage();
     for (name, source, expected) in [
         ("traverse_10k", &items, 100),
         ("traverse_wide_1k", &wide, 7),

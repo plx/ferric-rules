@@ -58,6 +58,10 @@ Compare the same workload, compiler, target and features across fresh processes.
 - `load_reset_run` counts engine creation, load, the first reset and execution
   together in a separate sample, as in the churn and Manners benchmarks.
 - `traverse_10k` measures the first and second host calls on unchanged facts.
+- `count-rows_N` and `select-rows_N` measure those same two calls on
+  10,000 rows with N hits, for N = 0, 100, 5,000 and 10,000. The first
+  returns a length and the second returns the addresses. Both include parsing
+  the call. The result stays live through the end of each sample.
 - Engine creation is outside all other counters. Source generation, checking
   answers and printing reports are always outside. At startup a known allocation
   between two no-op samples checks that the counter works and clears between phases.
@@ -231,6 +235,13 @@ materializing the result. The repeat case warms the engine with one call.
 creation, loading, reset, one half-selective query and engine destruction.
 An untimed check compares every public fact index with the expected sequence,
 including after a change of limit and a second reset.
+
+`query_count_10k` scans 10,000 integer IDs with a variable upper bound.
+The repeat cases return counts of 0, 100, 5,000 and 10,000 after one
+warmup call. The address controls return the empty and full multifields.
+The first-call and cold cases count every row. The cold case also includes
+engine creation, load, reset and destruction. The untimed checks compare
+every count and ordered address before and after reset.
 
 ### Comparability after correctness repairs
 
