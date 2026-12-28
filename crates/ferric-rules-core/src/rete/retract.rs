@@ -18,6 +18,8 @@ use std::cmp::Reverse;
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 
+use crate::token::Subtree;
+
 use super::compare::Remaining;
 use super::copies::{ChildPlaces, CopyTime};
 use super::ncc::NccResult;
@@ -112,18 +114,12 @@ impl<H: MatchHost> NetworkDrive<H> {
         ferric_span!(trace_span, "rete_retract", fact_id = ?fact_id);
 
         // Find all tokens containing this fact, with those that extend them.
-        let affected: rustc_hash::FxHashSet<TokenId> =
-            self.token_store.tokens_containing(fact_id).collect();
-        let mut removed = Vec::with_capacity(affected.len());
-        for root in self.token_store.retraction_roots(&affected) {
-            self.token_store.collect_subtree(root, &mut removed);
-        }
-
-        let affected_alpha_mems = self.alpha.memories_containing_fact(fact_id);
-        let mut transitions =
-            self.collect_decisions((fact_id, fact), timestamp, &affected_alpha_mems);
+        let removed = self.token_store.depending_on(fact_id);
+        let mut transitions = self.collect_decisions((fact_id, fact), timestamp);
         if self.partial_match_limit.is_some() {
-            let splits = affected_alpha_mems
+            let splits = self
+                .alpha
+                .memberships(fact_id)
                 .iter()
                 .filter_map(|&memory| self.alpha.accepted_splits(memory, fact_id))
                 .map(SmallVec::len)
@@ -164,7 +160,7 @@ impl<H: MatchHost> NetworkDrive<H> {
         transitions.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
 
         // Remove stale memory references before newly unblocked paths propagate.
-        let mut removed_activations = Vec::with_capacity(4);
+        let mut removed_activations = Vec::new();
         self.remove_tokens(removed, &mut removed_activations);
         for (_, transition) in transitions {
             match transition {
@@ -186,7 +182,7 @@ impl<H: MatchHost> NetworkDrive<H> {
     /// result releases or what follows from that, until its own turn comes. If some of them
     /// have entered the node of a group, all tokens therefore stay for so long.
     pub(super) fn retract_token_cascade(&mut self, token_id: TokenId) {
-        let mut removed = Vec::new();
+        let mut removed = Subtree::new();
         self.token_store.collect_subtree(token_id, &mut removed);
         let results = self.results_among(&removed);
         let pending = self.pending_releases.remove(&token_id).unwrap_or_default();
@@ -321,13 +317,13 @@ impl<H: MatchHost> NetworkDrive<H> {
     }
 
     /// Remove tokens from their memories, the agenda and the store.
-    fn remove_tokens(&mut self, tokens: Vec<TokenId>, activations: &mut Vec<Activation>) {
+    fn remove_tokens(&mut self, tokens: Subtree, activations: &mut Vec<Activation>) {
         // A token leaves the store last, because the others can read its values.
         for &id in &tokens {
             let Some(owner) = self.token_store.get(id).map(|token| token.owner_node) else {
                 continue;
             };
-            activations.extend(self.agenda.remove_activations_for_token(id));
+            self.agenda.remove_activations_into(id, activations);
             if let Some(memory) = self.find_memory_for_node(owner) {
                 let rete = &mut **self;
                 if let Some(memory) = rete.beta.get_memory_mut(memory) {

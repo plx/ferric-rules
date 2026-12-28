@@ -47,6 +47,10 @@ pub struct Token {
     pub owner_node: NodeId,
 }
 
+/// Parent-first work list for a single withdrawal. A leaf or short chain
+/// needs no heap allocation. Larger subtrees spill only for this operation.
+pub(crate) type Subtree = SmallVec<[TokenId; 4]>;
+
 /// What one join binds of a fact.
 pub type BoundValues = SmallVec<[Option<ValueRef>; 2]>;
 
@@ -356,7 +360,7 @@ impl TokenStore {
     pub fn remove_cascade(&mut self, root_id: TokenId) -> Vec<(TokenId, Token)> {
         debug_assert!(self.tokens.contains_key(root_id), "root token must exist");
 
-        let mut subtree = Vec::new();
+        let mut subtree = Subtree::new();
         self.collect_subtree(root_id, &mut subtree);
         let mut removed = Vec::with_capacity(subtree.len());
         for id in subtree {
@@ -367,13 +371,38 @@ impl TokenStore {
         removed
     }
 
+    /// All matches that depend on a fact, each exactly once.
+    pub(crate) fn depending_on(&self, fact: FactId) -> Subtree {
+        let mut removed = Subtree::new();
+        let Some(references) = self.fact_to_tokens.get(&fact) else {
+            return removed;
+        };
+        // The only direct reference cannot have another one above it.
+        if let ReverseTokens::One(root) = references {
+            self.collect_subtree(*root, &mut removed);
+        } else {
+            // Several levels can match the same fact. Keep the same root
+            // selection and traversal order as a general cascade.
+            let affected: HashSet<_> = self.tokens_containing(fact).collect();
+            removed.reserve_exact(affected.len());
+            for root in self.retraction_roots(&affected) {
+                self.collect_subtree(root, &mut removed);
+            }
+        }
+        removed
+    }
+
     /// Append a token and all its descendants to `subtree`, each token before
     /// its children.
-    pub(crate) fn collect_subtree(&self, root_id: TokenId, subtree: &mut Vec<TokenId>) {
+    pub(crate) fn collect_subtree(&self, root_id: TokenId, subtree: &mut Subtree) {
         let mut next = subtree.len();
         subtree.push(root_id);
         while let Some(&id) = subtree.get(next) {
-            subtree.extend(self.children(id));
+            if let Some(children) = self.parent_to_children.get(&id) {
+                // Extend from the set directly so a wide fanout supplies
+                // its length before the first child is appended.
+                subtree.extend(children.into_iter().copied());
+            }
             next += 1;
         }
     }

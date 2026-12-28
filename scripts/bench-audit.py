@@ -34,6 +34,9 @@ SUITES = {
         "ferric-rules": ["join_bench", "manners_bench", "waltz_bench", "engine_bench", "query_bench"],
         "ferric-rules-core": ["storage_indices_bench"],
     },
+    "audit-withdrawal": {
+        "ferric-rules": ["churn_bench", "negation_bench", "manners_bench", "cascade_bench"],
+    },
     "audit-core": {"ferric-rules-core": ["storage_indices_bench"]},
     "audit-full": {"ferric-rules": ["*"]},
     "audit-runtime": {"ferric-rules-runtime": ["*"]},
@@ -44,6 +47,13 @@ SUITES = {
 # Select exact Criterion IDs. Comparing equal but incomplete sets would hide
 # a missing control, e.g. after a benchmark rename on the overlaid head.
 FOCUSED_CASES = {
+    "audit-withdrawal": {
+        "churn_500_facts", "churn_2000_facts", "negation_50_blockers", "negation_1000_blockers",
+        "manners_32_guests", "manners_128/manners_128_guests",
+        "cascade_d3_100k", "cascade_d3_100k_run_only", "cascade_d10_30k/cascade_d10_30k",
+        *(f"retract_independent_memories/{kind}/128" for kind in ("ncc", "exists", "negative")),
+        *(f"gate_withdrawal/{kind}/{n}" for kind in ("siblings", "overlap", "sparse") for n in (256, 1024)),
+    },
     "audit-reset": {
         "exists_200s_50r/exists_200s_50r",
         *(f"lifecycle_{phase}_{size}" for size in (100, 1000)
@@ -77,7 +87,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
     parser.add_argument("head")
-    parser.add_argument("suite", choices=SUITES)
+    longer = [f"{name}-long" for name in FOCUSED_CASES]
+    parser.add_argument("suite", choices=[*SUITES, *longer])
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     for revision in (args.base, args.head):
@@ -106,18 +117,22 @@ def main() -> None:
         profiles[name] = {key: value for key, value in manifest.get("profile", {}).items() if key in {"release", "bench"}}
     if profiles["base"] != profiles["head"]:
         raise ValueError("base and head use different release/bench profiles")
-    suite = SUITES[args.suite]
+    selection_name = args.suite.removesuffix("-long")
+    suite = SUITES[selection_name]
     command = ["cargo", "bench"]
     for package in suite:
         command += ["-p", package]
     command += ["--features", "serde"]
     for bench in dict.fromkeys(bench for benches in suite.values() for bench in benches):
         command += ["--bench", bench]
-    cases = FOCUSED_CASES.get(args.suite)
+    cases = FOCUSED_CASES.get(selection_name)
     selection = ["^(" + "|".join(map(re.escape, sorted(cases))) + ")$"] if cases else []
     sampling = [*selection, "--noplot", "--sample-size", "20", "--warm-up-time", "1",
                 "--measurement-time", "2" if cases else "1"]
-    if cases:
+    if args.suite in longer:
+        sampling = [*selection, "--noplot", "--sample-size", "40", "--warm-up-time", "2",
+                    "--measurement-time", "6", "--nresamples", "50000"]
+    elif cases:
         sampling += ["--nresamples", "10000"]
     metadata = {
         "base_revision": args.base, "head_revision": args.head,

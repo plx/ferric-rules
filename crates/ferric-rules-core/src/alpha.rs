@@ -1121,10 +1121,15 @@ impl AlphaNetwork {
     /// Uses a reverse index populated during assertion for O(1) lookup
     /// rather than scanning all memories.
     pub fn memories_containing_fact(&self, fact_id: FactId) -> Vec<AlphaMemoryId> {
+        self.memberships(fact_id).to_vec()
+    }
+
+    /// Borrow the membership list while preparing a withdrawal, before
+    /// the alpha memories release the fact.
+    pub(crate) fn memberships(&self, fact_id: FactId) -> &[AlphaMemoryId] {
         self.fact_to_memories
             .get(fact_id)
-            .map(|mems| mems.to_vec())
-            .unwrap_or_default()
+            .map_or(&[], SmallVec::as_slice)
     }
 
     /// Whether any alpha memory holds a fact.

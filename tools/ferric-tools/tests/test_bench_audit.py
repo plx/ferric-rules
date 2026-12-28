@@ -59,7 +59,9 @@ def test_audit_rejects_non_sha_input_before_accessing_git(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    "suite,missing", [("audit-matches", False), ("audit-reset", False), ("audit-reset", True)]
+    "suite,missing",
+    [(suite, False) for suite in bench_audit.FOCUSED_CASES]
+    + [("audit-withdrawal-long", False), ("audit-reset", True)],
 )
 def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypatch, suite, missing):
     output = tmp_path / "output"
@@ -68,7 +70,7 @@ def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypat
     monkeypatch.setattr(bench_audit.platform, "platform", lambda: "test")
     monkeypatch.setattr(bench_audit.platform, "processor", lambda: "test")
     calls = []
-    cases = bench_audit.FOCUSED_CASES[suite]
+    cases = bench_audit.FOCUSED_CASES[suite.removesuffix("-long")]
 
     def simulate(command, *, cwd, **kwargs):
         if command[0] == "git":
@@ -84,6 +86,9 @@ def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypat
             calls.append(("check", cwd.name))
             return
         calls.append(("measure", cwd.name))
+        options = ["--sample-size", "--warm-up-time", "--measurement-time", "--nresamples"]
+        settings = [int(command[command.index(key) + 1]) for key in options]
+        assert settings == ([40, 2, 6, 50000] if suite.endswith("-long") else [20, 1, 2, 10000])
         label = command[command.index("--save-baseline") + 1]
         for case in cases:
             if missing and case == "lifecycle_reset_only_100":
