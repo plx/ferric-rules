@@ -278,6 +278,7 @@ impl EngineSnapshotOwned {
             active_callables: Vec::new(),
             active_query_targets: Vec::new(),
             retracted_facts: crate::query_cursor::RetractedFacts::default(),
+            query_index: None,
             active_templates: Vec::new(),
             active_ordered_relations: Vec::new(),
             active_expressions: Vec::new(),

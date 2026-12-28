@@ -1,3 +1,5 @@
+#[path = "query_bench/selectivity.rs"]
+mod selectivity;
 mod support;
 
 use std::fmt::Write as FmtWrite;
@@ -296,6 +298,7 @@ criterion_group!(
     bench_expression_queries,
     bench_outer_product,
     bench_counted_rows,
-    bench_equality_product
+    bench_equality_product,
+    selectivity::bench
 );
 criterion_main!(benches);

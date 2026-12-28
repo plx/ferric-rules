@@ -260,6 +260,8 @@ pub struct Engine {
     pub(crate) active_query_targets: Vec<crate::query_targets::QueryTarget>,
     /// Retracted facts that running fact queries can still read; transient.
     pub(crate) retracted_facts: crate::query_cursor::RetractedFacts,
+    /// At most one derived equality index, created only by selective queries.
+    pub(crate) query_index: Option<Box<crate::evaluator::query_index::QueryIndex>>,
     /// Templates whose fact is being assembled or published; transient like
     /// `active_callables`. A slot expression or dynamic default cannot
     /// redefine such a template underneath its own assertion.
@@ -528,6 +530,7 @@ impl Engine {
             active_callables: Vec::new(),
             active_query_targets: Vec::new(),
             retracted_facts: crate::query_cursor::RetractedFacts::default(),
+            query_index: None,
             active_templates: Vec::new(),
             active_ordered_relations: Vec::new(),
             active_expressions: Vec::new(),
@@ -2012,6 +2015,7 @@ impl Engine {
             });
         let empty = self.fact_base.empty_for_reset(expected);
         let facts = std::mem::replace(&mut self.fact_base, empty);
+        self.query_index = None;
         self.retired_facts.retire_all(previous_epoch, facts);
         self.initial_fact_id = None;
         self.fact_index_starts_at_zero = true;
@@ -2251,6 +2255,7 @@ impl Engine {
         // clear recreates template keys, so stale entries would alias new ones.
         self.active_query_targets.clear();
         self.retracted_facts = crate::query_cursor::RetractedFacts::default();
+        self.query_index = None;
         self.active_callables.clear();
         self.retired_facts = crate::retired_facts::RetiredFacts::default();
         if !preserve_io {
@@ -2368,6 +2373,7 @@ impl Engine {
         }
         self.fact_base = FactBase::new();
         self.initial_fact_id = None;
+        self.query_index = None;
         self.fact_epoch = epoch;
         self.fact_index_starts_at_zero = true;
         self.host.clear_facts();

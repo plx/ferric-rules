@@ -68,9 +68,13 @@ pub fn check_lifecycle(source: &str, count: usize) {
 }
 
 pub fn grouped_items(count: usize) -> String {
+    items_by_group(count, 100)
+}
+
+pub fn items_by_group(count: usize, groups: usize) -> String {
     let mut source = String::from("(deftemplate item (slot id) (slot group))\n(deffacts seed\n");
     for i in 0..count {
-        writeln!(source, "(item (id {i}) (group {}))", i % 100).unwrap();
+        writeln!(source, "(item (id {i}) (group {}))", i % groups).unwrap();
     }
     source.push_str(
         ")\n(deffunction query (?n) (length$ (find-all-facts ((?f item)) (= ?f:group ?n))))",

@@ -32,6 +32,7 @@ SUITES = {
     "audit-queries": {"ferric-rules": ["query_bench"]},
     "audit-counts": {"ferric-rules": ["query_bench"]},
     "audit-equality": {"ferric-rules": ["query_bench"]},
+    "audit-index": {"ferric-rules": ["query_bench", "churn_bench", "engine_bench"]},
     "audit-expressions": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-pilot": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-decision": {"ferric-rules": ["evaluator_bench", "engine_bench", "serialization_bench"]},
@@ -131,6 +132,16 @@ FOCUSED_CASES["audit-equality"] = {
     *(f"query_equality/{kind}_{n}" for kind in ("first", "second", "last") for n in (4, 100, 400)),
     *(f"query_equality/{kind}_{n}" for kind in ("row_end", "second_outer") for n in (8, 100, 400, 4096)),
     "query_equality/cold_disjoint_100", "query_equality/cold_first_100",
+}
+FOCUSED_CASES["audit-index"] = {
+    *FOCUSED_CASES["audit-queries"],
+    "query_count_10k/addresses_none", "query_count_10k/addresses_all",
+    "engine_create", "lifecycle_load_reset_run_1000", "lifecycle_reset_run_1000",
+    "churn_1000_facts", "churn_2000_facts",
+    *(f"query_index/{phase}_{groups}" for groups in (2, 10, 100) for phase in (
+        "first", "second", "repeat", "addresses", "miss", "change_1", "change_4",
+        "batch_2", "batch_4", "batch_16", "cold_1", "cold_8", "cold_32",
+    )),
 }
 CALLABLES = ("deffunction", "deffunction_taken_branch", "deffunction_untaken_branch")
 FOCUSED_CASES["audit-decision"] = {
