@@ -1,0 +1,163 @@
+//! Untimed allocation and agenda diagnostics. Run as an isolated executable
+//! with `cargo run --release -p ferric-rules --example allocation_probe`.
+
+mod counter;
+#[path = "../../benches/support/mod.rs"]
+mod support;
+
+use counter::{measure, Counts};
+use ferric_rules::runtime::{Engine, EngineConfig, HaltReason, RunLimit, RunResult};
+use support::{callables, churn, manners, phases, queries};
+
+fn report(name: &str, phase: &str, counts: Counts) {
+    let Counts {
+        alloc,
+        zeroed,
+        realloc,
+        bytes,
+    } = counts;
+    let total = alloc + zeroed + realloc;
+    println!("{name}\t{phase}\t{alloc}\t{zeroed}\t{realloc}\t{total}\t{bytes}");
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    facts: Vec<(u64, String)>,
+    output: Option<String>,
+}
+
+fn outcome(engine: &Engine) -> Outcome {
+    assert!(engine.action_diagnostics().is_empty());
+    assert_eq!(engine.agenda_len(), 0);
+    Outcome {
+        facts: engine
+            .fact_listing()
+            .into_iter()
+            .map(|(index, fact)| (index, engine.format_fact(fact).unwrap()))
+            .collect(),
+        output: engine.get_output("t").map(str::to_owned),
+    }
+}
+
+fn check_run(engine: &Engine, run: RunResult, expected: usize) {
+    assert_eq!(run.halt_reason, HaltReason::AgendaEmpty);
+    assert_eq!(run.rules_fired, expected);
+    assert!(engine.action_diagnostics().is_empty());
+}
+
+fn stepped(source: &str, expected: usize) -> (Outcome, Vec<usize>) {
+    let mut engine = phases::prepare(source);
+    let mut lengths = Vec::with_capacity(expected);
+    for _ in 0..expected {
+        lengths.push(engine.agenda_len());
+        let result = engine.run(RunLimit::Count(1)).unwrap();
+        assert_eq!(result.halt_reason, HaltReason::LimitReached);
+        assert_eq!(result.rules_fired, 1);
+        assert!(engine.action_diagnostics().is_empty());
+    }
+    let exhausted = engine.run(RunLimit::Count(1)).unwrap();
+    check_run(&engine, exhausted, 0);
+    (outcome(&engine), lengths)
+}
+
+#[test]
+fn agenda_sizes_precede_each_firing() {
+    let source = phases::consume_source(4);
+    let (actual, lengths) = stepped(&source, 4);
+    assert_eq!(lengths, [4, 3, 2, 1]);
+    assert_eq!(actual, outcome(&phases::completed(&source)));
+}
+
+fn probe(name: &str, source: &str, expected: usize, check: impl Fn(&Engine)) {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    let (loaded, load) = measure(|| engine.load_str(source).unwrap());
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    drop(loaded);
+
+    engine.reset().unwrap();
+    let (first, run) = measure(|| engine.run(RunLimit::Unlimited).unwrap());
+    check_run(&engine, first, expected);
+    // The public listing does not export fact handles. Leave the host handle
+    // tables untouched until after sampling the reset of this completed run.
+    let reference = outcome(&engine);
+    let ((), reset) = measure(|| engine.reset().unwrap());
+    let (second, warm) = measure(|| engine.run(RunLimit::Unlimited).unwrap());
+    check_run(&engine, second, expected);
+    assert_eq!(outcome(&engine), reference);
+    check(&engine);
+    let again = engine.run(RunLimit::Unlimited).unwrap();
+    check_run(&engine, again, 0);
+
+    // Stepping changes how often the engine enters and leaves the run loop.
+    // Never charge those operations to the uninterrupted execution sample.
+    let (actual, lengths) = stepped(source, expected);
+    assert_eq!(actual, reference);
+    report(name, "load", load);
+    report(name, "run", run);
+    report(name, "reset", reset);
+    report(name, "run_after_reset", warm);
+    eprintln!(
+        "{name}\tfirings={}\tagenda_sum={}\tagenda_max={}",
+        lengths.len(),
+        lengths.iter().sum::<usize>(),
+        lengths.iter().max().unwrap_or(&0),
+    );
+    if std::env::args().any(|arg| arg == "--steps") {
+        eprintln!("{name}\tagenda_before_each_firing={lengths:?}");
+    }
+}
+
+fn main() {
+    counter::check();
+    println!("workload\tphase\talloc\talloc_zeroed\trealloc\trequests\trequested_bytes");
+    for n in [100, 1_000] {
+        probe(
+            &format!("lifecycle_{n}"),
+            &phases::consume_source(n),
+            n,
+            |engine| phases::check_consumed(engine, n),
+        );
+    }
+    let items = phases::grouped_items(10_000);
+    let mut engine = phases::prepare(&items);
+    for phase in ["first", "repeat"] {
+        let (count, stats) = measure(|| phases::traverse(&mut engine, phases::GROUP_QUERY));
+        assert_eq!(count, 100);
+        assert!(engine.action_diagnostics().is_empty());
+        report("traverse_10k", phase, stats);
+    }
+    drop(engine);
+    for (name, source, answer) in queries::expressions(items) {
+        probe(&format!("expression_query_{name}"), &source, 1, |engine| {
+            assert_eq!(support::ordered_integers(engine, "answer"), [answer]);
+        });
+    }
+    probe(
+        "rhs_query_product_100x100",
+        &queries::product(100),
+        1,
+        |engine| {
+            assert_eq!(engine.fact_count(), 200);
+            assert_eq!(engine.get_output("t"), None);
+        },
+    );
+    for case in callables::callable_cases() {
+        probe(case.name, &case.source(), 1, |engine| case.check(engine));
+    }
+    probe(
+        "churn_1000",
+        &churn::generate_churn_source(1_000),
+        2_001,
+        churn::check,
+    );
+    for n in [32, 64, 128] {
+        probe(
+            &format!("manners_{n}"),
+            &manners::generate_manners_source(n),
+            n,
+            |engine| {
+                manners::check(engine, n);
+            },
+        );
+    }
+}

@@ -91,14 +91,7 @@ fn bench_api_queries(c: &mut Criterion) {
 /// predicate rejects every tuple: the per-candidate cost of action queries.
 fn bench_rhs_queries(c: &mut Criterion) {
     for n in [50, 100] {
-        let mut source =
-            String::from("(deftemplate p (slot v))\n(deftemplate q (slot v))\n(deffacts seed\n");
-        for i in 0..n {
-            writeln!(source, "(p (v {i})) (q (v {i}))").unwrap();
-        }
-        source.push_str(
-            ")\n(defrule scan => (do-for-all-facts ((?x p) (?y q)) FALSE (printout t never crlf)))\n",
-        );
+        let source = support::queries::product(n);
         c.bench_function(&format!("rhs_query_product_{n}x{n}"), |b| {
             b.iter_batched(
                 || prepare(&source),
@@ -132,29 +125,7 @@ fn bench_expression_queries(c: &mut Criterion) {
         b.iter(|| phases::traverse(&mut engine, GROUP_QUERY));
     });
 
-    let mut pairs =
-        String::from("(deftemplate p (slot v))\n(deftemplate q (slot v))\n(deffacts seed\n");
-    for i in 0..100 {
-        writeln!(pairs, "(p (v {i})) (q (v {}))", i + 100).unwrap();
-    }
-    let mut wide = String::from("(deftemplate row (slot id) (multislot fields))\n(deffacts seed\n");
-    for i in 0..1_000 {
-        write!(wide, "(row (id {i}) (fields").unwrap();
-        for field in 0..100 {
-            write!(wide, " {field}").unwrap();
-        }
-        wide.push_str("))\n");
-    }
-    pairs.push_str(
-        ")\n(deffunction query (?n) (if (any-factp ((?x p) (?y q)) (= ?x:v ?y:v)) then 1 else 0))",
-    );
-    wide.push_str(")\n(deffunction query (?n) (length$ (find-all-facts ((?f row)) (< ?f:id ?n))))");
-    for (name, mut source, expected) in [
-        ("find_all_10k", items, 100),
-        ("any_product_100x100", pairs, 0),
-        ("find_all_wide_1k", wide, 7),
-    ] {
-        source.push_str("\n(defrule ask => (assert (answer (query 7))))");
+    for (name, source, expected) in support::queries::expressions(items) {
         c.bench_function(&format!("expression_query_{name}"), |b| {
             let mut engine = prepare(&source);
             support::verify_run(&mut engine, 1);
