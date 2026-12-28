@@ -3,15 +3,20 @@
 //! Facts are the working memory of the rules engine. This module provides
 //! ordered facts, template facts, and the fact base that stores and indexes them.
 
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet, FxHasher};
+use rustc_hash::{FxHashMap as HashMap, FxHasher};
 use slotmap::SlotMap;
 use smallvec::SmallVec;
-use std::collections::{hash_map::Entry, BTreeMap};
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::symbol::Symbol;
 use crate::value::Value;
+
+#[cfg(feature = "serde")]
+mod snapshot;
+#[cfg(feature = "serde")]
+pub use snapshot::FactBaseSnapshot;
 
 /// Monotonically increasing timestamp assigned to facts as they enter working memory.
 ///
@@ -45,18 +50,6 @@ impl Timestamp {
                 .checked_add(1)
                 .expect("fact timestamp capacity exhausted"),
         )
-    }
-}
-
-fn remove_from_set_index<K>(index: &mut HashMap<K, HashSet<FactId>>, key: K, id: FactId)
-where
-    K: Copy + Eq + std::hash::Hash,
-{
-    if let Entry::Occupied(mut set) = index.entry(key) {
-        set.get_mut().remove(&id);
-        if set.get().is_empty() {
-            set.remove();
-        }
     }
 }
 
@@ -333,6 +326,102 @@ pub struct FactEntry {
     pub timestamp: Timestamp,
 }
 
+// A fact belongs to exactly one list. Store the links with the arena slot so
+// following one also checks the key's generation. Neither links nor list
+// endpoints are accepted from a snapshot.
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(transparent)
+)]
+struct FactSlot {
+    entry: FactEntry,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    previous: Option<FactId>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    next: Option<FactId>,
+}
+
+#[derive(Default)]
+struct FactList {
+    first: Option<FactId>,
+    last: Option<FactId>,
+    len: usize,
+}
+
+impl FactList {
+    fn append(&mut self, facts: &mut SlotMap<FactId, FactSlot>, id: FactId) {
+        if let Some(previous) = self.last {
+            facts[previous].next = Some(id);
+            facts[id].previous = Some(previous);
+        } else {
+            self.first = Some(id);
+        }
+        self.last = Some(id);
+        self.len += 1;
+    }
+
+    fn remove<K: Eq + Hash>(
+        lists: &mut HashMap<K, Self>,
+        key: K,
+        facts: &mut SlotMap<FactId, FactSlot>,
+        removed: &FactSlot,
+    ) {
+        let std::collections::hash_map::Entry::Occupied(mut list) = lists.entry(key) else {
+            unreachable!("every live fact belongs to its relation or template");
+        };
+        if let Some(previous) = removed.previous {
+            facts[previous].next = removed.next;
+        } else {
+            list.get_mut().first = removed.next;
+        }
+        if let Some(next) = removed.next {
+            facts[next].previous = removed.previous;
+        } else {
+            list.get_mut().last = removed.previous;
+        }
+        list.get_mut().len -= 1;
+        if list.get().len == 0 {
+            list.remove();
+        }
+    }
+}
+
+struct Members<'a> {
+    facts: &'a SlotMap<FactId, FactSlot>,
+    next: Option<FactId>,
+    remaining: usize,
+}
+
+impl<'a> Members<'a> {
+    fn new(facts: &'a SlotMap<FactId, FactSlot>, list: Option<&FactList>) -> Self {
+        Self {
+            facts,
+            next: list.and_then(|list| list.first),
+            remaining: list.map_or(0, |list| list.len),
+        }
+    }
+}
+
+impl Iterator for Members<'_> {
+    type Item = FactId;
+
+    fn next(&mut self) -> Option<FactId> {
+        let id = self.next?;
+        self.next = self.facts.get(id)?.next;
+        self.remaining -= 1;
+        Some(id)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+
+    fn count(self) -> usize {
+        self.remaining
+    }
+}
+
 /// Result of inserting a fact through [`FactBase::assert_fact`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FactInsertionResult {
@@ -345,19 +434,15 @@ pub enum FactInsertionResult {
 /// Fact base: storage and indexing for all facts in working memory.
 ///
 /// Maintains indices for fast lookup by relation and template.
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Deserialize),
+    serde(try_from = "FactBaseSnapshot")
+)]
 pub struct FactBase {
-    pub(crate) facts: SlotMap<FactId, FactEntry>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
-    )]
-    pub(crate) by_template: HashMap<TemplateId, HashSet<FactId>>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
-    )]
-    pub(crate) by_relation: HashMap<Relation, HashSet<FactId>>,
+    facts: SlotMap<FactId, FactSlot>,
+    by_template: HashMap<TemplateId, FactList>,
+    by_relation: HashMap<Relation, FactList>,
     /// Structural fingerprint → candidate fact IDs.
     ///
     /// Fingerprints are only an accelerator. Every lookup confirms the full
@@ -369,18 +454,15 @@ pub struct FactBase {
     /// duplicate-checking cost until the policy is disabled again. The common
     /// no-duplicate case keeps its sole candidate inline without a heap
     /// allocation.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) by_structural_fingerprint: Option<HashMap<u64, SmallVec<[FactId; 1]>>>,
     /// Assertion chronology for templates whose live cursor has been used.
     ///
     /// Each tree is built once on demand, then maintained during insertion and
     /// retraction. Empty trees remain initialized so later assertions become
     /// visible without rebuilding. This derived index is omitted from snapshots.
-    #[cfg_attr(feature = "serde", serde(skip))]
     by_template_chronology: HashMap<TemplateId, BTreeMap<Timestamp, FactId>>,
     /// Sparse, derived chronology for ordered relations whose cursor has been used.
     /// Like template chronology, empty initialized trees survive retraction.
-    #[cfg_attr(feature = "serde", serde(skip))]
     by_relation_chronology: HashMap<Relation, BTreeMap<Timestamp, FactId>>,
     pub(crate) next_timestamp: Timestamp,
 }
@@ -419,10 +501,14 @@ impl FactBase {
                 .ok_or(FactTimestampExhausted)?,
         );
 
-        let id = self.facts.insert_with_key(|id| FactEntry {
-            fact,
-            id,
-            timestamp,
+        let id = self.facts.insert_with_key(|id| FactSlot {
+            entry: FactEntry {
+                fact,
+                id,
+                timestamp,
+            },
+            previous: None,
+            next: None,
         });
         if let (Some(index), Some(fingerprint)) = (&mut self.by_structural_fingerprint, fingerprint)
         {
@@ -446,7 +532,7 @@ impl FactBase {
         }
 
         let mut index: HashMap<u64, SmallVec<[FactId; 1]>> = HashMap::default();
-        for (id, entry) in &self.facts {
+        for (id, entry) in self.iter() {
             index
                 .entry(structural_fingerprint(&entry.fact))
                 .or_default()
@@ -459,8 +545,7 @@ impl FactBase {
         for candidates in index.values_mut() {
             if candidates.len() > 1 {
                 candidates.sort_unstable_by_key(|id| {
-                    self.facts
-                        .get(*id)
+                    self.get(*id)
                         .expect("structural index only contains active facts")
                         .timestamp
                 });
@@ -478,8 +563,7 @@ impl FactBase {
             .iter()
             .copied()
             .find(|id| {
-                self.facts
-                    .get(*id)
+                self.get(*id)
                     .is_some_and(|entry| entry.fact.structural_eq(fact))
             })
     }
@@ -556,26 +640,36 @@ impl FactBase {
         fact: Fact,
         fingerprint: Option<u64>,
     ) -> Result<FactId, FactTimestampExhausted> {
-        Ok(match &fact {
+        let id = self.insert_fact(fact, fingerprint)?;
+        self.append_member(id);
+        Ok(id)
+    }
+
+    fn append_member(&mut self, id: FactId) {
+        let entry = &self.facts[id].entry;
+        let timestamp = entry.timestamp;
+        match &entry.fact {
             Fact::Ordered(ordered) => {
                 let relation = ordered.relation;
-                let id = self.insert_fact(fact, fingerprint)?;
-                self.by_relation.entry(relation).or_default().insert(id);
+                self.by_relation
+                    .entry(relation)
+                    .or_default()
+                    .append(&mut self.facts, id);
                 if let Some(chronology) = self.by_relation_chronology.get_mut(&relation) {
-                    chronology.insert(self.facts[id].timestamp, id);
+                    chronology.insert(timestamp, id);
                 }
-                id
             }
             Fact::Template(template) => {
                 let template_id = template.template_id;
-                let id = self.insert_fact(fact, fingerprint)?;
-                self.by_template.entry(template_id).or_default().insert(id);
+                self.by_template
+                    .entry(template_id)
+                    .or_default()
+                    .append(&mut self.facts, id);
                 if let Some(chronology) = self.by_template_chronology.get_mut(&template_id) {
-                    chronology.insert(self.facts[id].timestamp, id);
+                    chronology.insert(timestamp, id);
                 }
-                id
             }
-        })
+        }
     }
 
     /// Assert an ordered fact into working memory.
@@ -606,7 +700,8 @@ impl FactBase {
     ///
     /// Returns the removed fact entry if it existed, or `None` if not found.
     pub fn retract(&mut self, id: FactId) -> Option<FactEntry> {
-        let entry = self.facts.remove(id)?;
+        let slot = self.facts.remove(id)?;
+        let entry = &slot.entry;
         let fingerprint = self
             .by_structural_fingerprint
             .as_ref()
@@ -615,13 +710,23 @@ impl FactBase {
         // Clean up indices
         match &entry.fact {
             Fact::Ordered(ordered) => {
-                remove_from_set_index(&mut self.by_relation, ordered.relation, id);
+                FactList::remove(
+                    &mut self.by_relation,
+                    ordered.relation,
+                    &mut self.facts,
+                    &slot,
+                );
                 if let Some(chronology) = self.by_relation_chronology.get_mut(&ordered.relation) {
                     chronology.remove(&entry.timestamp);
                 }
             }
             Fact::Template(template) => {
-                remove_from_set_index(&mut self.by_template, template.template_id, id);
+                FactList::remove(
+                    &mut self.by_template,
+                    template.template_id,
+                    &mut self.facts,
+                    &slot,
+                );
                 if let Some(chronology) = self.by_template_chronology.get_mut(&template.template_id)
                 {
                     chronology.remove(&entry.timestamp);
@@ -633,23 +738,23 @@ impl FactBase {
             remove_from_candidate_index(index, fingerprint, id);
         }
 
-        Some(entry)
+        Some(slot.entry)
     }
 
     /// Lookup a fact by ID.
     #[must_use]
     pub fn get(&self, id: FactId) -> Option<&FactEntry> {
-        self.facts.get(id)
+        Some(&self.facts.get(id)?.entry)
     }
 
     /// Iterate over all facts.
     pub fn iter(&self) -> impl Iterator<Item = (FactId, &FactEntry)> {
-        self.facts.iter()
+        self.facts.iter().map(|(id, slot)| (id, &slot.entry))
     }
 
     /// Take the facts out of a working memory that is no longer used.
     pub fn into_entries(self) -> impl Iterator<Item = FactEntry> {
-        self.facts.into_iter().map(|(_, entry)| entry)
+        self.facts.into_iter().map(|(_, slot)| slot.entry)
     }
 
     /// The relations that have a fact, in no particular order.
@@ -657,20 +762,37 @@ impl FactBase {
         self.by_relation.keys().copied()
     }
 
-    /// Query facts by relation (ordered facts only).
+    /// Query ordered facts of a relation in assertion order.
     pub fn facts_by_relation(&self, relation: Relation) -> impl Iterator<Item = FactId> + '_ {
-        self.by_relation
-            .get(&relation)
-            .into_iter()
-            .flat_map(|set| set.iter().copied())
+        Members::new(&self.facts, self.by_relation.get(&relation))
     }
 
-    /// Query facts by template (template facts only).
+    /// Query facts of a template in assertion order.
     pub fn facts_by_template(&self, template_id: TemplateId) -> impl Iterator<Item = FactId> + '_ {
-        self.by_template
-            .get(&template_id)
-            .into_iter()
-            .flat_map(|set| set.iter().copied())
+        Members::new(&self.facts, self.by_template.get(&template_id))
+    }
+
+    /// The first live member of this template and its assertion timestamp.
+    #[must_use]
+    pub fn first_template_fact(&self, template: TemplateId) -> Option<(FactId, u64)> {
+        let id = self.by_template.get(&template)?.first?;
+        Some((id, self.get(id)?.timestamp.get()))
+    }
+
+    /// The first live member of this ordered relation and its assertion timestamp.
+    #[must_use]
+    pub fn first_relation_fact(&self, relation: Relation) -> Option<(FactId, u64)> {
+        let id = self.by_relation.get(&relation)?.first?;
+        Some((id, self.get(id)?.timestamp.get()))
+    }
+
+    /// The next live member of the same template or relation in assertion order.
+    /// Returns `None` for a retracted key, including after slot reuse. Like the
+    /// key itself this position is local to one fact base, never across reset.
+    #[must_use]
+    pub fn fact_successor(&self, id: FactId) -> Option<(FactId, u64)> {
+        let next = self.facts.get(id)?.next?;
+        Some((next, self.get(next)?.timestamp.get()))
     }
 
     /// Find the next live template fact in assertion order.
@@ -694,11 +816,8 @@ impl FactBase {
             .by_template_chronology
             .entry(template_id)
             .or_insert_with(|| {
-                self.by_template
-                    .get(&template_id)
-                    .into_iter()
-                    .flat_map(|ids| ids.iter())
-                    .filter_map(|id| self.facts.get(*id).map(|entry| (entry.timestamp, *id)))
+                Members::new(&self.facts, self.by_template.get(&template_id))
+                    .map(|id| (self.facts[id].entry.timestamp, id))
                     .collect()
             });
         let next = match after {
@@ -730,11 +849,8 @@ impl FactBase {
             .by_relation_chronology
             .entry(relation)
             .or_insert_with(|| {
-                self.by_relation
-                    .get(&relation)
-                    .into_iter()
-                    .flat_map(|ids| ids.iter())
-                    .filter_map(|id| self.facts.get(*id).map(|entry| (entry.timestamp, *id)))
+                Members::new(&self.facts, self.by_relation.get(&relation))
+                    .map(|id| (self.facts[id].entry.timestamp, id))
                     .collect()
             });
         let next = match after {
@@ -1077,6 +1193,10 @@ mod tests {
         let removed = facts.assert_ordered(relation, smallvec::smallvec![Value::Integer(2)]);
         let third = facts.assert_ordered(relation, smallvec::smallvec![Value::Integer(3)]);
         let other = facts.assert_ordered(other_relation, SmallVec::new());
+        assert_eq!(facts.first_relation_fact(relation), Some((first, 0)));
+        assert_eq!(facts.fact_successor(first), Some((removed, 1)));
+        assert_eq!(facts.fact_successor(removed), Some((third, 2)));
+        assert_eq!(facts.fact_successor(third), None);
         assert!(facts.by_relation_chronology.is_empty());
         assert_eq!(
             facts.next_relation_fact_after(relation, None),
@@ -1086,6 +1206,10 @@ mod tests {
         facts.retract(removed).unwrap();
         let replacement = facts.assert_ordered(relation, smallvec::smallvec![Value::Integer(2)]);
         assert_ne!(replacement, removed);
+        assert_eq!(facts.fact_successor(removed), None);
+        assert_eq!(facts.fact_successor(first), Some((third, 2)));
+        assert_eq!(facts.fact_successor(third), Some((replacement, 4)));
+        assert_eq!(facts.fact_successor(replacement), None);
         assert_eq!(
             removed.data().as_ffi() & u64::from(u32::MAX),
             replacement.data().as_ffi() & u64::from(u32::MAX)
@@ -1518,6 +1642,7 @@ mod proptests {
     use crate::symbol::SymbolTable;
     use crate::StringEncoding;
     use proptest::prelude::*;
+    use rustc_hash::FxHashSet as HashSet;
 
     // Operation model for generating arbitrary sequences of FactBase mutations.
     #[derive(Clone, Debug)]
@@ -1671,6 +1796,80 @@ mod proptests {
     }
 
     proptest! {
+        #[test]
+        fn member_walks_follow_timestamps_after_each_edit(
+            ops in prop::collection::vec((0_u8..8, 0_usize..4, any::<usize>()), 1..100)
+        ) {
+            let mut table = SymbolTable::new();
+            let relations = relations(&mut table, 2);
+            let mut templates: SlotMap<TemplateId, ()> = SlotMap::with_key();
+            let templates = [templates.insert(()), templates.insert(())];
+            let mut facts = FactBase::new();
+            let mut live = Vec::new();
+            let mut removed = None;
+            for (op, target, choice) in ops {
+                if op < 5 {
+                    let value = Value::Integer(i64::try_from(choice % 3).unwrap());
+                    let fact = if target < 2 {
+                        Fact::Ordered(OrderedFact {
+                            relation: relations[target],
+                            fields: smallvec::smallvec![value],
+                        })
+                    } else {
+                        Fact::Template(TemplateFact {
+                            template_id: templates[target - 2],
+                            slots: Box::new([value]),
+                        })
+                    };
+                    let duplicates = op < 2;
+                    let before = facts.len();
+                    match facts.assert_fact(fact, duplicates) {
+                        FactInsertionResult::Inserted(id) => live.push(id),
+                        FactInsertionResult::Duplicate(id) => {
+                            prop_assert!(!duplicates && live.contains(&id));
+                            prop_assert_eq!(before, facts.len());
+                        }
+                    }
+                } else if !live.is_empty() {
+                    let count = if op == 7 { live.len() } else { 1 };
+                    for _ in 0..count {
+                        let id = live.swap_remove(choice % live.len());
+                        prop_assert_eq!(facts.retract(id).unwrap().id, id);
+                        removed = Some(id);
+                    }
+                }
+                if let Some(id) = removed {
+                    prop_assert!(facts.fact_successor(id).is_none());
+                }
+                for group in 0..4 {
+                    let mut expected: Vec<_> = facts.iter().filter_map(|(id, entry)| {
+                        let matches = match &entry.fact {
+                            Fact::Ordered(fact) => group < 2 && fact.relation == relations[group],
+                            Fact::Template(fact) => group >= 2 && fact.template_id == templates[group - 2],
+                        };
+                        matches.then_some((id, entry.timestamp.get()))
+                    }).collect();
+                    expected.sort_unstable_by_key(|&(_, timestamp)| timestamp);
+                    let (mut next, members) = if group < 2 {
+                        let key = relations[group];
+                        (facts.first_relation_fact(key), facts.facts_by_relation(key).collect::<Vec<_>>())
+                    } else {
+                        let key = templates[group - 2];
+                        (facts.first_template_fact(key), facts.facts_by_template(key).collect::<Vec<_>>())
+                    };
+                    prop_assert_eq!(members.len(), expected.len());
+                    for (id, (expected_id, timestamp)) in members.into_iter().zip(expected) {
+                        prop_assert_eq!(id, expected_id);
+                        prop_assert_eq!(next, Some((id, timestamp)));
+                        next = facts.fact_successor(id);
+                    }
+                    prop_assert!(next.is_none());
+                }
+            }
+            prop_assert!(facts.by_template_chronology.is_empty());
+            prop_assert!(facts.by_relation_chronology.is_empty());
+        }
+
         // Invariant 1: Timestamps are strictly monotonic across assertions,
         // even when retractions occur between them.
         #[test]
@@ -1936,15 +2135,15 @@ mod proptests {
             for (id, entry) in fb.iter() {
                 match &entry.fact {
                     Fact::Ordered(o) => {
-                        let in_rel = fb.by_relation.get(&o.relation).is_some_and(|s| s.contains(&id));
+                        let in_rel = fb.facts_by_relation(o.relation).any(|key| key == id);
                         prop_assert!(in_rel, "ordered fact {id:?} absent from by_relation");
-                        let in_tmpl = fb.by_template.values().any(|s| s.contains(&id));
+                        let in_tmpl = fb.by_template.keys().any(|&t| fb.facts_by_template(t).any(|key| key == id));
                         prop_assert!(!in_tmpl, "ordered fact {id:?} incorrectly in by_template");
                     }
                     Fact::Template(t) => {
-                        let in_tmpl = fb.by_template.get(&t.template_id).is_some_and(|s| s.contains(&id));
+                        let in_tmpl = fb.facts_by_template(t.template_id).any(|key| key == id);
                         prop_assert!(in_tmpl, "template fact {id:?} absent from by_template");
-                        let in_rel = fb.by_relation.values().any(|s| s.contains(&id));
+                        let in_rel = fb.by_relation.keys().any(|&r| fb.facts_by_relation(r).any(|key| key == id));
                         prop_assert!(!in_rel, "template fact {id:?} incorrectly in by_relation");
                     }
                 }
@@ -1975,12 +2174,12 @@ mod proptests {
                 run_scenario(n_relations, n_templates, &ops);
 
             let mut from_rel: HashSet<FactId> = HashSet::default();
-            for set in fb.by_relation.values() {
-                from_rel.extend(set.iter().copied());
+            for &relation in fb.by_relation.keys() {
+                from_rel.extend(fb.facts_by_relation(relation));
             }
             let mut from_tmpl: HashSet<FactId> = HashSet::default();
-            for set in fb.by_template.values() {
-                from_tmpl.extend(set.iter().copied());
+            for &template in fb.by_template.keys() {
+                from_tmpl.extend(fb.facts_by_template(template));
             }
 
             let cross: HashSet<_> = from_rel.intersection(&from_tmpl).collect();

@@ -226,7 +226,7 @@ struct EngineSnapshotRef<'a> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EngineSnapshotOwned {
-    fact_base: FactBase,
+    fact_base: ferric_rules_core::fact::FactBaseSnapshot,
     symbol_table: SymbolTable,
     config: EngineConfig,
     rete: ReteNetwork,
@@ -263,9 +263,10 @@ struct EngineSnapshotOwned {
 }
 
 impl EngineSnapshotOwned {
-    fn into_engine(self) -> Engine {
+    fn into_engine(self) -> Result<Engine, SerializationError> {
         let mut engine = Engine {
-            fact_base: self.fact_base,
+            fact_base: FactBase::try_from(self.fact_base)
+                .map_err(SerializationError::InvalidState)?,
             watch: crate::inspection::WatchState::default(),
             host: crate::host::HostState::new(),
             reset_in_progress: false,
@@ -333,7 +334,7 @@ impl EngineSnapshotOwned {
                     .set_rule_auto_focus(ferric_rules_core::RuleId(index), info.auto_focus);
             }
         }
-        engine
+        Ok(engine)
     }
 }
 
@@ -450,7 +451,7 @@ impl Engine {
     }
 
     fn restore(snapshot: EngineSnapshotOwned) -> Result<Self, SerializationError> {
-        let mut engine = snapshot.into_engine();
+        let mut engine = snapshot.into_engine()?;
         engine.complete_restored_state()?;
         engine.validate_restored_state()?;
         Ok(engine)
@@ -664,6 +665,79 @@ mod tests {
         )
         .unwrap();
         Engine::deserialize(&bytes, SerializationFormat::Json)
+    }
+
+    #[test]
+    fn restored_members_follow_timestamps_even_when_slots_and_saved_sets_disagree() {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine.load_str("(deftemplate row (slot id))").unwrap();
+        engine.reset().unwrap();
+        engine
+            .eval_str("(assert (item 1) (row (id 1)) (item 2) (row (id 2)))")
+            .unwrap();
+        engine.eval_str("(retract 1 2)").unwrap();
+        engine
+            .eval_str("(assert (item 3) (row (id 3)) (item 4) (row (id 4)))")
+            .unwrap();
+        let relation = main_relation(&mut engine, "item");
+        let template = engine.template_ids["row"];
+        let mut restored = alter_state(&engine, |state| {
+            for key in ["by_relation", "by_template"] {
+                let sets = state["fact_base"][key].as_array_mut().unwrap();
+                let group = sets
+                    .iter_mut()
+                    .find(|pair| pair[1].as_array().unwrap().len() == 3)
+                    .unwrap();
+                group[1].as_array_mut().unwrap().reverse();
+            }
+        })
+        .unwrap();
+        restored.eval_str("(retract 5 6)").unwrap();
+        restored.eval_str("(assert (item 5) (row (id 5)))").unwrap();
+        let facts = &mut restored.fact_base;
+        for (mut member, expected) in [
+            (facts.first_relation_fact(relation), [3, 7, 9]),
+            (facts.first_template_fact(template), [4, 8, 10]),
+        ] {
+            for timestamp in expected {
+                let (id, actual) = member.unwrap();
+                assert_eq!(actual, timestamp);
+                member = facts.fact_successor(id);
+            }
+            assert_eq!(member, None);
+        }
+        assert_eq!(
+            facts.next_relation_fact_after(relation, Some(5)).unwrap().1,
+            7
+        );
+        assert_eq!(
+            facts.next_template_fact_after(template, Some(6)).unwrap().1,
+            8
+        );
+    }
+
+    #[test]
+    fn restore_rejects_wrong_membership_before_rebuilding_links() {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine.load_str("(deftemplate row (slot id))").unwrap();
+        engine.reset().unwrap();
+        engine.eval_str("(assert (item 1) (row (id 1)))").unwrap();
+        for change in 0..4 {
+            let result = alter_state(&engine, |state| {
+                let facts = &mut state["fact_base"];
+                match change {
+                    0 => facts["by_template"][0][1] = serde_json::json!([]),
+                    1 => facts["by_template"][0][1] = facts["by_relation"][0][1].clone(),
+                    2 => facts["by_relation"][0][1] = facts["by_template"][0][1].clone(),
+                    _ => facts["facts"][2]["value"]["timestamp"] = serde_json::json!(0),
+                }
+            });
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{:?}",
+                result.err()
+            );
+        }
     }
 
     fn template_metadata(state: &mut serde_json::Value) -> Option<&mut serde_json::Value> {

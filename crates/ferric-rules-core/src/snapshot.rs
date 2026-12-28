@@ -251,9 +251,9 @@ impl FactBase {
         // MAX is the exhausted sentinel. Checked insertion preserves this state
         // for reads, retraction, persistence, and reset instead of wrapping.
         let mut timestamps = rustc_hash::FxHashSet::default();
-        let mut by_template = rustc_hash::FxHashMap::default();
-        let mut by_relation = rustc_hash::FxHashMap::default();
-        for (id, entry) in &self.facts {
+        // FactBaseSnapshot checks both persisted membership sets before
+        // constructing the lists. No links are read from the wire.
+        for (id, entry) in self.iter() {
             require_eq!(id, entry.id);
             require!(
                 entry.timestamp < self.next_timestamp,
@@ -269,32 +269,14 @@ impl FactBase {
                         symbols.resolve_symbol_str(fact.relation.name).is_some(),
                         "dangling ordered relation"
                     );
-                    by_relation
-                        .entry(fact.relation)
-                        .or_insert_with(rustc_hash::FxHashSet::default)
-                        .insert(id);
                     fact.fields.as_slice()
                 }
-                Fact::Template(fact) => {
-                    by_template
-                        .entry(fact.template_id)
-                        .or_insert_with(rustc_hash::FxHashSet::default)
-                        .insert(id);
-                    fact.slots.as_ref()
-                }
+                Fact::Template(fact) => fact.slots.as_ref(),
             };
             for value in values {
                 symbols.validate_snapshot_value_checked(value)?;
             }
         }
-        require!(
-            by_template == self.by_template,
-            "inconsistent template fact index"
-        );
-        require!(
-            by_relation == self.by_relation,
-            "inconsistent ordered fact index"
-        );
         Ok(())
     }
 }
