@@ -8,11 +8,13 @@
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
+use ferric_rules_core::binding::{VarId, VarMap};
 use ferric_rules_core::Value;
 use ferric_rules_parser::ActionExpr;
 use rustc_hash::FxHashMap as HashMap;
+use smallvec::SmallVec;
 
-use crate::evaluator::{from_action_expr, EvalError, RuntimeExpr};
+use crate::evaluator::{from_action_expr, EvalError, RuntimeExpr, SourceSpan};
 use crate::modules::ModuleId;
 use crate::query_identity::{MethodQueries, QueryNames};
 use crate::sequence_expansion::{FailedExpansion, NO_MULTIFIELD};
@@ -101,9 +103,59 @@ pub(crate) struct CallableEntry<T> {
 /// snapshot stores only the definition.
 #[derive(Debug, Default)]
 struct CallableCode {
+    /// Shared by restriction queries and the body, even for recursive calls.
+    parameters: OnceLock<Arc<ParameterLayout>>,
     body: OnceLock<Vec<RuntimeExpr>>,
     /// The queries of a method's fixed parameters, then that of its wildcard.
     queries: OnceLock<Vec<Option<MethodQuery>>>,
+}
+
+/// Only the names and destinations are common to successive invocations.
+/// Keep the slots returned by `VarMap` so aliases bind in declaration order.
+#[derive(Debug)]
+pub(crate) struct ParameterLayout {
+    pub(crate) variables: VarMap,
+    pub(crate) fixed: SmallVec<[VarId; 4]>,
+    pub(crate) wildcard: Option<VarId>,
+}
+
+impl CallableCode {
+    fn parameters(
+        &self,
+        engine: &mut crate::Engine,
+        name: &str,
+        fixed: &[String],
+        wildcard: Option<&str>,
+        span: Option<&SourceSpan>,
+    ) -> Result<&Arc<ParameterLayout>, EvalError> {
+        // Resolve names only at the first actual bind. In particular, an
+        // arity error or a rejected method can precede name resolution.
+        get_or_translate(&self.parameters, || {
+            let mut variables = VarMap::new();
+            let mut slot = |parameter: &str| {
+                let invalid = |expected: &str| EvalError::TypeError {
+                    function: name.to_owned(),
+                    expected: expected.to_owned(),
+                    actual: parameter.to_owned(),
+                    span: span.cloned(),
+                };
+                let symbol = engine
+                    .symbol_table
+                    .intern_symbol(parameter, engine.config.string_encoding)
+                    .map_err(|_| invalid("valid parameter name"))?;
+                variables
+                    .get_or_create(symbol)
+                    .map_err(|_| invalid("bindable variable"))
+            };
+            let fixed = fixed.iter().map(|p| slot(p)).collect::<Result<_, _>>()?;
+            let wildcard = wildcard.map(slot).transpose()?;
+            Ok(Arc::new(ParameterLayout {
+                variables,
+                fixed,
+                wildcard,
+            }))
+        })
+    }
 }
 
 /// The variable that names the argument under test in the query of a method
@@ -179,6 +231,22 @@ fn translate_body<'a>(
 }
 
 impl CallableEntry<UserFunction> {
+    pub(crate) fn parameter_layout(
+        &self,
+        engine: &mut crate::Engine,
+        span: Option<&SourceSpan>,
+    ) -> Result<&ParameterLayout, EvalError> {
+        self.code
+            .parameters(
+                engine,
+                &self.name,
+                &self.parameters,
+                self.wildcard_parameter.as_deref(),
+                span,
+            )
+            .map(Arc::as_ref)
+    }
+
     pub(crate) fn translated_body(
         &self,
         engine: &mut crate::Engine,
@@ -188,6 +256,21 @@ impl CallableEntry<UserFunction> {
 }
 
 impl CallableEntry<RegisteredMethod> {
+    pub(crate) fn parameter_layout(
+        &self,
+        engine: &mut crate::Engine,
+        name: &str,
+        span: Option<&SourceSpan>,
+    ) -> Result<&Arc<ParameterLayout>, EvalError> {
+        self.code.parameters(
+            engine,
+            name,
+            &self.parameters,
+            self.wildcard_parameter.as_deref(),
+            span,
+        )
+    }
+
     pub(crate) fn translated_body(
         &self,
         engine: &mut crate::Engine,
@@ -1273,14 +1356,19 @@ mod tests {
         }
     }
 
-    /// The address of a translated body, or `None` before the first call.
-    fn translation<T>(entry: &Arc<CallableEntry<T>>) -> Option<*const RuntimeExpr> {
+    /// Addresses of both pieces of code for the callables exercised below.
+    fn translation<T>(
+        entry: &Arc<CallableEntry<T>>,
+    ) -> Option<(*const ParameterLayout, *const RuntimeExpr)> {
         assert_eq!(
             Arc::strong_count(entry),
             1,
             "a finished call kept the entry"
         );
-        entry.code.body.get().map(Vec::as_ptr)
+        let parameters = entry.code.parameters.get();
+        let body = entry.code.body.get();
+        assert_eq!(parameters.is_some(), body.is_some());
+        Some((Arc::as_ptr(parameters?), body?.as_ptr()))
     }
 
     #[test]
@@ -1303,6 +1391,9 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(translations(&engine), [None; 3]);
+        assert!(engine.eval_str("(f)").is_err());
+        assert!(engine.eval_str("(g)").is_err());
+        assert_eq!(translations(&engine), [None; 3]);
         let calls = "(+ (f 1) (g 1) (funcall f 1) (call-specific-method g 1 1))";
         engine.eval_str(calls).unwrap();
         let first = translations(&engine);
@@ -1315,6 +1406,67 @@ mod tests {
             .unwrap();
         assert_eq!(translations(&engine), [None, first[1], None]);
         assert!(matches!(engine.eval_str(calls), Ok(Value::Integer(22))));
+    }
+
+    #[test]
+    fn restriction_can_prepare_parameters_without_translating_the_body() {
+        let mut engine = crate::Engine::new(crate::EngineConfig::utf8());
+        engine
+            .load_str(
+                "(defmethod g ((?x INTEGER (= ?x (length$ ?rest))) $?rest) (+ ?x (length$ ?rest)))",
+            )
+            .unwrap();
+        let main = engine.module_registry.main_module_id();
+        let method = Arc::clone(&engine.generics.entry(main, "g").unwrap().methods[0]);
+        assert!(engine.eval_str("(g word)").is_err());
+        assert!(method.code.parameters.get().is_none());
+        assert!(engine.eval_str("(g 2 a)").is_err());
+        let layout = method.code.parameters.get().unwrap();
+        assert!(method.code.body.get().is_none());
+        assert!(matches!(
+            engine.eval_str("(g 2 (create$ a b))"),
+            Ok(Value::Integer(4))
+        ));
+        assert!(matches!(
+            engine.eval_str("(call-specific-method g 1 0)"),
+            Ok(Value::Integer(0))
+        ));
+        assert!(Arc::ptr_eq(layout, method.code.parameters.get().unwrap()));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn only_definitions_cross_the_snapshot_boundary() {
+        let mut engine = crate::Engine::new(crate::EngineConfig::utf8());
+        engine
+            .load_str(
+                "(deffunction f (?a ?b) (- ?a ?b))
+             (defmethod g ((?b INTEGER (> ?b 0)) ?a) (f ?a ?b))",
+            )
+            .unwrap();
+        assert!(matches!(engine.eval_str("(g 3 8)"), Ok(Value::Integer(5))));
+        let main = engine.module_registry.main_module_id();
+        for &format in crate::SerializationFormat::ALL {
+            let bytes = engine.serialize(format).unwrap();
+            let mut restored = crate::Engine::deserialize(&bytes, format).unwrap();
+            assert!(restored
+                .functions
+                .entry(main, "f")
+                .unwrap()
+                .code
+                .parameters
+                .get()
+                .is_none());
+            assert!(restored.generics.entry(main, "g").unwrap().methods[0]
+                .code
+                .parameters
+                .get()
+                .is_none());
+            assert!(matches!(
+                restored.eval_str("(funcall g 5 1)"),
+                Ok(Value::Integer(-4))
+            ));
+        }
     }
 
     #[test]
