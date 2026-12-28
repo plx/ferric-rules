@@ -12,6 +12,9 @@ use smallvec::SmallVec;
 use crate::binding::{BoundField, ValueRef};
 use crate::fact::FactId;
 
+mod reverse;
+use reverse::ReverseTokens;
+
 /// Identifier for a node in the Rete network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -201,16 +204,10 @@ pub struct TokenStore {
     pub(crate) tokens: SlotMap<TokenId, Token>,
     pub(crate) sequence_matches:
         slotmap::SparseSecondaryMap<TokenId, SmallVec<[usize; 2]>, rustc_hash::FxBuildHasher>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
-    )]
-    pub(crate) fact_to_tokens: HashMap<FactId, HashSet<TokenId>>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(with = "crate::serde_helpers::fx_hash_map_of_fx_hash_set")
-    )]
-    pub(crate) parent_to_children: HashMap<TokenId, HashSet<TokenId>>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) fact_to_tokens: HashMap<FactId, ReverseTokens>,
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_helpers::fx_hash_map"))]
+    pub(crate) parent_to_children: HashMap<TokenId, ReverseTokens>,
     /// When each token was inserted.
     pub(crate) births: slotmap::SecondaryMap<TokenId, u64>,
     /// When a token entered some of the nodes below its own, in this order. The nodes
@@ -336,24 +333,11 @@ impl TokenStore {
             self.entries.remove(id);
         }
 
-        // Clean up fact_to_tokens index (single fact per token)
         if let Some(fact_id) = token.fact {
-            if let Some(set) = self.fact_to_tokens.get_mut(&fact_id) {
-                set.remove(&id);
-                if set.is_empty() {
-                    self.fact_to_tokens.remove(&fact_id);
-                }
-            }
+            reverse::unlink(&mut self.fact_to_tokens, fact_id, id);
         }
-
-        // Clean up parent_to_children index: remove from parent's children list
         if let Some(parent_id) = token.parent {
-            if let Some(set) = self.parent_to_children.get_mut(&parent_id) {
-                set.remove(&id);
-                if set.is_empty() {
-                    self.parent_to_children.remove(&parent_id);
-                }
-            }
+            reverse::unlink(&mut self.parent_to_children, parent_id, id);
         }
 
         // Also remove the entry where this token is the parent (if it has children)
@@ -484,7 +468,8 @@ impl TokenStore {
         self.fact_to_tokens
             .get(&fact_id)
             .into_iter()
-            .flat_map(|tokens| tokens.iter().copied())
+            .flatten()
+            .copied()
     }
 
     /// Return an iterator over the direct children of a token.
@@ -492,7 +477,8 @@ impl TokenStore {
         self.parent_to_children
             .get(&id)
             .into_iter()
-            .flat_map(|children| children.iter().copied())
+            .flatten()
+            .copied()
     }
 
     /// Given a set of affected tokens, return only those that are retraction roots.
@@ -601,7 +587,7 @@ impl TokenStore {
                     "token {token_id:?} has fact {fact_id:?} but fact_to_tokens has no entry"
                 );
                 crate::snapshot::require!(
-                    indexed_tokens.unwrap().contains(&token_id),
+                    indexed_tokens.unwrap().contains(token_id),
                     "token {token_id:?} has fact {fact_id:?} but is not in fact_to_tokens index"
                 );
             }
@@ -618,7 +604,7 @@ impl TokenStore {
                         "token {token_id:?} has parent {parent_id:?} but parent has no children entry"
                     );
                     crate::snapshot::require!(
-                        children.unwrap().contains(&token_id),
+                        children.unwrap().contains(token_id),
                         "token {token_id:?} has parent {parent_id:?} but is not in parent's children list"
                     );
                 }
@@ -707,6 +693,48 @@ mod tests {
     fn make_fact_ids(n: usize) -> Vec<FactId> {
         let mut temp: SlotMap<FactId, ()> = SlotMap::with_key();
         (0..n).map(|_| temp.insert(())).collect()
+    }
+
+    #[test]
+    fn shared_fact_and_parent_indices_empty_and_refill_after_promotion() {
+        let mut store = TokenStore::new();
+        let facts = make_fact_ids(2);
+        let root = store.insert(make_token(None, None, NodeId(0)));
+        let mut last_birth = store.birth(root);
+        for _ in 0..2 {
+            let mut leaves = HashSet::default();
+            let mut siblings = Vec::new();
+            for _ in 0..5 {
+                let child = store.insert(make_token(Some(facts[0]), Some(root), NodeId(1)));
+                let leaf = store.insert(make_token(Some(facts[1]), Some(child), NodeId(2)));
+                assert!(last_birth < store.birth(child) && store.birth(child) < store.birth(leaf));
+                last_birth = store.birth(leaf);
+                siblings.push((child, leaf));
+                leaves.insert(leaf);
+            }
+            assert!(matches!(
+                store.parent_to_children[&root],
+                ReverseTokens::Many(_)
+            ));
+            assert!(matches!(
+                store.fact_to_tokens[&facts[1]],
+                ReverseTokens::Many(_)
+            ));
+            for index in [3, 1, 0, 4, 2] {
+                let (child, leaf) = siblings[index];
+                let removed = store.remove_cascade(child);
+                assert_eq!(removed.len(), 2);
+                assert!(store.get(leaf).is_none());
+                leaves.remove(&leaf);
+                assert_eq!(
+                    store.tokens_containing(facts[1]).collect::<HashSet<_>>(),
+                    leaves
+                );
+                store.debug_assert_consistency();
+            }
+            assert!(store.parent_to_children.is_empty());
+            assert!(store.fact_to_tokens.is_empty());
+        }
     }
 
     #[test]
@@ -1369,7 +1397,8 @@ mod proptests {
         fn arbitrary_ops_maintain_consistency(ops in scenario_strategy()) {
             // Run op-by-op so we can call consistency check after each step.
             let mut fact_pool: SlotMap<FactId, ()> = SlotMap::with_key();
-            let fact_ids: Vec<FactId> = (0..16).map(|_| fact_pool.insert(())).collect();
+            // Keep the pool small to exercise promotion and shared facts frequently.
+            let fact_ids: Vec<FactId> = (0..4).map(|_| fact_pool.insert(())).collect();
 
             let mut store = TokenStore::new();
             let mut model = Model::default();
@@ -1432,12 +1461,23 @@ mod proptests {
                         let pick = idx % live_vec.len();
                         let root = live_vec[pick];
                         let subtree = model.subtree(root);
-                        store.remove_cascade(root);
+                        let removed = store.remove_cascade(root);
+                        prop_assert_eq!(removed.len(), subtree.len());
+                        prop_assert_eq!(&removed.into_iter().map(|(id, _)| id).collect::<HashSet<_>>(), &subtree);
                         model.remove_cascade(root);
                         live_vec.retain(|id| !subtree.contains(id));
                     }
                 }
                 store.debug_assert_consistency();
+                prop_assert_eq!(store.len(), model.live.len());
+                for &fact in &fact_ids {
+                    let expected = model.live.iter().copied().filter(|id| model.fact_of[id] == Some(fact));
+                    prop_assert_eq!(store.tokens_containing(fact).collect::<HashSet<_>>(), expected.collect());
+                }
+                for &parent in &model.live {
+                    let expected = model.live.iter().copied().filter(|id| model.parent_of[id] == Some(parent));
+                    prop_assert_eq!(store.children(parent).collect::<HashSet<_>>(), expected.collect());
+                }
             }
         }
 

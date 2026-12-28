@@ -55,10 +55,12 @@ Compare the same workload, compiler, target and features across fresh processes.
 - `load` loads generated source into a fresh engine. `run` executes after its
   first reset. `reset` clears that completed state and reasserts the inputs.
   `run_after_reset` executes the same program again on the same engine.
+- `load_reset_run` counts engine creation, load, the first reset and execution
+  together in a separate sample, as in the churn and Manners benchmarks.
 - `traverse_10k` measures the first and second host calls on unchanged facts.
-- Engine creation, source generation, checking answers and printing reports
-  take place outside the counters. At startup a known allocation between two
-  no-op samples checks that the counter works and clears between phases.
+- Engine creation is outside all other counters. Source generation, checking
+  answers and printing reports are always outside. At startup a known allocation
+  between two no-op samples checks that the counter works and clears between phases.
 
 The agenda report on standard error comes from a separate engine. It records
 `agenda_len()` before each single firing and checks the ordered facts with

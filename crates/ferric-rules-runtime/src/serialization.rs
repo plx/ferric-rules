@@ -1840,6 +1840,65 @@ mod tests {
     }
 
     #[test]
+    fn promoted_token_indices_resume_in_birth_order_after_retraction() {
+        let mut engine = Engine::with_rules(
+            "(defrule pair (left ?n) (right ?v) => (printout t ?n ?v crlf) (assert (saw ?n ?v)))",
+        )
+        .unwrap();
+        engine
+            .eval_str("(assert (left 1) (left 2) (left 3) (left 4) (right a) (right b) (right c) (right d))")
+            .unwrap();
+        assert_eq!(engine.run(RunLimit::Count(1)).unwrap().rules_fired, 1);
+
+        for index in ["fact_to_tokens", "parent_to_children"] {
+            let result = alter_state(&engine, |state| {
+                let entries = state["rete"]["token_store"][index].as_array_mut().unwrap();
+                let promoted = entries
+                    .iter_mut()
+                    .find(|entry| entry[1].as_array().unwrap().len() >= 3)
+                    .unwrap();
+                promoted[1].as_array_mut().unwrap().pop();
+            });
+            assert!(
+                matches!(result, Err(SerializationError::InvalidState(_))),
+                "{index}"
+            );
+        }
+
+        let mut copies: Vec<_> = SerializationFormat::ALL
+            .iter()
+            .map(|&format| Engine::deserialize(&engine.serialize(format).unwrap(), format).unwrap())
+            .collect();
+        copies.push(
+            alter_state(&engine, |state| {
+                for index in ["fact_to_tokens", "parent_to_children"] {
+                    for entry in state["rete"]["token_store"][index].as_array_mut().unwrap() {
+                        entry[1].as_array_mut().unwrap().reverse();
+                    }
+                }
+            })
+            .unwrap(),
+        );
+        let mut expected = None;
+        for current in std::iter::once(&mut engine).chain(&mut copies) {
+            current.eval_str("(retract 2 6)").unwrap();
+            current.eval_str("(assert (left 5) (right e))").unwrap();
+            let run = current.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(run.halt_reason, crate::execution::HaltReason::AgendaEmpty);
+            assert_eq!(run.rules_fired, 15);
+            assert!(current.action_diagnostics().is_empty());
+            let ordered: Vec<_> = current
+                .fact_listing()
+                .into_iter()
+                .map(|(id, fact)| (id, current.format_fact(fact).unwrap()))
+                .collect();
+            let result = (current.get_output("t").unwrap().to_owned(), ordered);
+            assert_eq!(&result, expected.get_or_insert_with(|| result.clone()));
+            assert_eq!(current.run(RunLimit::Unlimited).unwrap().rules_fired, 0);
+        }
+    }
+
+    #[test]
     fn duplicate_persisted_entries_are_rejected_instead_of_overwritten() {
         let mut engine = Engine::with_rules(
             "(defrule pick (item ?n) (not (block ?n ?reason)) => (assert (picked ?n)))",
@@ -1854,6 +1913,10 @@ mod tests {
             "/rete/beta/match_memories/0/decided",
             "/rete/beta/memories/1/var_indices",
             "/rete/agenda/ordering",
+            "/rete/token_store/fact_to_tokens",
+            "/rete/token_store/fact_to_tokens/0/1",
+            "/rete/token_store/parent_to_children",
+            "/rete/token_store/parent_to_children/0/1",
         ] {
             let result = alter_state(&engine, |state| {
                 let entries = state.pointer_mut(pointer).unwrap().as_array_mut().unwrap();
