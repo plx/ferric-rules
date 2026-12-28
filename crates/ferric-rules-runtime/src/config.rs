@@ -259,6 +259,12 @@ impl EngineConfig {
         self.take_action_loop_iterations(1)
     }
 
+    /// How far a read-only query may look ahead before charging a batch.
+    pub(crate) fn remaining_action_loop_iterations(&self) -> usize {
+        self.action_loop_iterations_remaining
+            .load(Ordering::Relaxed)
+    }
+
     /// Charge a sequence of visits with no intervening effects. On failure
     /// every available iteration was consumed before reaching the limit.
     pub(crate) fn take_action_loop_iterations(&self, count: usize) -> bool {
@@ -266,9 +272,7 @@ impl EngineConfig {
             debug_assert!(false, "loop iteration consumed without an active budget");
             return false;
         }
-        let remaining = self
-            .action_loop_iterations_remaining
-            .load(Ordering::Relaxed);
+        let remaining = self.remaining_action_loop_iterations();
         self.action_loop_iterations_remaining
             .store(remaining.saturating_sub(count), Ordering::Relaxed);
         remaining >= count

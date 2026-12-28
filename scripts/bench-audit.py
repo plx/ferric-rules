@@ -31,6 +31,7 @@ SUITES = {
     },
     "audit-queries": {"ferric-rules": ["query_bench"]},
     "audit-counts": {"ferric-rules": ["query_bench"]},
+    "audit-equality": {"ferric-rules": ["query_bench"]},
     "audit-expressions": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-pilot": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-decision": {"ferric-rules": ["evaluator_bench", "engine_bench", "serialization_bench"]},
@@ -123,6 +124,13 @@ FOCUSED_CASES["audit-counts"] = {
         "first_all", "repeat_none", "repeat_sparse", "repeat_half", "repeat_all",
         "addresses_none", "addresses_all", "cold_all",
     )),
+}
+FOCUSED_CASES["audit-equality"] = {
+    *FOCUSED_CASES["audit-queries"],
+    *(f"query_equality/disjoint_{n}" for n in (4, 8, 16, 25, 100, 400, 800)),
+    *(f"query_equality/{kind}_{n}" for kind in ("first", "second", "last") for n in (4, 100, 400)),
+    *(f"query_equality/{kind}_{n}" for kind in ("row_end", "second_outer") for n in (8, 100, 400, 4096)),
+    "query_equality/cold_disjoint_100", "query_equality/cold_first_100",
 }
 CALLABLES = ("deffunction", "deffunction_taken_branch", "deffunction_untaken_branch")
 FOCUSED_CASES["audit-decision"] = {

@@ -254,12 +254,48 @@ fn bench_outer_product(c: &mut Criterion) {
     group.finish();
 }
 
+fn check_equality_product(source: &str, n: usize, expected: i64) {
+    let mut engine = prepare(source);
+    for _ in 0..2 {
+        for _ in 0..2 {
+            assert_eq!(phases::traverse(&mut engine, GROUP_QUERY), expected);
+        }
+        support::verify_run(&mut engine, 0);
+        assert_eq!(engine.fact_count(), 2 * n);
+        assert_eq!(engine.get_output("t").unwrap_or_default(), "");
+        assert!(engine.action_diagnostics().is_empty());
+        engine.reset().unwrap();
+    }
+}
+
+fn bench_equality_product(c: &mut Criterion) {
+    let mut group = c.benchmark_group("query_equality");
+    for (name, n, hit) in support::queries::equality_cases() {
+        let source = support::queries::equality_product(n, hit);
+        let expected = i64::from(hit.is_some());
+        group.bench_function(&name, |b| {
+            check_equality_product(&source, n, expected);
+            // Every invocation includes any temporary index and its drop.
+            let mut engine = prepare(&source);
+            b.iter(|| phases::traverse(&mut engine, GROUP_QUERY));
+        });
+        if n == 100 && matches!(hit, None | Some((0, 0))) {
+            group.bench_function(format!("cold_{name}"), |b| {
+                check_equality_product(&source, n, expected);
+                b.iter(|| phases::traverse(&mut prepare(&source), GROUP_QUERY));
+            });
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_api_queries,
     bench_rhs_queries,
     bench_expression_queries,
     bench_outer_product,
-    bench_counted_rows
+    bench_counted_rows,
+    bench_equality_product
 );
 criterion_main!(benches);
