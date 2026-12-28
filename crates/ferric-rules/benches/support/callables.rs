@@ -14,9 +14,9 @@ pub struct CallableCase {
     model: fn(i64) -> i64,
 }
 
-/// Small deffunctions called directly and through `funcall`, a long branch that
-/// is never taken, small and large generics, and a chain of five methods.
-pub fn callable_cases() -> [CallableCase; 7] {
+/// Small deffunctions called directly and through `funcall`, both paths through
+/// a long branch, small and large generics, and a chain of five methods.
+pub fn callable_cases() -> [CallableCase; 8] {
     let increment = "(deffunction increment (?x) (+ ?x 1))".to_owned();
     let mut long_branch = "(deffunction absolute (?x) (if (< ?x 0) then".to_owned();
     for i in 0..50 {
@@ -68,9 +68,15 @@ pub fn callable_cases() -> [CallableCase; 7] {
         },
         CallableCase {
             name: "deffunction_untaken_branch",
-            definitions: long_branch,
+            definitions: long_branch.clone(),
             call: "(absolute ?i)",
             model: |i| i,
+        },
+        CallableCase {
+            name: "deffunction_taken_branch",
+            definitions: long_branch,
+            call: "(absolute (* -1 ?i))",
+            model: |i| 2450 - i,
         },
         CallableCase {
             name: "funcall",

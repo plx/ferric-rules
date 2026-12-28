@@ -501,7 +501,10 @@ fn bench_callables(c: &mut Criterion) {
             );
         });
         let source = case.source(CALLS);
-        if matches!(case.name, "deffunction" | "deffunction_untaken_branch") {
+        if matches!(
+            case.name,
+            "deffunction" | "deffunction_untaken_branch" | "deffunction_taken_branch"
+        ) {
             // Same one-call window as first/, with lazy preparation already
             // done. Exclude both the preceding execution and its reset.
             group.bench_function(format!("warm_one/{}", case.name), |b| {

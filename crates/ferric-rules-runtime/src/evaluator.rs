@@ -2201,13 +2201,13 @@ fn dispatch_user_function_inner(
             // The tree must decide which operand fails first when the caller
             // leaves too few logical frames for the whole expression.
             if program.fits(ctx.expression_depth) {
-                return program.execute(&arg_values);
+                return program.execute(ctx, &arg_values);
             }
         }
     }
 
     // Only the tree needs a binding set and a dynamic module scope. The
-    // instruction subset reads arguments by position and calls no engine code.
+    // instruction subset uses its own slots and cannot call other functions.
     let fn_bindings = bind_callable_arguments(layout, &arg_values);
     let body = func.translated_body(ctx.engine)?;
     execute_callable_body(ctx, &layout.variables, &fn_bindings, body, fn_module, None)
@@ -5106,7 +5106,7 @@ fn builtin_grad_deg(
 // Comparison built-ins
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NumericComparison {
     Greater,
     Less,

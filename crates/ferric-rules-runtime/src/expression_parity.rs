@@ -9,6 +9,8 @@ use ferric_rules_core::{Fact, Timestamp};
 
 use crate::{AgendaEntry, Engine, EngineConfig, ExternalAddress, HaltReason, RunLimit, Value};
 
+#[cfg(all(not(feature = "tracing"), not(kani)))]
+mod branches;
 mod cases;
 #[cfg(all(not(feature = "tracing"), not(kani)))]
 mod numeric;

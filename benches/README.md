@@ -153,9 +153,11 @@ through two resets and verifies quiescence before timing.
 The unprefixed cases under `eval_callables` in `evaluator_bench` time reset and
 1,000 calls per iteration. A model checks the sum for each workload, including
 a small deffunction called directly and through
-`funcall`, a deffunction with a long branch that is never taken, a generic with 40
+`funcall`, both paths through a deffunction with 50 assignments, a generic with 40
 methods, and a chain of five methods. The cost of a call should not depend on the
-size of the definition.
+size of the skipped branch. The positive input leaves the sum at 500,500.
+The negative input adds twice the integers from 0 through 49 to each
+argument and yields 1,949,500.
 
 `first/` measures execution of one call immediately after load and reset.
 `warm_one/` times the same rule after a previous execution and reset, both
