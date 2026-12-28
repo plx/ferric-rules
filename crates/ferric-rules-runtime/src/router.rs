@@ -20,6 +20,7 @@ pub const STANDARD_CHANNELS: &[&str] = &[
 /// output is written to process I/O. Tests can inspect captured output
 /// via [`OutputRouter::get_output`].
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OutputRouter {
     /// Captured output buffers keyed by channel name.
