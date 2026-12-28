@@ -20,6 +20,13 @@ fn invalid_query(message: impl Into<String>) -> EvalError {
 /// One fact for each query member, in the order of the members.
 pub(crate) type QueryCandidate = smallvec::SmallVec<[FactAddress; 2]>;
 
+/// A completed tuple. Only the cursor knows when a new outer visit began.
+/// Repeated target alternatives may select the same outer fact twice in a row.
+pub(crate) struct QueryVisit<'a> {
+    pub(crate) facts: &'a [SelectedFact],
+    pub(crate) starts_outer: bool,
+}
+
 /// The identity and spelling of a fact at selection time, without an owned
 /// address. A comparison can inspect a live slot before the address escapes.
 #[derive(Clone, Copy)]
@@ -232,6 +239,19 @@ pub(crate) struct ActionQueryCursor {
 }
 
 impl ActionQueryCursor {
+    /// A slot position derived from one selected fact is stable across the
+    /// member's alternatives only if they all name that retained template.
+    pub(crate) fn has_only_template(
+        &self,
+        member: usize,
+        template: ferric_rules_core::TemplateId,
+    ) -> bool {
+        self.members[member]
+            .targets
+            .iter()
+            .all(|target| *target == QueryTarget::Template(template))
+    }
+
     pub(crate) fn new(
         members: Vec<ResolvedQueryMember>,
         engine: &Engine,
@@ -312,7 +332,8 @@ impl ActionQueryCursor {
         &mut self,
         engine: &mut Engine,
         query_name: &str,
-    ) -> Result<Option<&[SelectedFact]>, EvalError> {
+    ) -> Result<Option<QueryVisit<'_>>, EvalError> {
+        let mut starts_outer = false;
         while !self.finished {
             let target = self.members[self.level].targets[self.target_index[self.level]];
             let next = engine.retracted_facts.next(
@@ -332,10 +353,13 @@ impl ActionQueryCursor {
                     fact_id,
                 )
                 .ok_or_else(|| invalid_query("invalid fact in chronological index"))?;
-                if self.level == 0 && query_name != "delayed-do-for-all-facts" {
+                if self.level == 0 {
+                    starts_outer = true;
                     // Every member moves on, and only a delayed query comes
                     // back to the facts it has selected.
-                    engine.retracted_facts.deselect();
+                    if query_name != "delayed-do-for-all-facts" {
+                        engine.retracted_facts.deselect();
+                    }
                 }
                 let epoch = engine.fact_epoch;
                 engine.retracted_facts.select(epoch, timestamp);
@@ -349,7 +373,10 @@ impl ActionQueryCursor {
                     index,
                 });
                 if self.level + 1 == self.members.len() {
-                    return Ok(Some(&self.current));
+                    return Ok(Some(QueryVisit {
+                        facts: &self.current,
+                        starts_outer,
+                    }));
                 }
                 self.level += 1;
                 self.target_index[self.level] = 0;
@@ -419,7 +446,10 @@ mod tests {
         assert_eq!(first.len(), 2);
         for retained in [1, 1, 0, 0] {
             let selected = cursor.advance(&mut engine, name).unwrap().unwrap();
-            assert!(selected.iter().all(|fact| fact.live(&engine).is_some()));
+            assert!(selected
+                .facts
+                .iter()
+                .all(|fact| fact.live(&engine).is_some()));
             assert_eq!(cursor.addresses.len(), retained);
         }
         cursor.advance(&mut engine, name).unwrap().unwrap();

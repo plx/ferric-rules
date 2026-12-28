@@ -31,6 +31,9 @@ cancellation and long recency lists. The `audit-buckets` comparison adds
 one, two and 1,024 priorities, churn and a 1,000-item lifecycle breakdown.
 Use `audit-expressions` to compare the first and repeated calls, full
 cycles and control frames described in [the benchmark guide](README.md#evaluator-control-frames).
+Use `audit-queries` for the outer-member product, the existing expression
+queries, the rule action product and host inspection controls described in
+[the query workloads](README.md#shared-value-and-query-workloads).
 
 The historical `audit-pilot` and `audit-decision` suites reproduce the
 [expression interpreter experiment](../docs/project-overview.md#expression-execution).

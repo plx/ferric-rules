@@ -223,6 +223,15 @@ or a stored answer fact. Before timing, both cases check repeated counts of 100
 and an absent group with count zero across two resets. The original unsuffixed
 case still times one rule firing and assertion of an answer on a fresh reset.
 
+`query_outer_100x100` tests only the first member of a two-template
+product. The first and repeat cases return all 10,000 addresses of the
+5,000 qualifying pairs in order. Both include parsing `(query 50)` and
+materializing the result. The repeat case warms the engine with one call.
+`reject_all` is a warm call with limit zero, and `cold` includes engine
+creation, loading, reset, one half-selective query and engine destruction.
+An untimed check compares every public fact index with the expected sequence,
+including after a change of limit and a second reset.
+
 ### Comparability after correctness repairs
 
 The September 2026 oracle preparation exposed invalid historical workloads:

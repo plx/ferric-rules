@@ -148,10 +148,64 @@ fn bench_expression_queries(c: &mut Criterion) {
     }
 }
 
+fn check_outer_product(source: &str) {
+    let mut engine = prepare(source);
+    for _ in 0..2 {
+        for (call, qualifying) in [("(query 50)", 50_u64), ("(query 0)", 0), ("(query 50)", 50)] {
+            let Value::Multifield(result) = engine.eval_str(call).unwrap() else {
+                panic!("expected a flat result of fact addresses");
+            };
+            let expected =
+                (0..qualifying).flat_map(|x| (0..100).flat_map(move |y| [2 * x + 1, 2 * y + 2]));
+            assert!(result
+                .iter()
+                .map(|value| {
+                    let Value::FactAddress(address) = value else {
+                        panic!("expected a fact address")
+                    };
+                    address.public_index().unwrap()
+                })
+                .eq(expected));
+        }
+        support::verify_run(&mut engine, 0);
+        assert_eq!(engine.fact_count(), 200);
+        assert_eq!(engine.get_output("t").unwrap_or_default(), "");
+        assert!(engine.action_diagnostics().is_empty());
+        engine.reset().unwrap();
+    }
+}
+
+fn bench_outer_product(c: &mut Criterion) {
+    let source = support::queries::outer_product();
+    let mut group = c.benchmark_group("query_outer_100x100");
+    group.bench_function("first", |b| {
+        check_outer_product(&source);
+        b.iter_batched_ref(
+            || prepare(&source),
+            |engine| engine.eval_str("(query 50)").unwrap(),
+            BatchSize::PerIteration,
+        );
+    });
+    for (name, call) in [("repeat", "(query 50)"), ("reject_all", "(query 0)")] {
+        group.bench_function(name, |b| {
+            check_outer_product(&source);
+            let mut engine = prepare(&source);
+            engine.eval_str(call).unwrap();
+            b.iter(|| engine.eval_str(call).unwrap());
+        });
+    }
+    group.bench_function("cold", |b| {
+        check_outer_product(&source);
+        b.iter(|| prepare(&source).eval_str("(query 50)").unwrap());
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_api_queries,
     bench_rhs_queries,
-    bench_expression_queries
+    bench_expression_queries,
+    bench_outer_product
 );
 criterion_main!(benches);

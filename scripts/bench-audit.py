@@ -29,6 +29,7 @@ SUITES = {
         "ferric-rules": ["cascade_bench", "churn_bench", "negation_bench", "forall_bench", "engine_bench", "manners_bench"],
         "ferric-rules-core": ["storage_indices_bench"],
     },
+    "audit-queries": {"ferric-rules": ["query_bench"]},
     "audit-expressions": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-pilot": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-decision": {"ferric-rules": ["evaluator_bench", "engine_bench", "serialization_bench"]},
@@ -107,6 +108,13 @@ FOCUSED_CASES["audit-pilot"] = {
     "eval_callables/warm_one/deffunction", "eval_callables/warm_one/deffunction_untaken_branch",
     *(f"eval_callables/{phase}deffunction_taken_branch"
       for phase in ("first/", "warm_one/", "load/", "cold_one/", "cold/", "")),
+}
+FOCUSED_CASES["audit-queries"] = {
+    *(f"query_outer_100x100/{phase}" for phase in ("first", "repeat", "reject_all", "cold")),
+    *(f"expression_query_find_all_{size}{phase}"
+      for size in ("10k", "wide_1k") for phase in ("", "_first", "_repeat")),
+    "expression_query_any_product_100x100", "rhs_query_product_100x100",
+    "api_query_scan_1000i_50c", "api_query_load_1000i_50c",
 }
 CALLABLES = ("deffunction", "deffunction_taken_branch", "deffunction_untaken_branch")
 FOCUSED_CASES["audit-decision"] = {
