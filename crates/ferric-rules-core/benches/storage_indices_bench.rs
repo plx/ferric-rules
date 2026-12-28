@@ -396,6 +396,85 @@ fn bench_compiler_validation_symbol_slot_cycle(c: &mut Criterion) {
     });
 }
 
+/// A single membership list, independent of the evaluator and Rete. Keep
+/// preparation, destruction, and the exact sequence check outside each walk.
+fn bench_fact_membership(c: &mut Criterion) {
+    let mut symbols = SymbolTable::new();
+    let relation = ascii_relations(&mut symbols, 1)[0];
+    let template = template_ids(1)[0];
+    for ordered in [true, false] {
+        let kind = if ordered { "ordered" } else { "template" };
+        let mut group = c.benchmark_group(format!("fact_membership_{kind}"));
+        let append = |facts: &mut FactBase| {
+            if ordered {
+                facts.assert_ordered(relation, SmallVec::new())
+            } else {
+                facts.assert_template(template, Box::default())
+            }
+        };
+        let fill = |n: usize| {
+            let mut facts = FactBase::new();
+            let ids: Vec<_> = (0..n).map(|_| append(&mut facts)).collect();
+            (facts, ids)
+        };
+        let walk = |facts: &FactBase, visit: &mut dyn FnMut(FactId, u64)| {
+            let mut next = if ordered {
+                facts.first_relation_fact(relation)
+            } else {
+                facts.first_template_fact(template)
+            };
+            while let Some((id, timestamp)) = next {
+                visit(id, timestamp);
+                next = facts.fact_successor(id);
+            }
+        };
+        for n in [1_024, 4_096, 16_384, 65_536] {
+            let (mut facts, ids) = fill(n);
+            let mut seen = 0;
+            walk(&facts, &mut |id, timestamp| {
+                assert_eq!(id, ids[seen]);
+                assert_eq!(timestamp, seen as u64);
+                seen += 1;
+            });
+            assert_eq!(seen, n);
+            group.bench_function(format!("walk_{n}"), |b| {
+                b.iter(|| {
+                    walk(&facts, &mut |id, timestamp| {
+                        black_box((id, timestamp));
+                    });
+                });
+            });
+            for &id in &ids {
+                assert_eq!(facts.retract(id).unwrap().id, id);
+            }
+            assert!(facts.is_empty());
+        }
+        group.bench_function("insert_4096", |b| {
+            b.iter_batched_ref(
+                FactBase::new,
+                |facts| {
+                    for _ in 0..4096 {
+                        black_box(append(facts));
+                    }
+                },
+                BatchSize::PerIteration,
+            );
+        });
+        group.bench_function("retract_4096", |b| {
+            b.iter_batched_ref(
+                || fill(4096),
+                |(facts, ids)| {
+                    for &id in &*ids {
+                        black_box(facts.retract(id));
+                    }
+                },
+                BatchSize::PerIteration,
+            );
+        });
+        group.finish();
+    }
+}
+
 fn bench_fact_base_relation_index_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
     let relations = ascii_relations(&mut symbols, 32);
@@ -1149,6 +1228,7 @@ criterion_group!(
     bench_var_map_symbol_lookup_cycle,
     bench_compiler_bound_var_cycle,
     bench_compiler_validation_symbol_slot_cycle,
+    bench_fact_membership,
     bench_fact_base_relation_index_cycle,
     bench_fact_base_relation_symbol_index_cycle,
     bench_fact_base_template_index_cycle,
