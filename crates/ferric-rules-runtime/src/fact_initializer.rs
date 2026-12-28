@@ -724,7 +724,9 @@ impl Engine {
             allow_engine_effects: true,
         };
         let evaluate_fields = |ctx: &mut EvalContext<'_>, expressions: &[RuntimeExpr]| {
-            let mut fields = Vec::new();
+            // Fill the ordered fact's inline storage directly. The values
+            // (including multifield expansions) are evaluated on every reset.
+            let mut fields = smallvec::SmallVec::new();
             for expression in expressions {
                 match evaluator::eval(ctx, expression).map_err(|error| error.to_string())? {
                     Value::Multifield(values) => fields.extend(values.as_slice().iter().cloned()),
@@ -737,7 +739,7 @@ impl Engine {
         match fact {
             PreparedFact::Ordered { relation, fields } => Ok(Fact::Ordered(OrderedFact {
                 relation: *relation,
-                fields: evaluate_fields(&mut ctx, fields)?.into(),
+                fields: evaluate_fields(&mut ctx, fields)?,
             })),
             PreparedFact::Template { template_id, slots } => {
                 let template = template.expect("template resolved above");
