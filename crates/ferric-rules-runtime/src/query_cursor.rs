@@ -223,6 +223,38 @@ impl ActionQueryCursor {
         })
     }
 
+    /// A literal predicate rejected the first tuple. There can be no body
+    /// effects or changes to the product. Charge each remaining prefix just
+    /// as `next` would, including repeated alternatives. The first visit at
+    /// every level has already been charged, so even a saturated product
+    /// exceeds the remaining budget if it overflowed.
+    pub(crate) fn reject_remaining(&self, engine: &Engine, name: &str) -> Result<(), EvalError> {
+        let mut prefixes = 1_usize;
+        let mut remaining = 0_usize;
+        for member in &self.members {
+            let count = member.targets.iter().fold(0_usize, |total, target| {
+                total.saturating_add(match *target {
+                    QueryTarget::Template(id) => engine.fact_base.facts_by_template(id).count(),
+                    QueryTarget::Ordered(relation) => {
+                        engine.fact_base.facts_by_relation(relation).count()
+                    }
+                })
+            });
+            debug_assert!(count > 0);
+            prefixes = prefixes.saturating_mul(count);
+            remaining = remaining.saturating_add(prefixes - 1);
+        }
+        if engine.config.take_action_loop_iterations(remaining) {
+            Ok(())
+        } else {
+            Err(EvalError::ActionIterationLimit {
+                function: name.to_owned(),
+                limit: engine.config.max_action_loop_iterations,
+                span: None,
+            })
+        }
+    }
+
     pub(crate) fn next(
         &mut self,
         engine: &mut Engine,

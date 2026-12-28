@@ -1663,6 +1663,10 @@ fn run_fact_query(
             break;
         }
         if !matches {
+            if matches!(predicate, RuntimeExpr::Literal(_)) {
+                cursor.reject_remaining(ctx.engine, name)?;
+                break;
+            }
             continue;
         }
         match name {

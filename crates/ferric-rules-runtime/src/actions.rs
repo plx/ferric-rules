@@ -1723,6 +1723,10 @@ fn execute_expanded_query(
                 } = &frame;
                 let value = eval_env.eval_runtime_expr(matched, rule_info, query, context)?;
                 if !crate::evaluator::is_truthy(&value, &context.engine.symbol_table) {
+                    if matches!(query, crate::evaluator::RuntimeExpr::Literal(_)) {
+                        cursor.reject_remaining(context.engine, name)?;
+                        break;
+                    }
                     continue;
                 }
                 if delayed {
