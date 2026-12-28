@@ -93,6 +93,39 @@ fn match_conditions_cannot_reorder_the_agenda_through_a_callable() {
 
 #[cfg(feature = "serde")]
 #[test]
+fn pending_matches_keep_chronology_and_random_draws_across_restore() {
+    use ferric_rules_runtime::SerializationFormat;
+    for (strategy, expected) in [("depth", "5\n4\n3\n1\n"), ("breadth", "1\n3\n4\n5\n")] {
+        let mut engine =
+            Engine::with_rules("(defrule show (p ?n) => (printout t ?n crlf))").unwrap();
+        engine.eval_str("(seed 42)").unwrap();
+        engine.assert_ordered("p", 1_i64).unwrap();
+        let second = engine.assert_ordered("p", 2_i64).unwrap();
+        engine.assert_ordered("p", 3_i64).unwrap();
+        engine.retract(second).unwrap();
+        engine.assert_ordered("p", 4_i64).unwrap();
+        engine.eval_str("(set-strategy lex)").unwrap();
+        engine
+            .eval_str(&format!("(set-strategy {strategy})"))
+            .unwrap();
+        for &format in SerializationFormat::ALL {
+            let bytes = engine.serialize(format).unwrap();
+            let mut restored = Engine::deserialize(&bytes, format).unwrap();
+            restored.assert_ordered("p", 5_i64).unwrap();
+            let run = restored.run(RunLimit::Unlimited).unwrap();
+            assert_eq!(
+                (run.rules_fired, run.halt_reason),
+                (4, HaltReason::AgendaEmpty)
+            );
+            assert_eq!(restored.get_output("t"), Some(expected));
+            // Five creations, including the cancellation, leave draw six.
+            assert_eq!(strategy_value(&mut restored, "(random)"), "537146758");
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
 fn changed_strategy_and_pending_order_survive_both_snapshot_formats() {
     use ferric_rules_runtime::SerializationFormat;
     for format in [SerializationFormat::Json, SerializationFormat::Cbor] {

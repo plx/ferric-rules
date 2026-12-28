@@ -27,7 +27,8 @@ and the 200-sensor exists control. Use `audit-matches` for parent walks, joins,
 Manners, Waltz, a result query and lifecycle controls. Use `audit-withdrawal`
 for churn, negation, Manners, cascades and the gate withdrawal controls.
 Use `audit-agenda` for all four strategies, dormant focus, Manners, token
-cancellation and long recency lists.
+cancellation and long recency lists. The `audit-buckets` comparison adds
+one, two and 1,024 priorities, churn and a 1,000-item lifecycle breakdown.
 To run locally, use
 `python3 scripts/bench-audit.py BASE_SHA HEAD_SHA audit-matches OUTPUT_DIR`
 with Python 3.11 or newer and an output directory outside the repository.
