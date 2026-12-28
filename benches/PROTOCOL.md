@@ -29,6 +29,8 @@ for churn, negation, Manners, cascades and the gate withdrawal controls.
 Use `audit-agenda` for all four strategies, dormant focus, Manners, token
 cancellation and long recency lists. The `audit-buckets` comparison adds
 one, two and 1,024 priorities, churn and a 1,000-item lifecycle breakdown.
+Use `audit-expressions` to compare the first and repeated calls, full
+cycles and control frames described in [the benchmark guide](README.md#evaluator-control-frames).
 To run locally, use
 `python3 scripts/bench-audit.py BASE_SHA HEAD_SHA audit-matches OUTPUT_DIR`
 with Python 3.11 or newer and an output directory outside the repository.

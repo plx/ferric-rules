@@ -142,16 +142,26 @@ retraction cycles.
 
 `evaluator_bench` includes named counted loops at 1,000–100,000 iterations and
 `eval_control_frames/{unnamed_10000,nested_100x100,conditional_10000,progn_1000}`.
-These cases time reset plus execution and verify the final accumulated value
-before measurement, including nested counter scopes and progn element indexes.
+The named loops under `eval_loop/eval_loop_*` include engine creation, load,
+reset, execution and drop. `eval_loop/reset_run_100000` reuses the loaded rule.
+The control frames time reset plus execution. The `cold/` cases repeat the
+nested and conditional inputs with the full lifecycle. Each checks the sum
+through two resets and verifies quiescence before timing.
 
 ### Evaluator callables
 
-`eval_callables/*` in `evaluator_bench` makes 1,000 calls per iteration and checks
-their sum against a model: a small deffunction called directly and through
+The unprefixed cases under `eval_callables` in `evaluator_bench` time reset and
+1,000 calls per iteration. A model checks the sum for each workload, including
+a small deffunction called directly and through
 `funcall`, a deffunction with a long branch that is never taken, a generic with 40
 methods, and a chain of five methods. The cost of a call should not depend on the
 size of the definition.
+
+`first/` measures execution of one call immediately after load and reset.
+`load/` measures loading the 1,000-call source into a fresh engine.
+For the direct call and the long branch, `cold_one/` and `cold/` time a full
+lifecycle with one or 1,000 calls respectively. All windows use the same
+rule and result assertion. The call count changes only the loop bound.
 
 `eval_effects/*` runs 1,000 `modify` calls, or `retract` and `assert` pairs, whose
 slot values are expressions. They run in a rule's actions and, for `modify`, in a

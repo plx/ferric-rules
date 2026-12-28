@@ -23,13 +23,41 @@ fn validate_arithmetic(source: &str, limit: usize) {
 }
 
 fn validate_sum(source: &str, n: usize) {
-    let engine = support::verify_source(source, 1);
-    let ids = support::template_ids(&engine, "result");
-    assert_eq!(ids.len(), 1);
-    assert_eq!(
-        support::integer(engine.get_fact_slot_by_name(ids[0], "val").unwrap()),
-        i64::try_from(n * (n + 1) / 2).unwrap()
-    );
+    let n = i64::try_from(n).unwrap();
+    checked_sum(source, n * (n + 1) / 2);
+}
+
+/// Check both the first execution and reuse of the same loaded rule.
+fn checked_sum(source: &str, expected: i64) -> Engine {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine.load_str(source).unwrap();
+    for _ in 0..2 {
+        engine.reset().unwrap();
+        let result = engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(result.rules_fired, 1);
+        assert_eq!(
+            result.halt_reason,
+            ferric_rules::runtime::HaltReason::AgendaEmpty
+        );
+        assert!(engine.action_diagnostics().is_empty());
+        assert_eq!(engine.get_output("t").unwrap_or_default(), "");
+        assert_eq!(engine.agenda_len(), 0);
+        let ids = support::template_ids(&engine, "result");
+        assert_eq!(ids.len(), 1);
+        assert_eq!(
+            support::integer(engine.get_fact_slot_by_name(ids[0], "val").unwrap()),
+            expected
+        );
+        support::verify_run(&mut engine, 0);
+    }
+    engine
+}
+
+fn cold_run(source: &str) -> ferric_rules::runtime::RunResult {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine.load_str(source).unwrap();
+    engine.reset().unwrap();
+    engine.run(RunLimit::Unlimited).unwrap()
 }
 
 fn validate_string(source: &str, n: usize) {
@@ -321,6 +349,14 @@ fn bench_evaluator_loop(c: &mut Criterion) {
         });
     });
 
+    group.bench_function("reset_run_100000", |b| {
+        let mut engine = checked_sum(&source_100000, 5_000_050_000);
+        b.iter(|| {
+            engine.reset().unwrap();
+            engine.run(RunLimit::Unlimited).unwrap()
+        });
+    });
+
     group.finish();
 }
 
@@ -430,17 +466,14 @@ fn bench_control_frames(c: &mut Criterion) {
             "(deftemplate result (slot val)) (deffacts seed (trigger))
             (defrule control (trigger) => (bind ?sum 0) {body} (assert (result (val ?sum))))"
         );
+        if matches!(name, "nested_100x100" | "conditional_10000") {
+            group.bench_function(format!("cold/{name}"), |b| {
+                checked_sum(&source, expected);
+                b.iter(|| cold_run(&source));
+            });
+        }
         group.bench_function(name, |b| {
-            let mut engine = Engine::new(EngineConfig::utf8());
-            engine.load_str(&source).unwrap();
-            engine.reset().unwrap();
-            support::verify_run(&mut engine, 1);
-            let ids = support::template_ids(&engine, "result");
-            assert_eq!(ids.len(), 1);
-            assert_eq!(
-                support::integer(engine.get_fact_slot_by_name(ids[0], "val").unwrap()),
-                expected
-            );
+            let mut engine = checked_sum(&source, expected);
             b.iter(|| {
                 engine.reset().unwrap();
                 engine.run(RunLimit::Unlimited).unwrap()
@@ -468,6 +501,17 @@ fn bench_callables(c: &mut Criterion) {
             );
         });
         let source = case.source(CALLS);
+        if matches!(case.name, "deffunction" | "deffunction_untaken_branch") {
+            for (label, program, calls) in [("cold_one", &first, 1), ("cold", &source, CALLS)] {
+                group.bench_function(format!("{label}/{}", case.name), |b| {
+                    let mut engine = support::verify_source(program, 1);
+                    case.check(&engine, calls);
+                    support::verify_reset_run(&mut engine, 1);
+                    case.check(&engine, calls);
+                    b.iter(|| cold_run(program));
+                });
+            }
+        }
         group.bench_function(format!("load/{}", case.name), |b| {
             case.check(&support::verify_source(&source, 1), CALLS);
             b.iter_batched_ref(

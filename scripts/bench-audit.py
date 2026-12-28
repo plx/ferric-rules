@@ -29,6 +29,7 @@ SUITES = {
         "ferric-rules": ["cascade_bench", "churn_bench", "negation_bench", "forall_bench", "engine_bench", "manners_bench"],
         "ferric-rules-core": ["storage_indices_bench"],
     },
+    "audit-expressions": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-reset": {"ferric-rules": ["engine_bench", "exists_bench"]},
     "audit-matches": {
         "ferric-rules": ["join_bench", "manners_bench", "waltz_bench", "engine_bench", "query_bench"],
@@ -56,6 +57,14 @@ SUITES = {
 # a missing control, e.g. after a benchmark rename on the overlaid head.
 STRATEGIES = ("Depth", "Breadth", "Lex", "Mea")
 FOCUSED_CASES = {
+    "audit-expressions": {
+        *(f"eval_callables/{phase}{name}" for phase in ("first/", "load/", "cold_one/", "cold/", "")
+          for name in ("deffunction", "deffunction_untaken_branch")),
+        "eval_loop/eval_loop_100000", "eval_loop/reset_run_100000",
+        *(f"eval_control_frames/{phase}{name}" for phase in ("cold/", "")
+          for name in ("conditional_10000", "nested_100x100")),
+        "lifecycle_load_reset_run_1000", "lifecycle_reset_run_1000",
+    },
     "audit-agenda": {
         "agenda_token_index_cycle", "manners_32_guests", "manners_128/manners_128_guests",
         *(f"manners_128/manners_128_guests_{s}" for s in ("breadth", "lex", "mea")),
