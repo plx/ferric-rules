@@ -401,12 +401,6 @@ pub(crate) struct CompiledRuleInfo {
 /// names on every firing.
 #[derive(Clone, Debug)]
 pub(crate) struct ActivationLayout {
-    #[cfg(all(
-        any(test, ferric_expression_pilot),
-        not(feature = "tracing"),
-        not(kani)
-    ))]
-    counted: crate::evaluator::instructions::counted::Plans,
     /// Frame slot and collected-fact index for each pattern fact address.
     fact_address_slots: Vec<(VarId, usize)>,
     /// Whether any RHS expression uses the compact `?fact:slot` form.
@@ -431,15 +425,6 @@ impl CompiledRuleInfo {
         encoding: ferric_rules_core::StringEncoding,
     ) -> &ActivationLayout {
         self.activation_layout.get_or_init(|| ActivationLayout {
-            #[cfg(all(
-                any(test, ferric_expression_pilot),
-                not(feature = "tracing"),
-                not(kani)
-            ))]
-            counted: crate::evaluator::instructions::counted::Plans::compile(
-                &self.actions,
-                &self.runtime_actions,
-            ),
             fact_address_slots: self
                 .fact_address_vars
                 .iter()
@@ -662,44 +647,15 @@ pub(crate) fn execute_actions(
             .runtime_actions
             .get(index)
             .and_then(Option::as_ref);
-        #[cfg(all(
-            any(test, ferric_expression_pilot),
-            not(feature = "tracing"),
-            not(kani)
-        ))]
-        let compiled = layout.counted.at(index).and_then(|region| {
-            if !crate::evaluator::instructions::enabled()
-                || !canonical_frame(matched, &rule_info.var_map, context.engine)
-            {
-                return None;
-            }
-            let mut ctx = ActionEvalEnv::make_eval_context(
-                matched,
-                rule_info,
-                context,
-                &eval_env.compact_facts,
-                true,
-            );
-            region.try_execute(&mut ctx, &mut eval_env.runtime_bindings)
-        });
-        #[cfg(not(all(
-            any(test, ferric_expression_pilot),
-            not(feature = "tracing"),
-            not(kani)
-        )))]
-        let compiled = None;
-        let action_result = match compiled {
-            Some(result) => result,
-            None => execute_single_action(
-                matched,
-                rule_info,
-                &action.call,
-                runtime_call,
-                context,
-                &mut eval_env,
-                collected_facts,
-            ),
-        };
+        let action_result = execute_single_action(
+            matched,
+            rule_info,
+            &action.call,
+            runtime_call,
+            context,
+            &mut eval_env,
+            collected_facts,
+        );
         let action_result = match action_result {
             Err(ActionError::RuleReturn) if context.engine.halted_by_condition => {
                 Err(EvalError::HaltedByCondition.into())
@@ -1229,9 +1185,18 @@ fn dispatch_action(
                 span,
             }) = lfc_runtime
             {
-                let sv = eval_env.eval_even_if_halting(matched, rule_info, start, context)?;
-                let ev = eval_env.eval_even_if_halting(matched, rule_info, end, context)?;
-                let range = counted_bounds(&sv, &ev)?;
+                let (start_int, end_int) = {
+                    let sv = eval_env.eval_even_if_halting(matched, rule_info, start, context)?;
+                    let ev = eval_env.eval_even_if_halting(matched, rule_info, end, context)?;
+                    let bound = |value: &Value, which: &str| {
+                        crate::evaluator::integer_argument(value).ok_or_else(|| {
+                            ActionError::EvalError(format!(
+                                "loop-for-count: {which} value must be an integer"
+                            ))
+                        })
+                    };
+                    (bound(&sv, "start")?, bound(&ev, "end")?)
+                };
                 // Like the evaluator, CLIPS evaluates both even if one has halted the
                 // engine.
                 if context.engine.halted_by_condition {
@@ -1241,7 +1206,7 @@ fn dispatch_action(
                 // A loop owns one lexical scope; RHS overrides survive its iterations.
                 eval_env.with_local_scope(var_name.as_deref(), |eval_env| {
                     let mut loop_frame: Option<(BindingSet, CompiledRuleInfo, VarId)> = None;
-                    for counter in range {
+                    for counter in start_int..=end_int {
                         crate::evaluator::consume_action_loop_iteration(
                             &context.engine.config,
                             "loop-for-count",
@@ -1511,19 +1476,6 @@ fn dispatch_action(
             eval_result.map(|_| ())
         }
     }
-}
-
-/// Both bounds are evaluated before either value is converted.
-pub(crate) fn counted_bounds(
-    start: &Value,
-    end: &Value,
-) -> Result<std::ops::RangeInclusive<i64>, ActionError> {
-    let bound = |value: &Value, which: &str| {
-        crate::evaluator::integer_argument(value).ok_or_else(|| {
-            ActionError::EvalError(format!("loop-for-count: {which} value must be an integer"))
-        })
-    };
-    Ok(bound(start, "start")?..=bound(end, "end")?)
 }
 
 /// Clone the metadata used by temporary action binding frames.

@@ -32,14 +32,6 @@ use crate::tracing_support::ferric_event;
 #[cfg(feature = "tracing")]
 use crate::tracing_support::ferric_span;
 
-// Traced builds keep every eval_call event from the tree evaluator.
-#[cfg(all(
-    any(test, ferric_expression_pilot),
-    not(feature = "tracing"),
-    not(kani)
-))]
-pub(crate) mod instructions;
-
 // ---------------------------------------------------------------------------
 // Source span for diagnostics
 // ---------------------------------------------------------------------------
@@ -2191,24 +2183,9 @@ fn dispatch_user_function_inner(
     }
 
     let layout = func.parameter_layout(ctx.engine, span_ref)?;
-    #[cfg(all(
-        any(test, ferric_expression_pilot),
-        not(feature = "tracing"),
-        not(kani)
-    ))]
-    if instructions::enabled() && !is_halted(ctx) {
-        if let Some(program) = func.instructions(ctx.engine)? {
-            // The tree must decide which operand fails first when the caller
-            // leaves too few logical frames for the whole expression.
-            if program.fits(ctx.expression_depth) {
-                return program.execute(ctx, &arg_values);
-            }
-        }
-    }
-
-    // Only the tree needs a binding set and a dynamic module scope. The
-    // instruction subset uses its own slots and cannot call other functions.
     let fn_bindings = bind_callable_arguments(layout, &arg_values);
+    // Execute in the function's definition module so visibility is checked from
+    // the function's definition site.
     let body = func.translated_body(ctx.engine)?;
     execute_callable_body(ctx, &layout.variables, &fn_bindings, body, fn_module, None)
 }
@@ -5106,7 +5083,7 @@ fn builtin_grad_deg(
 // Comparison built-ins
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum NumericComparison {
     Greater,
     Less,

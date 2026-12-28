@@ -38,6 +38,33 @@ check-tracing`; CI's `Rust` job runs the tracing clippy and the
 `tracing_smoke` test); `testing` (Python only) exposes instrumentation for
 teardown tests.
 
+### Expression execution
+
+The runtime keeps the translated expression tree as its production
+executor. [`evaluator.rs`](../crates/ferric-rules-runtime/src/evaluator.rs)
+evaluates `RuntimeExpr` nodes in the caller's context.
+[`functions.rs`](../crates/ferric-rules-runtime/src/functions.rs) caches
+translated bodies and parameter layouts per definition. Calls keep their
+own bindings. [`actions.rs`](../crates/ferric-rules-runtime/src/actions.rs)
+owns the right-hand-side frame, including the shallow integer shortcut.
+A reset can reuse work derived from a definition. Replacement, clear and
+snapshot restore must use the newly active definitions.
+
+A private instruction interpreter sped up repeated arithmetic, long
+sequences of assignments and counted loops. It also increased first-use
+costs and kept the translated trees alongside the instructions. Even a
+skipped branch paid to compile its assignments. Programs dominated by
+matching, fact queries or mutations seldom reached the new executor.
+The [pilot decision](https://github.com/plx/ferric-rules/issues/581)
+therefore keeps the existing evaluator and retires the second path.
+
+The [differential tests](../crates/ferric-rules-runtime/src/expression_parity.rs)
+and [invocation sweep](../benches/README.md#expression-invocation-sweep)
+remain available for changes to either the evaluator or the action frame.
+Preserve left-to-right errors, short circuiting, lexical scope, logical
+depth and iteration limits. Once an operand has produced an effect, an
+optimization must never restart it to handle a type mismatch.
+
 ## 2. Bindings
 
 | Binding | Location | Notes |

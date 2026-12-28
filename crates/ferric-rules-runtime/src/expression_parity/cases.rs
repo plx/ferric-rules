@@ -1,22 +1,12 @@
 use super::Step::{Clear, Continue, Eval, Load, Reset, Run};
-use super::{apply, compare, tree, Datum, Engine, EngineConfig, Observation, Outcome, Step};
+use super::{
+    apply, compare, tree, Datum, Engine, EngineConfig, Observation, Outcome, Step, INCREMENT,
+};
 use crate::HaltReason::{ActionError, AgendaEmpty, HaltRequested, LimitReached};
 use crate::RunLimit::{Count, Unlimited};
 
-const INCREMENT: &str = "(deffunction increment (?x) (+ ?x 1))";
-
 fn baseline(config: EngineConfig, steps: &[Step<'_>]) -> Vec<Observation> {
     compare(config, steps, tree, tree, &vec![0; steps.len()])
-}
-
-fn check_execution(steps: &[Step<'_>], entries: &[usize]) -> Vec<Observation> {
-    #[cfg(all(not(feature = "tracing"), not(kani)))]
-    return compare(EngineConfig::utf8(), steps, tree, super::candidate, entries);
-    #[cfg(any(feature = "tracing", kani))]
-    {
-        assert_eq!(steps.len(), entries.len());
-        baseline(EngineConfig::utf8(), steps)
-    }
 }
 
 #[test]
@@ -28,7 +18,8 @@ fn clear_and_redefinition_replace_both_the_function_and_the_rule() {
         (defrule total => (bind ?x 1) (loop-for-count 3 (bind ?x (* ?x 3)))
           (assert (answer (adjust ?x))))";
     for (a, b, old, new) in [(first, second, 7, 25), (second, first, 25, 7)] {
-        let log = check_execution(
+        let log = super::transcript(
+            EngineConfig::utf8(),
             &[
                 Load(a),
                 Reset,
@@ -47,7 +38,6 @@ fn clear_and_redefinition_replace_both_the_function_and_the_rule() {
                 Reset,
                 Run(Unlimited),
             ],
-            &[0, 0, 2, 0, 0, 2, 0, 0, 2, 0, 0, 0, 2, 0, 0, 2],
         );
         assert!(matches!(log[3].outcome, Outcome::Failed(_)));
         for (i, answer) in [(2, old), (5, old), (8, new), (12, new), (15, 91)] {
@@ -70,9 +60,9 @@ fn mixed_calls_write_the_global_once_each_in_a_reused_engine() {
               (loop-for-count (?i 1 {calls}) (bind ?sum (+ ?sum (mixed ?i))))
               (assert (result (val ?sum))))"
         );
-        let log = check_execution(
+        let log = super::transcript(
+            EngineConfig::utf8(),
             &[Load(&source), Reset, Run(Unlimited), Reset, Run(Unlimited)],
-            &[0; 5],
         );
         for step in [&log[2], &log[4]] {
             assert_eq!(step.outcome, Outcome::Ran(1, AgendaEmpty));
@@ -90,7 +80,7 @@ fn mixed_calls_write_the_global_once_each_in_a_reused_engine() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn each_sweep_enters_the_expected_unit_before_and_after_restore() {
+fn the_first_firing_after_restore_preserves_the_running_total() {
     use std::fmt::Write as _;
 
     let mut branch = "(deffunction absolute (?x) (if (< ?x 0) then".to_owned();
@@ -98,28 +88,22 @@ fn each_sweep_enters_the_expected_unit_before_and_after_restore() {
         write!(branch, " (bind ?x (+ ?x (* 2 {i})))").unwrap();
     }
     branch.push_str(") ?x)");
-    for calls in [1_usize, 2, 8, 32, 128, 512, 1000] {
-        let n = i64::try_from(calls).unwrap();
+    for n in [1_i64, 1000] {
         let sum = n * (n + 1) / 2;
-        for (definition, operand, entries, answer) in [
-            (INCREMENT, "(increment ?i)", calls, sum + n),
-            (branch.as_str(), "(absolute ?i)", calls, sum),
-            (
-                branch.as_str(),
-                "(absolute (* -1 ?i))",
-                calls,
-                2450 * n - sum,
-            ),
-            // With no call inside, the whole counted loop runs as one region.
-            ("", "?i", 1, sum),
+        for (definition, operand, answer) in [
+            (INCREMENT, "(increment ?i)", sum + n),
+            (branch.as_str(), "(absolute ?i)", sum),
+            (branch.as_str(), "(absolute (* -1 ?i))", 2450 * n - sum),
+            ("", "?i", sum),
         ] {
             let source = format!(
                 "(deftemplate result (slot val)) {definition}
                 (defrule total => (bind ?sum 0)
-                  (loop-for-count (?i 1 {calls}) (bind ?sum (+ ?sum {operand})))
+                  (loop-for-count (?i 1 {n}) (bind ?sum (+ ?sum {operand})))
                   (assert (result (val ?sum))))"
             );
-            let log = check_execution(
+            let log = super::transcript(
+                EngineConfig::utf8(),
                 &[
                     Load(&source),
                     Reset,
@@ -128,7 +112,6 @@ fn each_sweep_enters_the_expected_unit_before_and_after_restore() {
                     Step::Restore(crate::SerializationFormat::Cbor),
                     Run(Unlimited),
                 ],
-                &[0, 0, entries, 0, 0, entries],
             );
             for step in [&log[2], &log[5]] {
                 assert_eq!(step.outcome, Outcome::Ran(1, AgendaEmpty));

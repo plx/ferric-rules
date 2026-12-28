@@ -1,8 +1,9 @@
 use super::Step::{Continue, Load, Reset, Run};
-use super::{candidate, compare, tree, Datum, EngineConfig, Outcome};
+use super::{transcript, Datum, EngineConfig, Outcome};
 use crate::HaltReason::{ActionError, AgendaEmpty, HaltRequested, LimitReached};
 use crate::RunLimit::{Count, Unlimited};
 
+#[cfg(feature = "serde")]
 const NESTED: &str = "(loop-for-count (?i 1 100)
                          (loop-for-count (?j 1 100) (bind ?sum (+ ?sum 1))))";
 
@@ -14,45 +15,8 @@ fn total(body: &str) -> String {
 }
 
 #[test]
-fn each_benchmark_enters_one_complete_region_per_firing() {
-    for (body, answer) in [
-        (
-            "(loop-for-count (?i 1 100000) (bind ?sum (+ ?sum ?i)))",
-            5_000_050_000,
-        ),
-        ("(loop-for-count 10000 (bind ?sum (+ ?sum 1)))", 10_000),
-        (NESTED, 10_000),
-        (
-            "(loop-for-count (?i 1 10000)
-            (if (= (mod ?i 2) 0) then (bind ?sum (+ ?sum ?i))))",
-            25_005_000,
-        ),
-    ] {
-        let source = total(body);
-        let log = compare(
-            EngineConfig::utf8(),
-            &[
-                Load(&source),
-                Reset,
-                Run(Unlimited),
-                Run(Unlimited),
-                Reset,
-                Run(Unlimited),
-            ],
-            tree,
-            candidate,
-            &[0, 0, 1, 0, 0, 1],
-        );
-        for step in [&log[2], &log[5]] {
-            assert_eq!(step.outcome, Outcome::Ran(1, AgendaEmpty));
-            assert_eq!(step.facts.last().unwrap().3, [Datum::Integer(answer)]);
-        }
-    }
-}
-
-#[test]
 fn bounds_run_once_in_order_with_the_outer_bindings() {
-    let log = compare(
+    let log = transcript(
         EngineConfig::utf8(),
         &[
             Load(
@@ -66,9 +30,6 @@ fn bounds_run_once_in_order_with_the_outer_bindings() {
             Reset,
             Run(Unlimited),
         ],
-        tree,
-        candidate,
-        &[0, 0, 1],
     );
     assert_eq!(log[2].facts.last().unwrap().2, "(answer 10 4)");
     for (range, answer) in [
@@ -78,12 +39,9 @@ fn bounds_run_once_in_order_with_the_outer_bindings() {
         ("(?i -9223372036854775808 -9223372036854775807)", 1),
     ] {
         let source = total(&format!("(loop-for-count {range} (bind ?sum (+ ?sum ?i)))"));
-        let log = compare(
+        let log = transcript(
             EngineConfig::utf8(),
             &[Load(&source), Reset, Run(Unlimited)],
-            tree,
-            candidate,
-            &[0, 0, 1],
         );
         assert_eq!(log[2].facts.last().unwrap().3, [Datum::Integer(answer)]);
     }
@@ -92,13 +50,7 @@ fn bounds_run_once_in_order_with_the_outer_bindings() {
 #[test]
 fn conversion_follows_evaluation_of_both_bounds() {
     let invalid = total("(loop-for-count (?i 1.9 3) (bind ?sum ?i))");
-    let log = compare(
-        EngineConfig::utf8(),
-        &[Load(&invalid)],
-        tree,
-        candidate,
-        &[0],
-    );
+    let log = transcript(EngineConfig::utf8(), &[Load(&invalid)]);
     assert!(matches!(log[0].outcome, Outcome::Failed(_)));
     for (lo, hi, end, error) in [
         ("1.9", "3.75", "?hi", None),
@@ -110,12 +62,9 @@ fn conversion_follows_evaluation_of_both_bounds() {
             "(bind ?lo {lo}) (bind ?hi {hi})
             (loop-for-count (?i ?lo {end}) (bind ?sum (+ ?sum ?i)))"
         ));
-        let log = compare(
+        let log = transcript(
             EngineConfig::utf8(),
             &[Load(&source), Reset, Run(Unlimited)],
-            tree,
-            candidate,
-            &[0, 0, 1],
         );
         if let Some(error) = error {
             assert_eq!(log[2].outcome, Outcome::Ran(1, ActionError));
@@ -138,7 +87,7 @@ fn nested_indexes_shadow_for_exactly_their_own_iterations() {
     for (budget, stop) in [(6, AgendaEmpty), (5, ActionError), (0, ActionError)] {
         let mut config = EngineConfig::utf8();
         config.max_action_loop_iterations = budget;
-        let log = compare(
+        let log = transcript(
             config,
             &[
                 Load(source),
@@ -148,9 +97,6 @@ fn nested_indexes_shadow_for_exactly_their_own_iterations() {
                 Reset,
                 Run(Unlimited),
             ],
-            tree,
-            candidate,
-            &[0, 0, 1, 0, 0, 1],
         );
         for entry in [&log[2], &log[5]] {
             assert_eq!(entry.outcome, Outcome::Ran(1, stop));
@@ -174,13 +120,7 @@ fn mixed_values_survive_branching_and_a_second_loop_uses_the_same_budget() {
     for budget in [4, 5] {
         let mut config = EngineConfig::utf8();
         config.max_action_loop_iterations = budget;
-        let log = compare(
-            config,
-            &[Load(&source), Reset, Run(Unlimited)],
-            tree,
-            candidate,
-            &[0, 0, 2],
-        );
+        let log = transcript(config, &[Load(&source), Reset, Run(Unlimited)]);
         if budget == 4 {
             assert_eq!(log[2].outcome, Outcome::Ran(1, ActionError));
             assert!(log[2].diagnostics[0].contains("ActionIterationLimit"));
@@ -195,7 +135,7 @@ fn mixed_values_survive_branching_and_a_second_loop_uses_the_same_budget() {
 
 #[test]
 fn errors_and_halt_keep_earlier_effects_and_the_remaining_agenda() {
-    let log = compare(EngineConfig::utf8(), &[
+    let log = transcript(EngineConfig::utf8(), &[
         Load("(defrule problem (declare (salience 5)) =>
                 (assert (saved)) (printout t before)
                 (bind ?sum 0) (bind ?bad apple)
@@ -206,7 +146,7 @@ fn errors_and_halt_keep_earlier_effects_and_the_remaining_agenda() {
               (defrule pause (declare (salience 4)) => (printout t pause) (halt))
               (defrule finish => (bind ?x 1) (loop-for-count 2 (bind ?x (* 3 ?x))) (printout t ?x))"),
         Reset, Run(Unlimited), Run(Count(1)), Continue(Unlimited), Run(Unlimited),
-    ],tree,candidate,&[0,0,1,0,0,1]);
+    ],);
     assert_eq!(log[2].outcome, Outcome::Ran(1, ActionError));
     assert_eq!(log[2].facts.last().unwrap().2, "(saved)");
     assert!(log[2].diagnostics[0].contains("TypeError"));
@@ -216,8 +156,8 @@ fn errors_and_halt_keep_earlier_effects_and_the_remaining_agenda() {
 }
 
 #[test]
-fn unsupported_actions_and_missing_local_storage_decline_before_entry() {
-    let log = compare(
+fn nested_effects_and_new_bindings_are_visible_once() {
+    let log = transcript(
         EngineConfig::utf8(),
         &[
             Load(
@@ -232,9 +172,6 @@ fn unsupported_actions_and_missing_local_storage_decline_before_entry() {
             Reset,
             Run(Unlimited),
         ],
-        tree,
-        candidate,
-        &[0, 0, 0],
     );
     assert_eq!(log[2].output.get_output("t"), Some("seen"));
     assert_eq!(log[2].facts.last().unwrap().2, "(answer 1 6 7)");
@@ -242,11 +179,11 @@ fn unsupported_actions_and_missing_local_storage_decline_before_entry() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn a_warm_rule_rebuilds_the_region_on_restore() {
+fn restored_nested_loops_keep_the_same_result() {
     let source = total(NESTED);
     for &format in crate::SerializationFormat::ALL {
         let restore = super::Step::Restore(format);
-        let log = compare(
+        let log = transcript(
             EngineConfig::utf8(),
             &[
                 Load(&source),
@@ -257,10 +194,10 @@ fn a_warm_rule_rebuilds_the_region_on_restore() {
                 restore,
                 Run(Unlimited),
             ],
-            tree,
-            candidate,
-            &[0, 0, 0, 1, 0, 0, 1],
         );
-        assert_eq!(log[3].facts, log[6].facts);
+        for step in [&log[3], &log[6]] {
+            assert_eq!(step.outcome, Outcome::Ran(1, AgendaEmpty));
+            assert_eq!(step.facts.last().unwrap().3, [Datum::Integer(10_000)]);
+        }
     }
 }

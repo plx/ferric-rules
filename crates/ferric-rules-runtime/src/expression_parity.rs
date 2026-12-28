@@ -9,17 +9,16 @@ use ferric_rules_core::{Fact, Timestamp};
 
 use crate::{AgendaEntry, Engine, EngineConfig, ExternalAddress, HaltReason, RunLimit, Value};
 
-#[cfg(all(not(feature = "tracing"), not(kani)))]
 mod branches;
 mod cases;
-#[cfg(all(not(feature = "tracing"), not(kani)))]
 mod counted;
-#[cfg(all(not(feature = "tracing"), not(kani)))]
 mod numeric;
 
-#[cfg(all(not(feature = "tracing"), not(kani)))]
-fn candidate(engine: &mut Engine, step: Step<'_>) -> (Outcome, usize) {
-    crate::evaluator::instructions::measure_entries(|| apply(engine, step))
+const INCREMENT: &str = "(deffunction increment (?x) (+ ?x 1))";
+
+/// Run a single engine for cases with explicit, independent expectations.
+fn transcript(config: EngineConfig, steps: &[Step<'_>]) -> Vec<Observation> {
+    drive(config, steps, tree).0
 }
 
 #[derive(Clone, Copy, Debug)]
