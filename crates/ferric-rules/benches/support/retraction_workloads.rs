@@ -79,3 +79,64 @@ pub(super) fn bench_unrelated_memories(c: &mut Criterion) {
     }
     group.finish();
 }
+
+/// One gate can own many sibling matches. In the overlap case the gate
+/// also matches at the leaves. In the sparse control each row has its own gate.
+fn prepare_gate(kind: &str, count: i64) -> (Engine, ferric_rules::runtime::FactHandle) {
+    let last = if kind == "overlap" { "(gate ?key)" } else { "" };
+    let rule = format!("(defrule r (gate ?key) (row ?key ?i) {last} => (assert (seen ?i)))");
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine.load_str(&rule).unwrap();
+    engine.reset().unwrap();
+    let target = count / 2;
+    for i in 0..count {
+        let key = if kind == "sparse" { i } else { target };
+        engine.assert_ordered("row", [key, i]).unwrap();
+        if key != target {
+            engine.assert_ordered("gate", key).unwrap();
+        }
+    }
+    let gate = engine.assert_ordered("gate", target).unwrap();
+    (engine, gate)
+}
+
+/// Measure one withdrawal from a fully populated agenda. Engine setup,
+/// destruction and firing surviving activations are outside the timer.
+pub(super) fn bench_gate_withdrawal(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gate_withdrawal");
+    for kind in ["siblings", "overlap", "sparse"] {
+        for count in [256_i64, 1024] {
+            group.bench_function(BenchmarkId::new(kind, count), |b| {
+                let (mut engine, gate) = prepare_gate(kind, count);
+                let n = usize::try_from(count).unwrap();
+                assert_eq!(engine.agenda_len(), n);
+                engine.retract(gate).unwrap();
+                assert!(engine.get_fact(gate).unwrap().is_none());
+                let remaining = if kind == "sparse" { n - 1 } else { 0 };
+                assert_eq!(engine.agenda_len(), remaining);
+                engine.rete().validate_consistency().unwrap();
+                support::verify_run(&mut engine, remaining);
+                let expected = (0..count)
+                    .filter(|&i| kind == "sparse" && i != count / 2)
+                    .collect::<Vec<_>>();
+                assert_eq!(support::ordered_integers(&engine, "seen"), expected);
+
+                engine.assert_ordered("gate", count / 2).unwrap();
+                support::verify_run(&mut engine, n - remaining);
+                assert_eq!(
+                    support::ordered_integers(&engine, "seen"),
+                    (0..count).collect::<Vec<_>>()
+                );
+                assert!(engine.action_diagnostics().is_empty());
+                engine.rete().validate_consistency().unwrap();
+
+                b.iter_batched_ref(
+                    || prepare_gate(kind, count),
+                    |(engine, gate)| engine.retract(*gate).unwrap(),
+                    criterion::BatchSize::PerIteration,
+                );
+            });
+        }
+    }
+    group.finish();
+}

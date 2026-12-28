@@ -262,6 +262,15 @@ check initial firings and result values, parent cleanup, and refiring after a
 parent is reinserted. The separate independent-negative scaling gate excludes
 compilation and assertion setup to isolate destructive cleanup.
 
+### Withdrawing a shared fact
+
+`cascade_bench` includes `gate_withdrawal/{siblings,overlap,sparse}/{256,1024}`.
+Each measurement retracts one fact from an engine with a full agenda. The
+siblings share that fact at the root. Overlap also matches it at every leaf.
+The sparse control gives each row its own gate, so one activation goes away.
+The checks run the survivors, put the gate back and verify the complete set
+of results. Setup, checking and engine destruction are excluded from timing.
+
 ### Host boundary controls
 
 The runtime `template_registry_bench` includes `host_assert_retract_{1,8}_fields`

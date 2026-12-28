@@ -456,12 +456,21 @@ impl Agenda {
     ///
     /// Returns the removed activations.
     pub fn remove_activations_for_token(&mut self, token_id: TokenId) -> Vec<Activation> {
-        let Some(act_ids) = self.token_to_activations.remove(&token_id) else {
-            return Vec::new();
-        };
-
         let mut removed = Vec::new();
+        self.remove_activations_into(token_id, &mut removed);
+        removed
+    }
 
+    /// Append in the token's activation order. A withdrawal shares one
+    /// destination across all the tokens that it takes with it.
+    pub(crate) fn remove_activations_into(
+        &mut self,
+        token_id: TokenId,
+        removed: &mut Vec<Activation>,
+    ) {
+        let Some(act_ids) = self.token_to_activations.remove(&token_id) else {
+            return;
+        };
         for &id in &act_ids {
             if let Some(key) = self.id_to_key.remove(id) {
                 self.ordering.remove(&key);
@@ -476,8 +485,6 @@ impl Agenda {
                 removed.push(activation);
             }
         }
-
-        removed
     }
 
     /// Remove all activations for a given rule.

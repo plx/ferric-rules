@@ -167,5 +167,6 @@ criterion_group!(
     bench_cascade_d15_20k,
     bench_cascade_d3_100k_run_only,
     retraction_workloads::bench_unrelated_memories,
+    retraction_workloads::bench_gate_withdrawal,
 );
 criterion_main!(benches);

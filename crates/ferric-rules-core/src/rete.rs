@@ -1886,13 +1886,13 @@ impl<H: MatchHost> NetworkDrive<H> {
         &mut self,
         (fact_id, fact): (FactId, &Fact),
         timestamp: Option<Timestamp>,
-        affected_alpha_mems: &[AlphaMemoryId],
     ) -> Transitions {
         let mut transitions = Transitions::new();
         if self.beta.match_memories.is_empty() {
             return transitions;
         }
-        for pattern in self.pattern_nodes(affected_alpha_mems) {
+        let patterns = self.pattern_nodes(self.alpha.memberships(fact_id));
+        for pattern in patterns {
             let entered = self.beta.patterns.node(pattern);
             let installation = entered.installation_for(timestamp);
             let choices = entered.has_choices();
@@ -2886,6 +2886,78 @@ mod tests {
             rete.agenda.is_empty(),
             "Agenda should be empty after retract"
         );
+    }
+
+    #[test]
+    fn withdrawal_returns_each_siblings_activations_once_in_traversal_order() {
+        for repeat_gate in [false, true] {
+            let mut rete = ReteNetwork::new();
+            let mut facts = FactBase::new();
+            let mut symbols = SymbolTable::new();
+            let gate = Relation::intern(&mut symbols, "gate");
+            let row = Relation::intern(&mut symbols, "row");
+            let mut memory = |relation| {
+                let entry = rete
+                    .alpha
+                    .create_entry_node(AlphaEntryType::OrderedRelation(relation));
+                rete.alpha.create_memory(entry)
+            };
+            let gate_mem = memory(gate);
+            let row_mem = memory(row);
+            let (first, _) =
+                rete.beta
+                    .create_join_node(rete.beta.root_id(), gate_mem, vec![], vec![]);
+            let (second, _) = rete.beta.create_join_node(first, row_mem, vec![], vec![]);
+            let last = if repeat_gate {
+                rete.beta
+                    .create_join_node(second, gate_mem, vec![], vec![])
+                    .0
+            } else {
+                second
+            };
+            for rule in [RuleId(1), RuleId(2)] {
+                rete.beta
+                    .create_terminal_node(last, rule, Salience::DEFAULT);
+            }
+            let gate_id = facts.assert_ordered(gate, SmallVec::new());
+            rete.assert_fact(gate_id, &facts.get(gate_id).unwrap().fact, &facts);
+            let root = rete.token_store.tokens_containing(gate_id).next().unwrap();
+            let mut created = Vec::new();
+            for i in 0..12 {
+                let id = facts.assert_ordered(row, smallvec![Value::Integer(i)]);
+                let ids = rete.assert_fact(id, &facts.get(id).unwrap().fact, &facts);
+                assert_eq!(ids.len(), 2);
+                created.extend(ids);
+            }
+
+            // The siblings have no fixed hash order. Each contributes its two
+            // activations in creation order, even if the gate matches again.
+            let store = &rete.token_store;
+            assert_eq!(
+                store.tokens_containing(gate_id).count(),
+                if repeat_gate { 13 } else { 1 }
+            );
+            let mut expected = Vec::new();
+            for sibling in store.children(root) {
+                let leaf = if repeat_gate {
+                    store.children(sibling).next().unwrap()
+                } else {
+                    sibling
+                };
+                expected.extend(
+                    created
+                        .iter()
+                        .copied()
+                        .filter(|&id| rete.agenda.get(id).unwrap().token == leaf),
+                );
+            }
+            assert_eq!(expected.len(), 24);
+            let removed = rete.retract_fact(gate_id, &facts.get(gate_id).unwrap().fact, &facts);
+            assert_eq!(removed.iter().map(|a| a.id).collect::<Vec<_>>(), expected);
+            assert!(rete.agenda.is_empty());
+            assert_only_root_token(&rete);
+            rete.validate_consistency().unwrap();
+        }
     }
 
     #[test]
