@@ -510,7 +510,7 @@ impl Engine {
 
         // Check registered deffacts
         for deffacts in &self.registered_deffacts {
-            for fact in &deffacts.facts {
+            for fact in deffacts.facts.iter() {
                 let has_external = fact.expressions().any(expression_contains_external_address);
                 if has_external {
                     return Err(SerializationError::ExternalAddressPresent);
@@ -6056,7 +6056,8 @@ mod tests {
         engine
             .load_str("(deffacts seed (pending (if FALSE then 1 else 2)))")
             .unwrap();
-        let PreparedFact::Ordered { fields, .. } = &mut engine.registered_deffacts[0].facts[0]
+        let PreparedFact::Ordered { fields, .. } =
+            &mut std::sync::Arc::make_mut(&mut engine.registered_deffacts[0].facts)[0]
         else {
             panic!("ordered initializer required");
         };

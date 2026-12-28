@@ -1906,7 +1906,7 @@ impl Engine {
             .push(crate::engine::RegisteredDeffacts {
                 module,
                 name,
-                facts,
+                facts: Arc::new(facts),
             });
         Ok(())
     }

@@ -247,7 +247,7 @@ impl Engine {
                         .slot_values
                         .iter()
                         .map(|slot| {
-                            Ok(FunctionCall {
+                            Ok(ActionExpr::FunctionCall(FunctionCall {
                                 name: slot.name.clone(),
                                 args: slot
                                     .values
@@ -255,7 +255,7 @@ impl Engine {
                                     .map(|value| fact_expression(value, literal_only))
                                     .collect::<Result<Vec<_>, LoadError>>()?,
                                 span: slot.span,
-                            })
+                            }))
                         })
                         .collect::<Result<Vec<_>, LoadError>>()?;
                     self.prepare_template_initializer(template_id, &slots, fact.span, module, false)
@@ -368,12 +368,12 @@ impl Engine {
                     let name = values[0].as_symbol().ok_or_else(|| {
                         invalid_at(values[0].span(), "slot name must be a symbol")
                     })?;
-                    Ok(FunctionCall {
+                    Ok(ActionExpr::FunctionCall(FunctionCall {
                         name: name.to_owned(),
                         args: interpret_asserted_fields(&values[1..], &templates)
                             .map_err(LoadError::Interpret)?,
                         span: slot.span(),
-                    })
+                    }))
                 })
                 .collect::<Result<Vec<_>, LoadError>>()?;
             self.prepare_template_initializer(template_id, &slots, expression.span(), module, true)
@@ -600,6 +600,29 @@ impl Engine {
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<Vec<RuntimeExpr>, LoadError> {
+        // Literals cannot declare relations, read variables or invoke a
+        // callable. Slot constraints were checked before preparing fields.
+        // Still convert them in source order, including encoding errors.
+        if fields
+            .iter()
+            .all(|field| matches!(field, ActionExpr::Literal(_)))
+        {
+            return fields
+                .iter()
+                .map(|field| {
+                    let ActionExpr::Literal(literal) = field else {
+                        unreachable!()
+                    };
+                    evaluator::literal_to_value(
+                        &literal.value,
+                        &mut self.symbol_table,
+                        &self.config,
+                    )
+                    .map(RuntimeExpr::Literal)
+                    .map_err(|error| LoadError::Compile(format!("fact initializer: {error}")))
+                })
+                .collect();
+        }
         self.reading(Source::Expressions(fields), module, |engine| {
             fields
                 .iter()
@@ -611,24 +634,23 @@ impl Engine {
     fn prepare_template_initializer(
         &mut self,
         template_id: TemplateId,
-        slots: &[FunctionCall],
+        slots: &[ActionExpr],
         span: Span,
         module: ModuleId,
         allow_local_reads: bool,
     ) -> Result<PreparedFact, LoadError> {
         let template = self.template_defs[template_id].clone();
-        let overrides: Vec<_> = slots
-            .iter()
-            .cloned()
-            .map(ActionExpr::FunctionCall)
-            .collect();
-        let validated = self.validate_asserted_slots(&template, &overrides, &span)?;
-        let assigned: HashSet<_> = validated.iter().map(|(index, _)| *index).collect();
-        for (index, default) in template.defaults.iter().enumerate() {
-            if !assigned.contains(&index) && template.dynamic_defaults[index].is_none() {
-                template
-                    .validate_slot(index, default)
-                    .map_err(|message| invalid_at(span, &message))?;
+        let validated = self.validate_asserted_slots(&template, slots, &span)?;
+        // Validation rejects duplicate slots, so equal lengths mean every
+        // slot is supplied and there are no defaults to check.
+        if validated.len() < template.defaults.len() {
+            let assigned: HashSet<_> = validated.iter().map(|(index, _)| *index).collect();
+            for (index, default) in template.defaults.iter().enumerate() {
+                if !assigned.contains(&index) && template.dynamic_defaults[index].is_none() {
+                    template
+                        .validate_slot(index, default)
+                        .map_err(|message| invalid_at(span, &message))?;
+                }
             }
         }
         let slots = validated
@@ -772,6 +794,67 @@ mod tests {
             .is_err());
         engine.reset().unwrap();
         assert_eq!(engine.find_facts("probe").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn literal_fields_keep_constraints_and_failed_replacement_is_atomic() {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine
+            .load_str(
+                "(deftemplate row (slot id (type INTEGER)) (multislot tags))
+             (deffacts seed (row (tags a b) (id 7)))",
+            )
+            .unwrap();
+        for slots in ["(id bad) (tags ok)", "(id 1) (id 2)", "(id 1) (missing 2)"] {
+            assert!(engine
+                .load_str(&format!("(deffacts seed (row {slots}))"))
+                .is_err());
+            engine.reset().unwrap();
+            let rows: Vec<_> = engine
+                .facts()
+                .unwrap()
+                .filter(|(_, fact)| matches!(fact, super::Fact::Template(_)))
+                .collect();
+            assert_eq!(rows.len(), 1);
+            assert!(matches!(
+                engine.get_fact_slot_by_name(rows[0].0, "id").unwrap(),
+                super::Value::Integer(7)
+            ));
+        }
+    }
+
+    #[test]
+    fn shared_seed_expressions_are_evaluated_afresh_on_each_reset() {
+        let mut engine = Engine::new(EngineConfig::utf8());
+        engine
+            .load_str(
+                "(defglobal ?*n* = 7)
+             (deftemplate row (slot id) (slot value (default-dynamic (+ ?*n* 1))))
+             (deffacts seed (row (id 1)) (row (id 2) (value (+ 1 2))))",
+            )
+            .unwrap();
+        for n in [7, 11] {
+            engine.load_str(&format!("(defglobal ?*n* = {n})")).unwrap();
+            engine.reset().unwrap();
+            let rows: Vec<_> = engine
+                .facts()
+                .unwrap()
+                .filter(|(_, fact)| matches!(fact, super::Fact::Template(_)))
+                .collect();
+            let mut values = rows
+                .iter()
+                .map(|(id, _)| {
+                    let super::Value::Integer(n) =
+                        engine.get_fact_slot_by_name(*id, "value").unwrap()
+                    else {
+                        panic!()
+                    };
+                    *n
+                })
+                .collect::<Vec<_>>();
+            values.sort_unstable();
+            assert_eq!(values, [3, n + 1]);
+        }
     }
 
     #[test]

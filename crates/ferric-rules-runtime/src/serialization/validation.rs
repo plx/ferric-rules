@@ -346,7 +346,7 @@ impl Engine {
                 seed_names.insert((definition.module, &definition.name)),
                 "duplicate named deffacts definition",
             )?;
-            for fact in &definition.facts {
+            for fact in definition.facts.iter() {
                 self.validate_snapshot_initializer(fact, definition.module)?;
             }
         }

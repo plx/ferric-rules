@@ -281,7 +281,7 @@ fn dormant_ordered_relations_reject_dangling_symbols_without_evaluation() {
 
             let mut invalid = dormant_initializer();
             let PreparedFact::Ordered { relation, .. } =
-                &mut invalid.registered_deffacts[0].facts[0]
+                &mut std::sync::Arc::make_mut(&mut invalid.registered_deffacts[0].facts)[0]
             else {
                 panic!("ordered initializer required");
             };
