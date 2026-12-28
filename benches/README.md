@@ -200,7 +200,8 @@ retraction cycles.
 | `manners_8_guests` | Full pipeline with 8 guests |
 | `manners_16_guests` | Full pipeline with 16 guests |
 | `manners_32_guests` | Full pipeline with 32 guests |
-| `manners_64_guests` | Full pipeline with 64 guests (reduced sample size) |
+| `manners_64/manners_64_guests` | Full pipeline with 64 guests (reduced sample size) |
+| `manners_128/manners_128_guests` | Full pipeline with depth ordering, plus separate `_breadth`, `_lex` and `_mea` variants |
 | `manners_8_guests_run_only` | Reset + run only (no compilation) |
 | `requests/{Separate,Shared}/{Depth,Breadth}/{32,64,128}` | Full lifecycle for positive joins with independent or competing offers |
 
@@ -211,6 +212,18 @@ other N−1 alternatives, and issues another request until N choices have
 been made. Each control checks the entire sequence of choices through
 two resets before timing. The Manners checks also validate the exact
 guest order, unique seats and different hobbies at adjacent seats.
+
+A wide group of guest matches can occur earlier in a rule than the
+condition that creates an activation. For the first seat, each guest
+matches the count separately. For subsequent seats a negative condition
+checks whether that guest already has a seat. Count the direct positive
+matches and the pending activations separately when comparing Manners
+with the shared request control.
+
+Run `cargo test -p ferric-rules --features serde --test bench_workloads siblings`
+to check the ordered agenda before each seating choice, withdrawal of
+one offer, a change of strategy, snapshot restoration, partial-match
+limits and resumption in a module that starts out of focus.
 
 ### Evaluator control frames
 

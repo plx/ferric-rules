@@ -3,6 +3,9 @@
 #[path = "../benches/support/mod.rs"]
 mod support;
 
+#[path = "bench_workloads/siblings.rs"]
+mod siblings;
+
 use support::phases;
 
 #[test]

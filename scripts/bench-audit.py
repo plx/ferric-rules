@@ -31,6 +31,13 @@ SUITES = {
     },
     "audit-queries": {"ferric-rules": ["query_bench"]},
     "audit-siblings": {"ferric-rules": ["manners_bench", "strategy_bench", "churn_bench"]},
+    "audit-alternatives": {
+        "ferric-rules": ["manners_bench", "strategy_bench", "churn_bench", "join_bench"],
+    },
+    "audit-stack": {
+        "ferric-rules": ["join_bench", "waltz_bench", "exists_bench", "churn_bench", "evaluator_bench",
+                         "query_bench", "engine_bench", "manners_bench", "constraint_bench", "negation_bench"],
+    },
     "audit-counts": {"ferric-rules": ["query_bench"]},
     "audit-equality": {"ferric-rules": ["query_bench"]},
     "audit-index": {"ferric-rules": ["query_bench", "churn_bench", "engine_bench"]},
@@ -108,6 +115,46 @@ FOCUSED_CASES["audit-siblings"] = {
     *(f"requests/{kind}/{s}/{n}" for kind in ("Separate", "Shared")
       for s in ("Depth", "Breadth") for n in (32, 64, 128)),
 }
+FOCUSED_CASES["audit-alternatives"] = {
+    *FOCUSED_CASES["audit-siblings"],
+    "join_3_wide", "join_9_wide", "join_21/join_21_wide", "join_nested_multifields_100",
+}
+
+# Keep the published subset distinct from later controls. The loop, callable,
+# constraint and larger scene IDs include their Criterion group names.
+STACK_REFERENCE = {
+    "rhs_query_product_50x50", "rhs_query_product_100x100",
+    *(f"eval_loop/eval_loop_{n}" for n in (1000, 10000, 100000)),
+    *(f"eval_control_frames/{case}" for case in (
+        "unnamed_10000", "nested_100x100", "conditional_10000", "progn_1000",
+    )),
+    *(f"eval_callables/{case}" for case in (
+        "deffunction", "deffunction_untaken_branch", "funcall", "generic_40_methods", "call_next_method_5",
+    )),
+    "eval_deffunction/eval_defun_global_sum_10000",
+    "join_3_wide", "join_9_wide", "join_21/join_21_wide",
+    "exists_50s_10r", "exists_100s_20r", "exists_200s_50r/exists_200s_50r",
+    "waltz_100_junctions", "waltz_500/waltz_500_junctions", "waltz_1000/waltz_1000_junctions",
+    "churn_2000_facts", "negation_5000/negation_5000_blockers",
+    "lifecycle_reset_run_1000", "lifecycle_load_reset_run_1000",
+    *(f"constraint_predicate/constraint_pred_{n}" for n in (500, 1000)),
+    *(f"constraint_negation/constraint_neg_{n}" for n in (100, 500, 1000)),
+    "expression_query_find_all_10k", "expression_query_any_product_100x100",
+    "expression_query_find_all_wide_1k", "manners_128/manners_128_guests",
+}
+STACK_CONTROLS = {
+    "churn_1000_facts", "waltz_5_junctions",
+    "manners_8_guests", "manners_32_guests", "manners_64/manners_64_guests",
+    *(f"eval_callables/{phase}/{case}" for phase in ("first", "load") for case in (
+        "deffunction", "deffunction_untaken_branch", "funcall", "generic_1_method",
+        "generic_40_methods", "generic_40_methods_late", "call_next_method_5",
+    )),
+    "eval_callables/generic_1_method", "eval_callables/generic_40_methods_late",
+    *(f"lifecycle_{phase}_{n}" for phase in ("load_only", "reset_only", "run_only") for n in (100, 1000)),
+    "lifecycle_load_reset_run_100", "lifecycle_reset_run_100",
+}
+FOCUSED_CASES["audit-stack"] = STACK_REFERENCE | STACK_CONTROLS
+
 FOCUSED_CASES["audit-buckets"] = {
     *FOCUSED_CASES["audit-agenda"],
     "churn_500_facts", "churn_2000_facts",
@@ -268,6 +315,8 @@ def main() -> None:
         "cpu": Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else platform.processor(),
         "note": "Identical benchmark sources; both builds finish before base/head then head/base measurements. Existing per-group sample-size overrides remain in effect.",
     }
+    if selection_name == "audit-stack":
+        metadata["selections"] = {"Reference": sorted(STACK_REFERENCE), "Controls": sorted(STACK_CONTROLS)}
     (output / "environment.json").write_text(json.dumps(metadata, indent=2) + "\n")
     with tempfile.TemporaryDirectory(prefix="ferric-audit-") as temporary:
         trees = {name: Path(temporary) / name for name in ("base", "head")}
@@ -306,9 +355,17 @@ def main() -> None:
             if rounds[0].keys() != rounds[1].keys():
                 raise ValueError("repeat measured different workloads")
             (output / "measurements.json").write_text(json.dumps({**metadata, "rounds": rounds}, indent=2) + "\n")
-            report = [f"# {args.suite}: {len(rounds[0])} paired workloads", "", "Criterion median changes; negative is faster. Raw estimates and logs accompany this report.", "", "| Workload | First pass | Repeat |", "| --- | ---: | ---: |"]
-            for case in sorted(rounds[0]):
-                report.append(f"| {case} | {rounds[0][case]['delta_percent']:+.2f}% | {rounds[1][case]['delta_percent']:+.2f}% |")
+            report = [f"# {args.suite} · {len(rounds[0])} paired workloads", "",
+                      "Negative changes in the Criterion median indicate faster execution. "
+                      "Raw estimates and logs accompany this report.", ""]
+            for heading, names in metadata.get("selections", {"": sorted(rounds[0])}).items():
+                if heading:
+                    report.extend([f"## {heading} ({len(names)})", ""])
+                report.extend(["| Workload | First pass | Repeat |", "| --- | ---: | ---: |"])
+                for case in names:
+                    changes = [r[case]["delta_percent"] for r in rounds]
+                    report.append(f"| {case} | {changes[0]:+.2f}% | {changes[1]:+.2f}% |")
+                report.append("")
             (output / "report.md").write_text("\n".join(report) + "\n")
         finally:
             for tree in trees.values():

@@ -45,7 +45,19 @@ cycles. It also runs the original scans, address results, churn and
 unqueried lifecycle controls.
 Use `audit-siblings` for the [request controls](README.md#manners_bench),
 Manners, conflict strategies and churn. Keep the [sibling diagnostics](README.md#sibling-matches-and-live-bytes)
-in a separate process from the paired measurements.
+in a separate process from the paired measurements. Use
+`audit-alternatives` to include the 3-, 9- and 21-layer joins and the
+nested multifield join as controls for changes to sibling matches.
+
+Use `audit-stack` to compare a sequence of changes against one baseline.
+The report separates the 36 workloads named in the original comparisons
+and the 128-guest Manners case from 29 additional controls. The controls
+cover smaller inputs, callable load and first calls, method selection and
+individual lifecycle phases. Keep the two groups separate when counting
+wins. The exact Criterion IDs are in `STACK_REFERENCE` and `STACK_CONTROLS`
+in [the audit script](../scripts/bench-audit.py). This compares two Ferric
+revisions. A claim about native CLIPS needs a separate run with equivalent
+inputs and timing boundaries.
 
 The historical `audit-pilot` and `audit-decision` suites reproduce the
 [expression interpreter experiment](../docs/project-overview.md#expression-execution).
