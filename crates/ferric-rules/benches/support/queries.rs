@@ -12,12 +12,7 @@ pub fn product(n: usize) -> String {
     source
 }
 
-pub fn expressions(items: String) -> [(&'static str, String, i64); 3] {
-    let mut pairs =
-        String::from("(deftemplate p (slot v))\n(deftemplate q (slot v))\n(deffacts seed\n");
-    for i in 0..100 {
-        writeln!(pairs, "(p (v {i})) (q (v {}))", i + 100).unwrap();
-    }
+pub fn wide_rows() -> String {
     let mut wide = String::from("(deftemplate row (slot id) (multislot fields))\n(deffacts seed\n");
     for i in 0..1_000 {
         write!(wide, "(row (id {i}) (fields").unwrap();
@@ -26,10 +21,19 @@ pub fn expressions(items: String) -> [(&'static str, String, i64); 3] {
         }
         wide.push_str("))\n");
     }
+    wide.push_str(")\n(deffunction query (?n) (length$ (find-all-facts ((?f row)) (< ?f:id ?n))))");
+    wide
+}
+
+pub fn expressions(items: String, wide: String) -> [(&'static str, String, i64); 3] {
+    let mut pairs =
+        String::from("(deftemplate p (slot v))\n(deftemplate q (slot v))\n(deffacts seed\n");
+    for i in 0..100 {
+        writeln!(pairs, "(p (v {i})) (q (v {}))", i + 100).unwrap();
+    }
     pairs.push_str(
         ")\n(deffunction query (?n) (if (any-factp ((?x p) (?y q)) (= ?x:v ?y:v)) then 1 else 0))",
     );
-    wide.push_str(")\n(deffunction query (?n) (length$ (find-all-facts ((?f row)) (< ?f:id ?n))))");
     [
         ("find_all_10k", items, 100),
         ("any_product_100x100", pairs, 0),

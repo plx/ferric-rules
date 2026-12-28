@@ -47,18 +47,15 @@ impl SelectedFact {
 /// Where a query member continues after the fact it visits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
-    /// The assertion of the live fact it visits. Facts asserted meanwhile follow
-    /// that one.
-    Visiting(u64),
-    /// The assertion of the live fact that comes next, or `None` for the end.
-    /// Retracting the visited fact settled this.
-    Next(Option<u64>),
+    /// Read the successor when advancing so a later append is visible.
+    Visiting(FactId),
+    /// Retraction fixed the next position. A removed tail stays at the end.
+    Next(Option<FactId>),
 }
 
 /// The place of a selected query member among the facts of its target.
 #[derive(Clone, Copy, Debug)]
 struct Position {
-    target: QueryTarget,
     epoch: u64,
     link: Link,
 }
@@ -133,22 +130,36 @@ impl RetractedFacts {
         }
     }
 
-    /// Where member `level` of the innermost query continues, or `None` if it
-    /// has not visited a fact of its target yet.
-    fn link(&self, level: usize) -> Option<Link> {
-        let position = self.running.last()?.positions.get(level)?;
-        Some(position.link)
+    /// A reset ends a visited target's old chain. The next alternative starts
+    /// fresh once the cursor leaves this position, including after a reset.
+    fn next(
+        &self,
+        level: usize,
+        target: QueryTarget,
+        epoch: u64,
+        facts: &FactBase,
+    ) -> Option<(FactId, u64)> {
+        let Some(position) = self.running.last()?.positions.get(level) else {
+            return first_fact(facts, target);
+        };
+        if position.epoch != epoch {
+            return None;
+        }
+        match position.link {
+            Link::Visiting(id) => facts.fact_successor(id),
+            Link::Next(Some(id)) => Some((id, facts.get(id)?.timestamp.get())),
+            Link::Next(None) => None,
+        }
     }
 
     /// Note the fact that member `level` of the innermost query visits. The
     /// members after it start over.
-    fn visit(&mut self, level: usize, target: QueryTarget, epoch: u64, timestamp: u64) {
+    fn visit(&mut self, level: usize, epoch: u64, id: FactId) {
         self.leave(level);
         if let Some(query) = self.running.last_mut() {
             query.positions.push(Position {
-                target,
                 epoch,
-                link: Link::Visiting(timestamp),
+                link: Link::Visiting(id),
             });
         }
     }
@@ -161,21 +172,19 @@ impl RetractedFacts {
         }
     }
 
-    /// Settle what follows a fact that was just removed from `facts` in `epoch`,
-    /// for each query member that it holds the place of.
+    /// Capture the successor just before the fact is unlinked. A second
+    /// retraction can remove that successor before any of the queries resume.
     ///
     /// A fact of CLIPS keeps its link to the next fact of its template when it is
     /// retracted. A query that visited the last one therefore ends, even if its
     /// body then asserts more.
-    pub(crate) fn unlink(&mut self, epoch: u64, entry: &FactEntry, facts: &mut FactBase) {
-        let timestamp = entry.timestamp.get();
+    pub(crate) fn before_retract(&mut self, epoch: u64, id: FactId, facts: &FactBase) {
         for query in &mut self.running {
             for position in &mut query.positions {
                 if position.epoch == epoch
-                    && matches!(position.link, Link::Visiting(at) | Link::Next(Some(at)) if at == timestamp)
+                    && matches!(position.link, Link::Visiting(at) | Link::Next(Some(at)) if at == id)
                 {
-                    let next = next_fact(facts, position.target, Some(timestamp));
-                    position.link = Link::Next(next.map(|(_, timestamp)| timestamp));
+                    position.link = Link::Next(facts.fact_successor(id).map(|(next, _)| next));
                 }
             }
         }
@@ -209,13 +218,11 @@ impl RetractedFacts {
 }
 
 /// A live, iterative nested-loop cursor for the innermost running query.
-/// [`RetractedFacts`] holds the place of each level by chronology, rather than by
-/// arena slot, so removal/reuse cannot revive an old member. Outer members remain
-/// selected while their inner levels advance.
+/// [`RetractedFacts`] tracks each position by epoch and generational ID. Outer
+/// members remain selected while their inner levels advance.
 pub(crate) struct ActionQueryCursor {
     members: Vec<ResolvedQueryMember>,
     target_index: Vec<usize>,
-    target_epoch: Vec<u64>,
     /// The members selected so far, from the outermost level.
     current: smallvec::SmallVec<[SelectedFact; 2]>,
     /// Already materialized prefix of `current`, reused across inner visits.
@@ -227,7 +234,7 @@ pub(crate) struct ActionQueryCursor {
 impl ActionQueryCursor {
     pub(crate) fn new(
         members: Vec<ResolvedQueryMember>,
-        engine: &mut Engine,
+        engine: &Engine,
     ) -> Result<Self, EvalError> {
         if members.is_empty() {
             return Err(invalid_query("query requires nonempty members"));
@@ -237,11 +244,10 @@ impl ActionQueryCursor {
             member
                 .targets
                 .iter()
-                .all(|target| next_fact(&mut engine.fact_base, *target, None).is_none())
+                .all(|target| first_fact(&engine.fact_base, *target).is_none())
         });
         Ok(Self {
             target_index: vec![0; members.len()],
-            target_epoch: vec![engine.fact_epoch; members.len()],
             current: smallvec::SmallVec::new(),
             addresses: QueryCandidate::new(),
             members,
@@ -309,18 +315,12 @@ impl ActionQueryCursor {
     ) -> Result<Option<&[SelectedFact]>, EvalError> {
         while !self.finished {
             let target = self.members[self.level].targets[self.target_index[self.level]];
-            // Reset ends the old target's fact chain, but later alternatives
-            // start against the new fact base. Selected outer members survive.
-            let next = if self.target_epoch[self.level] == engine.fact_epoch {
-                let after = match engine.retracted_facts.link(self.level) {
-                    None => Some(None),
-                    Some(Link::Visiting(visited)) => Some(Some(visited)),
-                    Some(Link::Next(next)) => next.map(|next| next.checked_sub(1)),
-                };
-                after.and_then(|after| next_fact(&mut engine.fact_base, target, after))
-            } else {
-                None
-            };
+            let next = engine.retracted_facts.next(
+                self.level,
+                target,
+                engine.fact_epoch,
+                &engine.fact_base,
+            );
             // Charge traversal as well as predicates: mutation can empty an
             // inner set while many outer prefixes remain to be visited.
             if let Some((fact_id, timestamp)) = next {
@@ -339,9 +339,7 @@ impl ActionQueryCursor {
                 }
                 let epoch = engine.fact_epoch;
                 engine.retracted_facts.select(epoch, timestamp);
-                engine
-                    .retracted_facts
-                    .visit(self.level, target, epoch, timestamp);
+                engine.retracted_facts.visit(self.level, epoch, fact_id);
                 self.current.truncate(self.level);
                 self.addresses.truncate(self.level);
                 self.current.push(SelectedFact {
@@ -355,11 +353,9 @@ impl ActionQueryCursor {
                 }
                 self.level += 1;
                 self.target_index[self.level] = 0;
-                self.target_epoch[self.level] = engine.fact_epoch;
             } else if self.target_index[self.level] + 1 < self.members[self.level].targets.len() {
                 self.target_index[self.level] += 1;
                 engine.retracted_facts.leave(self.level);
-                self.target_epoch[self.level] = engine.fact_epoch;
             } else if self.level == 0 {
                 self.finished = true;
             } else {
@@ -370,14 +366,10 @@ impl ActionQueryCursor {
     }
 }
 
-fn next_fact(
-    facts: &mut FactBase,
-    target: QueryTarget,
-    after: Option<u64>,
-) -> Option<(ferric_rules_core::FactId, u64)> {
+fn first_fact(facts: &FactBase, target: QueryTarget) -> Option<(FactId, u64)> {
     match target {
-        QueryTarget::Template(id) => facts.next_template_fact_after(id, after),
-        QueryTarget::Ordered(relation) => facts.next_relation_fact_after(relation, after),
+        QueryTarget::Template(id) => facts.first_template_fact(id),
+        QueryTarget::Ordered(relation) => facts.first_relation_fact(relation),
     }
 }
 
@@ -417,7 +409,7 @@ mod tests {
                 targets: vec![QueryTarget::Ordered(relation)],
             })
             .collect();
-        let mut cursor = ActionQueryCursor::new(members, &mut engine).unwrap();
+        let mut cursor = ActionQueryCursor::new(members, &engine).unwrap();
         engine.retracted_facts.begin_query();
         assert!(engine.config.begin_action_loop_budget_if_inactive());
         let name = "find-all-facts";
@@ -553,14 +545,13 @@ mod tests {
             let members = vec![ResolvedQueryMember {
                 targets: vec![QueryTarget::Ordered(relation)],
             }];
-            let mut cursor = ActionQueryCursor::new(members, &mut engine).unwrap();
+            let mut cursor = ActionQueryCursor::new(members, &engine).unwrap();
             assert!(engine.config.begin_action_loop_budget_if_inactive());
             let mut most_kept = 0;
             engine.retracted_facts.begin_query();
             while let Some(candidate) = cursor.next(&mut engine, query).unwrap() {
                 let id = candidate[0].fact_id().unwrap();
-                let entry = engine.fact_base.retract(id).unwrap();
-                engine.retracted_facts.keep(engine.fact_epoch, &entry);
+                assert!(engine.retract_fact_internal(id));
                 most_kept = most_kept.max(engine.retracted_facts.facts.len());
             }
             assert_eq!(most_kept, expected, "{query}");

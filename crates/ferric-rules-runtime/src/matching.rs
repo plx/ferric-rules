@@ -157,13 +157,13 @@ impl Engine {
     /// the retraction unblocks no longer sees it. Returns whether it was live.
     /// The running evaluation can still copy its contents.
     pub(crate) fn retract_fact_internal(&mut self, id: FactId) -> bool {
+        self.retracted_facts
+            .before_retract(self.fact_epoch, id, &self.fact_base);
         let Some(entry) = self.fact_base.retract(id) else {
             return false;
         };
         self.failed_target = false;
         self.host.remove(id);
-        self.retracted_facts
-            .unlink(self.fact_epoch, &entry, &mut self.fact_base);
         self.drive().retract_fact(&entry);
         self.retracted_facts.keep(self.fact_epoch, &entry);
         if self.config.action_loop_budget_is_active() {

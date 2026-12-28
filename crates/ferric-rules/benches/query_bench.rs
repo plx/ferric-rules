@@ -110,22 +110,28 @@ fn bench_rhs_queries(c: &mut Criterion) {
 /// one over facts with long multislots.
 fn bench_expression_queries(c: &mut Criterion) {
     let items = phases::grouped_items(10_000);
-    c.bench_function("expression_query_find_all_10k_first", |b| {
-        phases::check_traversals(&items);
-        b.iter_batched_ref(
-            || prepare(&items),
-            |engine| phases::traverse(engine, GROUP_QUERY),
-            BatchSize::PerIteration,
-        );
-    });
-    c.bench_function("expression_query_find_all_10k_repeat", |b| {
-        phases::check_traversals(&items);
-        let mut engine = prepare(&items);
-        assert_eq!(phases::traverse(&mut engine, GROUP_QUERY), 100);
-        b.iter(|| phases::traverse(&mut engine, GROUP_QUERY));
-    });
+    let wide = support::queries::wide_rows();
+    for (name, source, count, expected, miss) in [
+        ("10k", &items, 10_000, 100, "(query 100)"),
+        ("wide_1k", &wide, 1_000, 7, "(query 0)"),
+    ] {
+        c.bench_function(&format!("expression_query_find_all_{name}_first"), |b| {
+            phases::check_traversals(source, count, expected, miss);
+            b.iter_batched_ref(
+                || prepare(source),
+                |engine| phases::traverse(engine, GROUP_QUERY),
+                BatchSize::PerIteration,
+            );
+        });
+        c.bench_function(&format!("expression_query_find_all_{name}_repeat"), |b| {
+            phases::check_traversals(source, count, expected, miss);
+            let mut engine = prepare(source);
+            assert_eq!(phases::traverse(&mut engine, GROUP_QUERY), expected);
+            b.iter(|| phases::traverse(&mut engine, GROUP_QUERY));
+        });
+    }
 
-    for (name, source, expected) in support::queries::expressions(items) {
+    for (name, source, expected) in support::queries::expressions(items, wide) {
         c.bench_function(&format!("expression_query_{name}"), |b| {
             let mut engine = prepare(&source);
             support::verify_run(&mut engine, 1);

@@ -119,15 +119,20 @@ fn main() {
         );
     }
     let items = phases::grouped_items(10_000);
-    let mut engine = phases::prepare(&items);
-    for phase in ["first", "repeat"] {
-        let (count, stats) = measure(|| phases::traverse(&mut engine, phases::GROUP_QUERY));
-        assert_eq!(count, 100);
-        assert!(engine.action_diagnostics().is_empty());
-        report("traverse_10k", phase, stats);
+    let wide = queries::wide_rows();
+    for (name, source, expected) in [
+        ("traverse_10k", &items, 100),
+        ("traverse_wide_1k", &wide, 7),
+    ] {
+        let mut engine = phases::prepare(source);
+        for phase in ["first", "repeat"] {
+            let (count, stats) = measure(|| phases::traverse(&mut engine, phases::GROUP_QUERY));
+            assert_eq!(count, expected);
+            assert!(engine.action_diagnostics().is_empty());
+            report(name, phase, stats);
+        }
     }
-    drop(engine);
-    for (name, source, answer) in queries::expressions(items) {
+    for (name, source, answer) in queries::expressions(items, wide) {
         probe(&format!("expression_query_{name}"), &source, 1, |engine| {
             assert_eq!(support::ordered_integers(engine, "answer"), [answer]);
         });
