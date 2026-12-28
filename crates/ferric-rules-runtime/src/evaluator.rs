@@ -26,6 +26,7 @@ use crate::functions::{
     ActiveCallable, CallableEntry, GenericFunction, RegisteredMethod, UserFunction,
 };
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
+use crate::query_cursor::SelectedFact;
 use crate::sequence_expansion::{is_expansion, Operand, Sequence, SequenceExpansion};
 use crate::tracing_support::ferric_event;
 #[cfg(feature = "tracing")]
@@ -1697,7 +1698,7 @@ impl QueryOperand {
         }
     }
 
-    fn read(&self, engine: &crate::Engine, candidate: &[FactAddress]) -> Option<Numeric> {
+    fn read(&self, engine: &crate::Engine, candidate: &[SelectedFact]) -> Option<Numeric> {
         match self {
             Self::Constant(number) => Some(*number),
             Self::Slot {
@@ -1707,8 +1708,7 @@ impl QueryOperand {
             } => {
                 // The cursor just selected these live facts. An alternative
                 // target may have a completely different slot layout.
-                let entry = engine.fact_base.get(candidate[*member].fact_id()?)?;
-                let Fact::Template(fact) = &entry.fact else {
+                let Fact::Template(fact) = candidate.get(*member)?.live(engine)? else {
                     return None;
                 };
                 if fact.template_id != *template {
@@ -1748,7 +1748,7 @@ impl QueryComparison {
         })
     }
 
-    fn matches(&self, engine: &mut crate::Engine, candidate: &[FactAddress]) -> Option<bool> {
+    fn matches(&self, engine: &mut crate::Engine, candidate: &[SelectedFact]) -> Option<bool> {
         let left = self.left.read(engine, candidate)?;
         let right = self.right.read(engine, candidate)?;
         let result = self.op.matches(&left, &right);
@@ -1780,7 +1780,7 @@ fn run_fact_query(
         ctx.engine.config.string_encoding,
     );
     let mut comparison: Option<QueryComparison> = None;
-    while let Some(candidate) = cursor.next(ctx.engine, name)? {
+    while let Some(candidate) = cursor.advance(ctx.engine, name)? {
         let matches = if let Some(result) = comparison
             .as_ref()
             .and_then(|cmp| cmp.matches(ctx.engine, candidate))
@@ -1792,7 +1792,7 @@ fn run_fact_query(
             let prepare = !cfg!(feature = "tracing")
                 && frame.selected.is_empty()
                 && matches!(name, "any-factp" | "find-fact" | "find-all-facts");
-            frame.select(candidate);
+            frame.select(cursor.addresses());
             frame.evaluate(ctx, |ctx| {
                 let value = eval_inner(ctx, predicate)?;
                 if prepare {
@@ -1819,9 +1819,9 @@ fn run_fact_query(
                 ));
             }
             "find-fact" | "find-all-facts" => {
-                found.extend(candidate.iter().cloned().map(Value::FactAddress));
+                found.extend(cursor.addresses().iter().cloned().map(Value::FactAddress));
             }
-            "delayed-do-for-all-facts" => selected.push(candidate.clone()),
+            "delayed-do-for-all-facts" => selected.push(cursor.addresses().clone()),
             _ => match frame.evaluate(ctx, |ctx| eval_sequence(ctx, body)) {
                 Ok(value) => result = value,
                 Err(EvalError::BreakControl { .. }) => return Ok(break_value(ctx)),

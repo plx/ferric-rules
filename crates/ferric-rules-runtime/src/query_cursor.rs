@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use ferric_rules_core::{Fact, FactAddress, FactBase, FactEntry};
+use ferric_rules_core::{Fact, FactAddress, FactBase, FactEntry, FactId, Timestamp};
 
 use crate::evaluator::EvalError;
 use crate::query_targets::{QueryTarget, ResolvedQueryMember};
@@ -19,6 +19,30 @@ fn invalid_query(message: impl Into<String>) -> EvalError {
 
 /// One fact for each query member, in the order of the members.
 pub(crate) type QueryCandidate = smallvec::SmallVec<[FactAddress; 2]>;
+
+/// The identity and spelling of a fact at selection time, without an owned
+/// address. A comparison can inspect a live slot before the address escapes.
+#[derive(Clone, Copy)]
+pub(crate) struct SelectedFact {
+    id: FactId,
+    epoch: u64,
+    timestamp: Timestamp,
+    index: u64,
+}
+
+impl SelectedFact {
+    pub(crate) fn live(self, engine: &Engine) -> Option<&Fact> {
+        if self.epoch != engine.fact_epoch {
+            return None;
+        }
+        let entry = engine.fact_base.get(self.id)?;
+        (entry.timestamp == self.timestamp).then_some(&entry.fact)
+    }
+
+    fn address(self) -> FactAddress {
+        FactAddress::new(self.id, self.epoch, self.timestamp, self.index)
+    }
+}
 
 /// Where a query member continues after the fact it visits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,7 +217,9 @@ pub(crate) struct ActionQueryCursor {
     target_index: Vec<usize>,
     target_epoch: Vec<u64>,
     /// The members selected so far, from the outermost level.
-    current: QueryCandidate,
+    current: smallvec::SmallVec<[SelectedFact; 2]>,
+    /// Already materialized prefix of `current`, reused across inner visits.
+    addresses: QueryCandidate,
     level: usize,
     finished: bool,
 }
@@ -216,7 +242,8 @@ impl ActionQueryCursor {
         Ok(Self {
             target_index: vec![0; members.len()],
             target_epoch: vec![engine.fact_epoch; members.len()],
-            current: QueryCandidate::new(),
+            current: smallvec::SmallVec::new(),
+            addresses: QueryCandidate::new(),
             members,
             level: 0,
             finished,
@@ -260,6 +287,26 @@ impl ActionQueryCursor {
         engine: &mut Engine,
         query_name: &str,
     ) -> Result<Option<&QueryCandidate>, EvalError> {
+        if self.advance(engine, query_name)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.addresses()))
+    }
+
+    /// Materialize before entering the ordinary evaluator, running effects
+    /// or retaining a tuple. Never look up a possibly retracted member here.
+    pub(crate) fn addresses(&mut self) -> &QueryCandidate {
+        let suffix = &self.current[self.addresses.len()..];
+        self.addresses
+            .extend(suffix.iter().copied().map(SelectedFact::address));
+        &self.addresses
+    }
+
+    pub(crate) fn advance(
+        &mut self,
+        engine: &mut Engine,
+        query_name: &str,
+    ) -> Result<Option<&[SelectedFact]>, EvalError> {
         while !self.finished {
             let target = self.members[self.level].targets[self.target_index[self.level]];
             // Reset ends the old target's fact chain, but later alternatives
@@ -278,14 +325,13 @@ impl ActionQueryCursor {
             // inner set while many outer prefixes remain to be visited.
             if let Some((fact_id, timestamp)) = next {
                 crate::evaluator::consume_action_loop_iteration(&engine.config, query_name, None)?;
-                let address = crate::fact_address::make_fact_address(
+                let index = crate::fact_address::public_fact_index(
                     &engine.fact_base,
                     engine.initial_fact_id,
-                    engine.fact_epoch,
                     engine.fact_index_starts_at_zero,
                     fact_id,
                 )
-                .expect("chronological index only yields live facts");
+                .ok_or_else(|| invalid_query("invalid fact in chronological index"))?;
                 if self.level == 0 && query_name != "delayed-do-for-all-facts" {
                     // Every member moves on, and only a delayed query comes
                     // back to the facts it has selected.
@@ -297,7 +343,13 @@ impl ActionQueryCursor {
                     .retracted_facts
                     .visit(self.level, target, epoch, timestamp);
                 self.current.truncate(self.level);
-                self.current.push(address);
+                self.addresses.truncate(self.level);
+                self.current.push(SelectedFact {
+                    id: fact_id,
+                    epoch,
+                    timestamp: Timestamp::new(timestamp),
+                    index,
+                });
                 if self.level + 1 == self.members.len() {
                     return Ok(Some(&self.current));
                 }
@@ -347,6 +399,43 @@ mod tests {
             .map(|value| facts.assert_ordered(relation, smallvec::smallvec![Value::Integer(value)]))
             .collect();
         (facts, ids)
+    }
+
+    #[test]
+    fn only_requested_tuples_materialize_their_missing_prefix() {
+        let mut engine = Engine::new(crate::EngineConfig::utf8());
+        let relation = crate::test_helpers::main_relation(&mut engine, "item");
+        let ids: Vec<_> = (0..3)
+            .map(|i| {
+                engine
+                    .fact_base
+                    .assert_ordered(relation, smallvec::smallvec![Value::Integer(i)])
+            })
+            .collect();
+        let members = (0..2)
+            .map(|_| ResolvedQueryMember {
+                targets: vec![QueryTarget::Ordered(relation)],
+            })
+            .collect();
+        let mut cursor = ActionQueryCursor::new(members, &mut engine).unwrap();
+        engine.retracted_facts.begin_query();
+        assert!(engine.config.begin_action_loop_budget_if_inactive());
+        let name = "find-all-facts";
+        // The first tuple is evaluated normally. Reject the next four via
+        // slot reads, including a change to a new outer member.
+        let first = cursor.next(&mut engine, name).unwrap().unwrap().clone();
+        assert_eq!(first.len(), 2);
+        for retained in [1, 1, 0, 0] {
+            let selected = cursor.advance(&mut engine, name).unwrap().unwrap();
+            assert!(selected.iter().all(|fact| fact.live(&engine).is_some()));
+            assert_eq!(cursor.addresses.len(), retained);
+        }
+        cursor.advance(&mut engine, name).unwrap().unwrap();
+        let hit = cursor.addresses();
+        assert_eq!(hit[0].fact_id(), Some(ids[1]));
+        assert_eq!(hit[1].fact_id(), Some(ids[2]));
+        assert_eq!(first[0].fact_id(), Some(ids[0]));
+        engine.retracted_facts.end_query();
     }
 
     #[test]
