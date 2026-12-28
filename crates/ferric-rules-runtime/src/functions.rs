@@ -583,6 +583,74 @@ pub struct RegisteredMethod {
     pub body: Vec<ferric_rules_parser::ActionExpr>,
 }
 
+impl RegisteredMethod {
+    pub(crate) fn has_queries(&self) -> bool {
+        self.wildcard_query.is_some() || self.parameter_queries.iter().any(Option::is_some)
+    }
+
+    /// Only a single concrete class on the first parameter can use an exact
+    /// type bucket. Queried methods must pass the arity-only precheck even
+    /// when an argument has the wrong type (including at the recursion limit).
+    fn exact_first_type(&self) -> Option<&'static str> {
+        let [kind] = self.type_restrictions.first()?.as_slice() else {
+            return None;
+        };
+        if self.has_queries() {
+            return None;
+        }
+        [
+            "INTEGER",
+            "FLOAT",
+            "STRING",
+            "SYMBOL",
+            "INSTANCE-NAME",
+            "MULTIFIELD",
+            "FACT-ADDRESS",
+            "EXTERNAL-ADDRESS",
+        ]
+        .into_iter()
+        .find(|&name| name == kind)
+    }
+}
+
+/// Disjoint lists of original dispatch positions. Each method occurs once.
+/// A wildcard can match many arities, so it retains a separate ordered list.
+#[derive(Debug, Default)]
+struct MethodIndex {
+    fixed: HashMap<(usize, Option<&'static str>), Vec<usize>>,
+    wildcard: Vec<usize>,
+}
+
+impl MethodIndex {
+    fn new(generic: &GenericFunction) -> Self {
+        let mut index = Self::default();
+        for (position, method) in generic.methods().enumerate() {
+            if method.wildcard_parameter.is_some() {
+                index.wildcard.push(position);
+            } else {
+                let key = (method.parameters.len(), method.exact_first_type());
+                index.fixed.entry(key).or_default().push(position);
+            }
+        }
+        index
+    }
+
+    fn lists(&self, args: &[Value], start: usize) -> [&[usize]; 3] {
+        let fixed = |kind| {
+            self.fixed
+                .get(&(args.len(), kind))
+                .map_or(&[][..], Vec::as_slice)
+        };
+        [
+            args.first()
+                .map_or(&[][..], |arg| fixed(Some(arg.type_name()))),
+            fixed(None),
+            self.wildcard.as_slice(),
+        ]
+        .map(|list| &list[list.partition_point(|&i| i < start)..])
+    }
+}
+
 /// A generic function with its collection of methods.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -594,6 +662,9 @@ pub struct GenericFunction {
     /// One more than the highest index used, or `i32::MAX` if that is too high
     /// to assign the next index from.
     pub(crate) next_index: i32,
+    /// Derived solely from this version's method order and restrictions.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    candidates: OnceLock<Arc<MethodIndex>>,
 }
 
 /// The error for a new method that has an explicit index and the restrictions
@@ -635,12 +706,43 @@ impl GenericFunction {
             name,
             methods: Vec::new(),
             next_index: 1,
+            candidates: OnceLock::new(),
         }
     }
 
     /// The methods in dispatch order: the first applicable one runs.
     pub fn methods(&self) -> impl ExactSizeIterator<Item = &RegisteredMethod> {
         self.methods.iter().map(|method| &***method)
+    }
+
+    /// Try the next position directly. A first hit needs no index, and a
+    /// short chain costs less to walk than to hash. After a miss, merge the
+    /// eligible lists in the original order, always using the current args.
+    pub(crate) fn candidate_positions<'a>(
+        &'a self,
+        args: &'a [Value],
+        start: usize,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let mut range = start..self.methods.len();
+        let first = range.next();
+        let mut positions = None;
+        first.into_iter().chain(std::iter::from_fn(move || {
+            if self.methods.len() <= 8 || range.is_empty() {
+                return range.next();
+            }
+            let lists = positions.get_or_insert_with(|| {
+                self.candidates
+                    .get_or_init(|| Arc::new(MethodIndex::new(self)))
+                    .lists(args, range.start)
+            });
+            let next = lists
+                .iter_mut()
+                .filter(|list| !list.is_empty())
+                .min_by_key(|list| list.first())?;
+            let (&position, rest) = next.split_first()?;
+            *next = rest;
+            Some(position)
+        }))
     }
 
     /// Define a method as CLIPS 6.30 does, and return its index.
@@ -683,6 +785,7 @@ impl GenericFunction {
                     return Err(IndistinguishableMethod { index, existing });
                 }
                 method.index = existing;
+                self.candidates.take();
                 self.methods[position] = CallableEntry::new(method);
                 Ok(existing)
             }
@@ -690,6 +793,7 @@ impl GenericFunction {
                 let index = index.unwrap_or_else(|| self.next_auto_index());
                 self.next_index = self.next_index.max(index.saturating_add(1));
                 method.index = index;
+                self.candidates.take();
                 self.methods.insert(position, CallableEntry::new(method));
                 if let Some(replaced) = replaced {
                     self.methods

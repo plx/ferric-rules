@@ -468,6 +468,14 @@ fn bench_callables(c: &mut Criterion) {
             );
         });
         let source = case.source(CALLS);
+        group.bench_function(format!("load/{}", case.name), |b| {
+            case.check(&support::verify_source(&source, 1), CALLS);
+            b.iter_batched_ref(
+                || Engine::new(EngineConfig::utf8()),
+                |engine| engine.load_str(&source).unwrap(),
+                BatchSize::PerIteration,
+            );
+        });
         group.bench_function(case.name, |b| {
             let mut engine = support::verify_source(&source, 1);
             case.check(&engine, CALLS);
