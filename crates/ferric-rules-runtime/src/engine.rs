@@ -2002,7 +2002,16 @@ impl Engine {
         // Clear all runtime state
         self.retracted_facts
             .keep_all(previous_epoch, &self.fact_base);
-        let facts = std::mem::take(&mut self.fact_base);
+        // Only a capacity hint. Globals may still change the definitions
+        // before the initial fact and deffacts are actually asserted.
+        let expected = self
+            .registered_deffacts
+            .iter()
+            .fold(1usize, |n, definition| {
+                n.saturating_add(definition.facts.len())
+            });
+        let empty = self.fact_base.empty_for_reset(expected);
+        let facts = std::mem::replace(&mut self.fact_base, empty);
         self.retired_facts.retire_all(previous_epoch, facts);
         self.initial_fact_id = None;
         self.fact_index_starts_at_zero = true;

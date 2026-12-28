@@ -477,11 +477,36 @@ impl FactBase {
     /// Create a new, empty fact base.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_capacities(0, 0)
+    }
+
+    /// Start an independent epoch while this one is still readable. Limit the
+    /// hint to the previous live set and the number of expected assertions.
+    /// Neither a high-water mark nor spare capacity carries over to the next reset.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn empty_for_reset(&self, expected: usize) -> Self {
+        // Bound speculative storage even when a global initializer fails or
+        // replaces the deffacts. More facts can be inserted as usual.
+        const MAX_PREALLOCATED: usize = 1024;
+        let facts = self.len().min(expected).min(MAX_PREALLOCATED);
+        let fingerprints = self
+            .by_structural_fingerprint
+            .as_ref()
+            .map_or(0, HashMap::len)
+            .min(facts);
+        Self::with_capacities(facts, fingerprints)
+    }
+
+    fn with_capacities(facts: usize, fingerprints: usize) -> Self {
         Self {
-            facts: SlotMap::with_key(),
+            facts: SlotMap::with_capacity_and_key(facts),
             by_template: HashMap::default(),
             by_relation: HashMap::default(),
-            by_structural_fingerprint: Some(HashMap::default()),
+            by_structural_fingerprint: Some(HashMap::with_capacity_and_hasher(
+                fingerprints,
+                rustc_hash::FxBuildHasher,
+            )),
             by_template_chronology: HashMap::default(),
             by_relation_chronology: HashMap::default(),
             next_timestamp: Timestamp::ZERO,
@@ -913,6 +938,33 @@ mod tests {
         let fb = FactBase::new();
         assert!(fb.is_empty());
         assert_eq!(fb.len(), 0);
+    }
+
+    #[test]
+    fn reset_reservations_follow_live_counts_and_leave_the_previous_epoch_readable() {
+        let mut table = SymbolTable::new();
+        let relation = Relation::intern(&mut table, "record");
+        let mut previous = FactBase::new();
+        for n in 0..4096 {
+            previous
+                .try_assert_distinct_fact(Fact::Ordered(OrderedFact {
+                    relation,
+                    fields: smallvec::smallvec![Value::Integer(n)],
+                }))
+                .unwrap();
+        }
+        let mut next = previous.empty_for_reset(usize::MAX);
+        assert_eq!(next.facts.capacity(), 1024);
+        assert!(next.by_structural_fingerprint.as_ref().unwrap().capacity() < previous.len());
+        assert!(next.is_empty());
+        assert_eq!(next.facts_by_relation(relation).count(), 0);
+        let fact = previous.iter().next().unwrap().1.fact.clone();
+        assert!(next.find_equivalent(&fact).is_none());
+        let id = next.try_assert_distinct_fact(fact).unwrap();
+        assert_eq!(next.get(id).unwrap().timestamp, Timestamp::ZERO);
+        assert_eq!(previous.facts_by_relation(relation).count(), 4096);
+        assert_eq!(next.empty_for_reset(usize::MAX).facts.capacity(), 1);
+        assert_eq!(previous.empty_for_reset(4).facts.capacity(), 4);
     }
 
     #[test]

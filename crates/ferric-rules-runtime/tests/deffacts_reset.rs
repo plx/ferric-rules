@@ -37,6 +37,128 @@ fn integer_facts(engine: &Engine, relation: &str) -> Vec<i64> {
         .collect()
 }
 
+fn listing(engine: &Engine) -> Vec<String> {
+    engine
+        .fact_listing()
+        .into_iter()
+        .map(|(index, fact)| format!("{index} {}", engine.format_fact(fact).unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_query_can_read_and_copy_a_fact_across_two_resets() {
+    let mut engine = Engine::with_rules(
+        "(deftemplate row (slot n) (slot source (default seed))) (deffacts rows (row (n 1)))",
+    )
+    .unwrap();
+    for _ in 0..3 {
+        engine.reset().unwrap();
+        let old = engine.assert_template("row", &["n"], [42]).unwrap();
+        engine
+            .eval_str(
+                "(do-for-fact ((?r row)) (= ?r:n 42)
+                 (reset) (printout t ?r:n crlf) (duplicate ?r (source first))
+                 (reset) (printout t ?r:n crlf) (duplicate ?r (source second)))",
+            )
+            .unwrap();
+        assert_eq!(engine.get_output("t"), Some("42\n42\n"));
+        assert!(engine.get_fact(old).unwrap().is_none());
+        assert!(engine.retract(old).is_err());
+        assert_eq!(
+            listing(&engine),
+            [
+                "0 (initial-fact)",
+                "1 (row (n 1) (source seed))",
+                "2 (row (n 42) (source second))",
+            ]
+        );
+        run(&mut engine, 0);
+        assert!(engine.action_diagnostics().is_empty());
+    }
+}
+
+#[test]
+fn reset_recomputes_wide_fields_and_keeps_only_the_successful_prefix_on_error() {
+    let mut engine = Engine::with_rules(
+        "(defglobal ?*d* = 2)
+         (deftemplate row (slot n (default-dynamic (+ 1 ?*d*))))
+         (deffacts rows (row) (wide (printout t seen crlf) (create$ 1 2 3 4 5 6 7 8) ?*d*)
+                        (result (div 12 ?*d*)) (last))
+         (defrule selected (row (n ?n)) => (printout t ?n crlf))",
+    )
+    .unwrap();
+    for d in [0, 3, 0, 4] {
+        engine.load_str(&format!("(defglobal ?*d* = {d})")).unwrap();
+        let result = engine.reset();
+        let mut expected = vec![
+            "0 (initial-fact)".to_owned(),
+            format!("1 (row (n {}))", d + 1),
+            format!("2 (wide 1 2 3 4 5 6 7 8 {d})"),
+        ];
+        if d == 0 {
+            assert!(matches!(
+                result,
+                Err(ferric_rules_runtime::EngineError::FactInitialization { .. })
+            ));
+        } else {
+            result.unwrap();
+            expected.push(format!("3 (result {})", 12 / d));
+            expected.push("4 (last)".to_owned());
+        }
+        assert_eq!(listing(&engine), expected);
+        assert_eq!(engine.agenda_entries()[0].basis, [Some(1)]);
+        assert_eq!(engine.get_output("t"), Some("seen\n"));
+        run(&mut engine, 1);
+        assert_eq!(
+            engine.get_output("t").unwrap(),
+            format!("seen\n{}\n", d + 1)
+        );
+        assert!(engine.action_diagnostics().is_empty());
+    }
+}
+
+#[test]
+fn a_large_previous_epoch_does_not_change_focus_or_seed_order() {
+    let mut engine = Engine::with_rules(
+        "(defmodule MAIN (export ?ALL))
+         (deftemplate go (slot n))
+         (deffacts inputs (go (n 1)) (go (n 2)))
+         (defrule main => (printout t main crlf))
+         (defmodule WATCH (import MAIN ?ALL))
+         (defrule pushed (declare (auto-focus TRUE)) (go (n ?n)) => (printout t ?n crlf))",
+    )
+    .unwrap();
+    let pending = engine.agenda_entries_in_module("*").unwrap();
+    assert_eq!(pending.len(), 3);
+    for _ in 0..3 {
+        let (stale, _) = engine.facts().unwrap().next().unwrap();
+        for n in 0..2048 {
+            engine.assert_ordered("extra", i64::from(n)).unwrap();
+        }
+        engine.push_focus("MAIN").unwrap();
+        engine.reset().unwrap();
+        assert_eq!(engine.current_module(), "MAIN");
+        assert_eq!(engine.get_focus_stack(), ["MAIN", "WATCH"]);
+        assert!(engine.get_fact(stale).unwrap().is_none());
+        assert_eq!(
+            listing(&engine),
+            ["0 (initial-fact)", "1 (go (n 1))", "2 (go (n 2))"]
+        );
+        assert_eq!(engine.agenda_entries_in_module("*").unwrap(), pending);
+        let first = engine.run(RunLimit::Count(1)).unwrap();
+        assert_eq!(first.halt_reason, HaltReason::LimitReached);
+        assert_eq!(engine.current_module(), "WATCH");
+        run(&mut engine, 2);
+        assert_eq!(engine.get_output("t"), Some("2\n1\nmain\n"));
+        assert!(engine.action_diagnostics().is_empty());
+    }
+    engine.clear();
+    engine.reset().unwrap();
+    assert_eq!(engine.modules(), ["MAIN"]);
+    assert_eq!(listing(&engine), ["0 (initial-fact)"]);
+    run(&mut engine, 0);
+}
+
 #[test]
 fn loading_named_seeds_is_dormant_and_replacement_changes_only_the_next_reset() {
     let mut engine = Engine::new(EngineConfig::default());
