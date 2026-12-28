@@ -185,6 +185,13 @@ def main() -> None:
 
     for revision in (args.base, args.head):
         capture("git", "cat-file", "-e", f"{revision}^{{commit}}")
+    # A cfg unknown to the selected revision is a no-op. A pre-pilot base
+    # is useful, but timing two tree builds invalidates the comparison.
+    if pilot and not capture(
+        "git", "ls-tree", "--name-only", args.head, "--",
+        "crates/ferric-rules-runtime/src/evaluator/instructions/counted.rs",
+    ):
+        parser.error("the head revision must contain the counted-loop expression pilot")
     profiles = {}
     for name, revision in (("base", args.base), ("head", args.head)):
         manifest = tomllib.loads(capture("git", "show", f"{revision}:Cargo.toml"))

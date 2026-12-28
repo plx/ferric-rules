@@ -33,6 +33,10 @@ fn clear_and_redefinition_replace_both_the_function_and_the_rule() {
                 Load(a),
                 Reset,
                 Run(Unlimited),
+                Load("(defrule total => (loop-for-count 1.5 (printout t unexpected)))"),
+                Reset,
+                Run(Unlimited),
+                Load(b),
                 Reset,
                 Run(Unlimited),
                 Clear,
@@ -43,9 +47,10 @@ fn clear_and_redefinition_replace_both_the_function_and_the_rule() {
                 Reset,
                 Run(Unlimited),
             ],
-            &[0, 0, 2, 0, 2, 0, 0, 0, 2, 0, 0, 2],
+            &[0, 0, 2, 0, 0, 2, 0, 0, 2, 0, 0, 0, 2, 0, 0, 2],
         );
-        for (i, answer) in [(2, old), (4, old), (8, new), (11, 91)] {
+        assert!(matches!(log[3].outcome, Outcome::Failed(_)));
+        for (i, answer) in [(2, old), (5, old), (8, new), (12, new), (15, 91)] {
             assert_eq!(log[i].outcome, Outcome::Ran(1, AgendaEmpty));
             assert_eq!(log[i].facts.last().unwrap().3, [Datum::Integer(answer)]);
         }
@@ -85,31 +90,50 @@ fn mixed_calls_write_the_global_once_each_in_a_reused_engine() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn the_first_firing_after_restore_executes_the_expected_number_of_calls() {
-    for n in [1_usize, 2, 8, 32, 128, 512, 1000] {
-        let source = format!(
-            "(deftemplate result (slot val)) {INCREMENT}
-            (defrule total => (bind ?sum 0)
-              (loop-for-count (?i 1 {n}) (bind ?sum (+ ?sum (increment ?i))))
-              (assert (result (val ?sum))))"
-        );
-        let log = check_execution(
-            &[
-                Load(&source),
-                Reset,
-                Run(Unlimited),
-                Reset,
-                Step::Restore(crate::SerializationFormat::Cbor),
-                Run(Unlimited),
-            ],
-            &[0, 0, n, 0, 0, n],
-        );
-        let n = i64::try_from(n).unwrap();
-        for step in [&log[2], &log[5]] {
-            assert_eq!(
-                step.facts.last().unwrap().3,
-                [Datum::Integer(n * (n + 3) / 2)]
+fn each_sweep_enters_the_expected_unit_before_and_after_restore() {
+    use std::fmt::Write as _;
+
+    let mut branch = "(deffunction absolute (?x) (if (< ?x 0) then".to_owned();
+    for i in 0..50 {
+        write!(branch, " (bind ?x (+ ?x (* 2 {i})))").unwrap();
+    }
+    branch.push_str(") ?x)");
+    for calls in [1_usize, 2, 8, 32, 128, 512, 1000] {
+        let n = i64::try_from(calls).unwrap();
+        let sum = n * (n + 1) / 2;
+        for (definition, operand, entries, answer) in [
+            (INCREMENT, "(increment ?i)", calls, sum + n),
+            (branch.as_str(), "(absolute ?i)", calls, sum),
+            (
+                branch.as_str(),
+                "(absolute (* -1 ?i))",
+                calls,
+                2450 * n - sum,
+            ),
+            // With no call inside, the whole counted loop runs as one region.
+            ("", "?i", 1, sum),
+        ] {
+            let source = format!(
+                "(deftemplate result (slot val)) {definition}
+                (defrule total => (bind ?sum 0)
+                  (loop-for-count (?i 1 {calls}) (bind ?sum (+ ?sum {operand})))
+                  (assert (result (val ?sum))))"
             );
+            let log = check_execution(
+                &[
+                    Load(&source),
+                    Reset,
+                    Run(Unlimited),
+                    Reset,
+                    Step::Restore(crate::SerializationFormat::Cbor),
+                    Run(Unlimited),
+                ],
+                &[0, 0, entries, 0, 0, entries],
+            );
+            for step in [&log[2], &log[5]] {
+                assert_eq!(step.outcome, Outcome::Ran(1, AgendaEmpty));
+                assert_eq!(step.facts.last().unwrap().3, [Datum::Integer(answer)]);
+            }
         }
     }
 }

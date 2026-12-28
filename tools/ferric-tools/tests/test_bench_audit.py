@@ -90,6 +90,18 @@ def test_decision_requires_an_unmodified_tree_baseline(tmp_path, monkeypatch):
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize("suite", ["audit-pilot", "audit-decision-long"])
+def test_pilot_rejects_a_revision_without_the_interpreter(tmp_path, monkeypatch, suite, capsys):
+    monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
+    monkeypatch.delenv("RUSTFLAGS", raising=False)
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "a" * 40, "b" * 40, suite, str(tmp_path)])
+    monkeypatch.setattr(bench_audit.subprocess, "check_output", lambda *args, **kwargs: "")
+    with pytest.raises(SystemExit) as error:
+        bench_audit.main()
+    assert error.value.code == 2
+    assert "counted-loop expression pilot" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "suite,missing",
     [(suite, False) for suite in bench_audit.FOCUSED_CASES]
@@ -106,7 +118,14 @@ def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypat
     base_flags = "-D warnings" if decision else flags
     head = "a" * 40 if decision else "b" * 40
     monkeypatch.setattr("sys.argv", [str(SCRIPT), "a" * 40, head, suite, str(output)])
-    monkeypatch.setattr(bench_audit.subprocess, "check_output", lambda *args, **kwargs: "")
+
+    def git_output(command, **kwargs):
+        if command[:3] == ("git", "ls-tree", "--name-only"):
+            assert command[3] == head
+            return command[-1]
+        return ""
+
+    monkeypatch.setattr(bench_audit.subprocess, "check_output", git_output)
     monkeypatch.setattr(bench_audit.platform, "platform", lambda: "test")
     monkeypatch.setattr(bench_audit.platform, "processor", lambda: "test")
     calls = []
