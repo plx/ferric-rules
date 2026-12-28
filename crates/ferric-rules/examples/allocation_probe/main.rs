@@ -2,6 +2,7 @@
 //! with `cargo run --release -p ferric-rules --example allocation_probe`.
 
 mod counter;
+mod siblings;
 #[path = "../../benches/support/mod.rs"]
 mod support;
 
@@ -27,8 +28,12 @@ struct Outcome {
 }
 
 fn outcome(engine: &Engine) -> Outcome {
-    assert!(engine.action_diagnostics().is_empty());
     assert_eq!(engine.agenda_len(), 0);
+    state(engine)
+}
+
+fn state(engine: &Engine) -> Outcome {
+    assert!(engine.action_diagnostics().is_empty());
     Outcome {
         facts: engine
             .fact_listing()
@@ -166,6 +171,10 @@ fn probe_query_storage() {
 
 fn main() {
     counter::check();
+    if std::env::args().any(|arg| arg == "--siblings") {
+        siblings::run();
+        return;
+    }
     println!("workload\tphase\talloc\talloc_zeroed\trealloc\trequests\trequested_bytes");
     for n in [100, 1_000] {
         probe(

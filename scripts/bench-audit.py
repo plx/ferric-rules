@@ -30,6 +30,7 @@ SUITES = {
         "ferric-rules-core": ["storage_indices_bench"],
     },
     "audit-queries": {"ferric-rules": ["query_bench"]},
+    "audit-siblings": {"ferric-rules": ["manners_bench", "strategy_bench", "churn_bench"]},
     "audit-counts": {"ferric-rules": ["query_bench"]},
     "audit-equality": {"ferric-rules": ["query_bench"]},
     "audit-index": {"ferric-rules": ["query_bench", "churn_bench", "engine_bench"]},
@@ -98,6 +99,14 @@ FOCUSED_CASES = {
         "lifecycle_load_only_1000", "lifecycle_reset_only_1000", "lifecycle_reset_run_1000",
         *(f"token_parent_walk/{case}" for case in ("one_3", "two_9", "two_21", "five_21", "sparse_21")),
     },
+}
+FOCUSED_CASES["audit-siblings"] = {
+    "manners_16_guests", "manners_32_guests", "manners_64/manners_64_guests",
+    "manners_128/manners_128_guests", "churn_1000_facts", "churn_2000_facts",
+    *(f"manners_128/manners_128_guests_{s}" for s in ("breadth", "lex", "mea")),
+    *(f"strategy_{case}/{s.lower()}" for case in ("activations200", "churn1000") for s in STRATEGIES),
+    *(f"requests/{kind}/{s}/{n}" for kind in ("Separate", "Shared")
+      for s in ("Depth", "Breadth") for n in (32, 64, 128)),
 }
 FOCUSED_CASES["audit-buckets"] = {
     *FOCUSED_CASES["audit-agenda"],

@@ -80,6 +80,60 @@ uninterrupted run. An activation that waits for five firings can contribute
 five to the sum. Use this measure to understand the sizes of agendas that
 the engine encounters. It cannot count distinct insertions.
 
+### Sibling matches and live bytes
+
+Run the same example with `--siblings` for a separate TSV report. It
+compares Manners with the [request controls](#manners_bench) at 16, 32,
+64 and 128 inputs, under depth and breadth.
+
+```sh
+cargo run --quiet -p ferric-rules --release --features serde --example allocation_probe -- --siblings
+```
+
+Row zero covers the reset including the root token. Each later row covers
+one firing. Counts of events are per row. Counts of live objects describe
+the end of that row.
+
+- `born` and `removed` count token identities. `descendants` counts the
+  removed tokens that also lost their parent. `tokens` counts live tokens.
+- `created`, `cancelled` and `fired` count distinct activations.
+  `pending` is the remaining queue length. `negative` counts pending
+  activations whose token comes from a negative node.
+- `widths` lists sibling counts greater than one for each distinct pair of
+  parent token and owner node. The empty prefix at the root is excluded.
+  `withdrawn_widths` lists such groups removed with their parent.
+  `repeated_births` counts new members beyond the first in each live
+  group, including all new members if an older member survives.
+- `payload` sums the sizes of the live token and activation structs and
+  any spilled recency capacity. The inputs bind at most two scalar fields
+  per token. Indexes, slot capacity and allocator overhead are excluded.
+- `token_bytes` counts repeated parent and owner fields within the live
+  groups. For siblings reaching the same rule through plain positive joins,
+  `terminal_repeats` counts the activations beyond the first and
+  `terminal_bytes` adds their common rule, salience, complexity and prefix
+  recency fields. These estimates assume free grouping and no padding.
+  Each individual identity, match, ordering position and final recency
+  tag must still be represented.
+- `live` and `peak` track outstanding requested heap bytes at the end of
+  each step and the high water mark during that step. Row zero includes
+  engine creation, load and reset. `full_peak` repeats the peak over an
+  uninterrupted lifecycle including destruction. These samples use separate
+  engines with inspection and reporting outside the measurement. Successful
+  reallocations replace the old size with the new one. The probe checks
+  that destruction returns the count to zero. These numbers exclude the
+  input source, stack, allocator overhead and any temporary copy internal
+  to a reallocation.
+
+The controlled rules withdraw old matches before adding new ones. The
+probe compares live identities across each boundary, then checks their
+cumulative births against the saved token and agenda clocks. A match
+created and withdrawn within one step or an extra token clock tick
+invalidates the sample. Keep the probe limited to programs satisfying
+those checks. Every run compares the full ordered agenda, chosen rule and
+token, facts, output and diagnostics with an ordinary execution. It also
+checks the next random draw against a seeded engine that consumed one
+draw per activation, including cancellations, and repeats after reset.
+
 ## Benchmark inventory
 
 ### engine_bench
@@ -148,6 +202,15 @@ retraction cycles.
 | `manners_32_guests` | Full pipeline with 32 guests |
 | `manners_64_guests` | Full pipeline with 64 guests (reduced sample size) |
 | `manners_8_guests_run_only` | Reset + run only (no compilation) |
+| `requests/{Separate,Shared}/{Depth,Breadth}/{32,64,128}` | Full lifecycle for positive joins with independent or competing offers |
+
+Both request programs start with N offers and fire N times. Separate
+requests each match just the offer with the same ID. One shared request
+matches every offer. Choosing one withdraws the request, cancels the
+other N−1 alternatives, and issues another request until N choices have
+been made. Each control checks the entire sequence of choices through
+two resets before timing. The Manners checks also validate the exact
+guest order, unique seats and different hobbies at adjacent seats.
 
 ### Evaluator control frames
 
