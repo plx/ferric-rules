@@ -72,6 +72,30 @@ use crate::symbol::{InstanceName, SymbolId};
 use crate::value::{ExternalAddress, ExternalTypeId, FactAddress};
 use slotmap::{Key, KeyData};
 
+// The snapshot address harnesses build just the slot map they read. Keep
+// knowledge of the private links here, inside the fact module.
+impl FactBase {
+    pub(crate) fn insert_unindexed_for_proof(
+        &mut self,
+        fact: Fact,
+        timestamp: Timestamp,
+    ) -> FactId {
+        self.facts.insert_with_key(|id| FactSlot {
+            entry: FactEntry {
+                id,
+                fact,
+                timestamp,
+            },
+            previous: None,
+            next: None,
+        })
+    }
+
+    pub(crate) fn remove_unindexed_for_proof(&mut self, id: FactId) -> Option<FactEntry> {
+        self.facts.remove(id).map(|slot| slot.entry)
+    }
+}
+
 fn any_symbol() -> Symbol {
     let index: u32 = kani::any();
     if kani::any() {

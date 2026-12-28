@@ -100,7 +100,7 @@
 
 use super::*;
 use crate::alpha::{ConstantTest, SlotIndex};
-use crate::fact::{FactEntry, FactId, OrderedFact, Relation, Timestamp};
+use crate::fact::{FactId, OrderedFact, Relation, Timestamp};
 use crate::symbol::{Symbol, SymbolId};
 use crate::value::{ExternalAddress, ExternalTypeId, FactAddress};
 
@@ -112,14 +112,13 @@ fn fact_id(raw: u64) -> FactId {
 /// touching the derived indexes (which `validate_snapshot_fact_address`
 /// does not read).
 fn insert_fact(facts: &mut FactBase, timestamp: u64) -> FactId {
-    facts.facts.insert_with_key(|id| FactEntry {
-        fact: Fact::Ordered(OrderedFact {
+    facts.insert_unindexed_for_proof(
+        Fact::Ordered(OrderedFact {
             relation: Relation::of_main(Symbol(SymbolId::Ascii(0))),
             fields: smallvec::SmallVec::new(),
         }),
-        id,
-        timestamp: Timestamp::new(timestamp),
-    })
+        Timestamp::new(timestamp),
+    )
 }
 
 /// Reference for the public index of a live fact, written from the runtime's
@@ -317,7 +316,7 @@ fn current_epoch_address_of_retracted_fact_accepts_exactly_the_assigned_index() 
     let initial = insert_fact(&mut facts, initial_ts);
     let target = insert_fact(&mut facts, target_ts);
     // Retract the target: its key no longer resolves.
-    let removed = facts.facts.remove(target);
+    let removed = facts.remove_unindexed_for_proof(target);
     std::mem::forget(removed);
     facts.next_timestamp = Timestamp::new(next);
     let has_initial: bool = kani::any();

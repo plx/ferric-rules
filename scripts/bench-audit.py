@@ -37,6 +37,10 @@ SUITES = {
     "audit-withdrawal": {
         "ferric-rules": ["churn_bench", "negation_bench", "manners_bench", "cascade_bench"],
     },
+    "audit-agenda": {
+        "ferric-rules": ["strategy_bench", "manners_bench", "module_bench"],
+        "ferric-rules-core": ["storage_indices_bench"],
+    },
     "audit-core": {"ferric-rules-core": ["storage_indices_bench"]},
     "audit-full": {"ferric-rules": ["*"]},
     "audit-runtime": {"ferric-rules-runtime": ["*"]},
@@ -46,7 +50,16 @@ SUITES = {
 
 # Select exact Criterion IDs. Comparing equal but incomplete sets would hide
 # a missing control, e.g. after a benchmark rename on the overlaid head.
+STRATEGIES = ("Depth", "Breadth", "Lex", "Mea")
 FOCUSED_CASES = {
+    "audit-agenda": {
+        "agenda_token_index_cycle", "manners_32_guests", "manners_128/manners_128_guests",
+        *(f"manners_128/manners_128_guests_{s}" for s in ("breadth", "lex", "mea")),
+        *(f"strategy_{case}/{s.lower()}" for case in ("activations200", "churn1000") for s in STRATEGIES),
+        *(f"module_dormant_focus/{s}/{n}" for s in STRATEGIES for n in (512, 2048)),
+        *(f"agenda_long_basis/cycle/{s}" for s in STRATEGIES),
+        *(f"agenda_long_basis/cancel_{s}/{n}" for s in STRATEGIES for n in (256, 1024)),
+    },
     "audit-withdrawal": {
         "churn_500_facts", "churn_2000_facts", "negation_50_blockers", "negation_1000_blockers",
         "manners_32_guests", "manners_128/manners_128_guests",
@@ -72,12 +85,17 @@ FOCUSED_CASES = {
 def read_medians(criterion: Path, label: str, destination: Path) -> dict[str, float]:
     medians = {}
     for estimates in sorted(criterion.glob(f"**/{label}/estimates.json")):
-        case = estimates.parent.parent.relative_to(criterion).as_posix()
+        # Criterion normalizes slashes in group names for the filesystem.
+        # Match on the actual ID, but retain files at their original paths.
+        directory = estimates.parent.parent.relative_to(criterion)
+        case = json.loads(estimates.with_name("benchmark.json").read_text())["full_id"]
+        if case in medians:
+            raise ValueError(f"duplicate Criterion ID: {case}")
         median = json.loads(estimates.read_text())["median"]["point_estimate"]
         if not isinstance(median, (float, int)) or not 0 < median < float("inf"):
             raise ValueError(f"invalid median for {case}: {median}")
         medians[case] = median
-        shutil.copytree(estimates.parent, destination / case / label, dirs_exist_ok=True)
+        shutil.copytree(estimates.parent, destination / directory / label, dirs_exist_ok=True)
     if not medians:
         raise ValueError(f"no Criterion measurements for {label}")
     return medians

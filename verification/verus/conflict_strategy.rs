@@ -1,14 +1,12 @@
 //! Verus model of ferric-rules-core's conflict-resolution ordering and agenda.
 //!
 //! Production code modelled (crates/ferric-rules-core/src/...):
-//! strategy.rs:11 `ConflictResolutionStrategy`; agenda.rs:108 `Activation`,
-//! agenda.rs:127 `StrategyOrd` and agenda.rs:143 `AgendaKey` with their derived
-//! `Ord`; agenda.rs:236 `Agenda::build_key`; and the `Agenda` operations
-//! `with_strategy` (:192), `add` (:245, including the exhaustion path through
-//! `rebase_sequences` :276), `pop` (:304), `pop_matching` (:324),
-//! `remove_activations_for_token` (:407), `remove_activations_for_rule` (:435),
-//! `iter_ordered` (:484), `set_strategy` (:500) and `clear` (:520), against the
-//! consistency invariant checked by `validate_consistency` (:541).
+//! strategy.rs defines `ConflictResolutionStrategy`. In agenda.rs this
+//! model follows `Activation`, `StrategyOrd` and `AgendaKey` with their derived
+//! order, `Agenda::build_key` and the operations `with_strategy`, `add`,
+//! `rebase_sequences`, `pop`, `pop_matching`, `remove_activations_into`,
+//! `remove_activations_for_rule`, `iter_ordered`, `set_strategy` and `clear`
+//! against the invariant checked by `validate_consistency`.
 //!
 //! What is proved (every result is unbounded: recency vectors of any length,
 //! agendas of any size, all integer values):
@@ -43,8 +41,8 @@
 //! 5. Ordered collection: `map_insert`/`map_remove` (models of
 //!    `BTreeMap::insert`/`remove`) preserve strict sortedness and update
 //!    exactly the targeted entry; the first entry is the minimum.
-//! 6. Agenda: `inv` (models `validate_consistency` checks 1-4 and the
-//!    sequence/key checks, plus the BTreeMap's sortedness) holds for a new or
+//! 6. Agenda: `inv` (models `validate_consistency` for the primary tree,
+//!    live activations and token index, plus the BTreeMap's sortedness) holds for a new or
 //!    cleared agenda and is preserved by `add` (both paths), `rebase`, `pop`,
 //!    `pop_matching`, `remove_activations_for_token`,
 //!    `remove_activations_for_rule` and `set_strategy`. `pop` returns `None`
@@ -88,12 +86,16 @@
 //!   `lemma_sorted_unique` makes any correct sort produce the same output.
 //! - `BTreeMap` is modelled by its in-order entry sequence; `insert`/`remove`
 //!   are a linear in-order search (the node structure is abstracted away);
-//!   `pop_first` is `(s[0], s.drop_first())`. `SlotMap`/`SecondaryMap`/
+//!   `pop_first` is `(s[0], s.drop_first())`. `SlotMap` and
 //!   `FxHashMap` are modelled as `Map`s. A fresh SlotMap key is a parameter
 //!   required not to be live; SlotMap iteration orders are parameters
 //!   (any duplicate-free enumeration of the live ids); the
 //!   `sort_unstable_by_key` result in `rebase_sequences` is a parameter
 //!   required to list the live ids in strictly increasing sequence order.
+//! - `id_to_key` is an auxiliary map in the model. Its domain is the live
+//!   IDs and `activation_inv` equates each value to the key computed from
+//!   that activation. Both cancellation steps use that computation directly.
+//!   The legacy secondary map in the snapshot format is outside this proof.
 //! - `pop_matching`'s predicate is a pure `spec_fn`. The `?` early returns
 //!   in `pop`/`pop_matching` on a missing activation are unreachable under
 //!   `inv`; the model reads the map directly.
@@ -571,7 +573,7 @@ pub open spec fn sort_desc_spec(s: Seq<u64>) -> Seq<u64> {
     s.sort_by(desc_leq())
 }
 
-/// `recency.first().copied().unwrap_or(RecencyTag::ABSENT)` (crates/ferric-rules-core/src/agenda.rs:250-254).
+/// `recency.first().copied().unwrap_or(RecencyTag::ABSENT)` (crates/ferric-rules-core/src/agenda.rs:245-249).
 pub open spec fn first_or_absent(s: Seq<u64>) -> u64 {
     if s.len() > 0 {
         s[0]
@@ -580,7 +582,7 @@ pub open spec fn first_or_absent(s: Seq<u64>) -> u64 {
     }
 }
 
-/// Models `Agenda::build_key` (crates/ferric-rules-core/src/agenda.rs:236).
+/// Models `Agenda::build_key` (crates/ferric-rules-core/src/agenda.rs:231).
 pub open spec fn build_key_spec(strategy: Strategy, a: SAct) -> SKey {
     SKey {
         salience: a.salience,
@@ -611,7 +613,7 @@ pub proof fn lemma_desc_leq_total()
 }
 
 /// Exec model of `sorted_recency.sort_unstable_by(|l, r| r.cmp(l))`
-/// (crates/ferric-rules-core/src/agenda.rs:243-244): an insertion sort into descending order. Any
+/// (crates/ferric-rules-core/src/agenda.rs:238-239): an insertion sort into descending order. Any
 /// correct sort yields the same output (`lemma_sorted_unique`), so the
 /// choice of algorithm is immaterial.
 pub fn sort_desc(v: &Vec<u64>) -> (r: Vec<u64>)
@@ -675,7 +677,7 @@ pub fn sort_desc(v: &Vec<u64>) -> (r: Vec<u64>)
     out
 }
 
-/// Exec transcription of `Agenda::build_key` (crates/ferric-rules-core/src/agenda.rs:236-268) with
+/// Exec transcription of `Agenda::build_key` (crates/ferric-rules-core/src/agenda.rs:231-263) with
 /// `self.strategy` passed explicitly.
 pub fn build_key(strategy: Strategy, activation: &Activation) -> (k: AgendaKey)
     ensures
@@ -912,7 +914,7 @@ pub open spec fn act_le(strategy: Strategy) -> spec_fn(SAct, SAct) -> bool {
 }
 
 /// Activations whose sequence numbers identify them (agenda invariant:
-/// `validate_consistency` rejects duplicate sequences, crates/ferric-rules-core/src/agenda.rs:679-685).
+/// `validate_consistency` rejects duplicate sequences, crates/ferric-rules-core/src/agenda.rs:626-634).
 pub open spec fn seqs_identify(acts: Set<SAct>) -> bool {
     forall|a: SAct, b: SAct|
         #[trigger] acts.contains(a) && #[trigger] acts.contains(b) && a.activation_seq
@@ -1102,7 +1104,7 @@ pub proof fn theorem_breadth_oldest_first(a: SAct, b: SAct)
 {
 }
 
-/// Depth and Breadth ignore recency and complexity (crates/ferric-rules-core/src/agenda.rs:2556 test
+/// Depth and Breadth ignore recency and complexity (agenda.rs test
 /// `depth_and_breadth_ignore_complexity_and_recency`): replacing those
 /// fields arbitrarily never changes the outcome between activations with
 /// distinct sequence numbers.
@@ -1125,7 +1127,7 @@ pub proof fn theorem_depth_breadth_ignore_recency_and_complexity(
 
 /// LEX/MEA: the order in which a rule's patterns are listed is irrelevant for
 /// LEX, and for MEA once the first pattern's tag is fixed: only the multiset
-/// of recency tags matters (crates/ferric-rules-core/src/agenda.rs:243-244 sorts the entire basis).
+/// of recency tags matters (crates/ferric-rules-core/src/agenda.rs:238-239 sorts the entire basis).
 pub proof fn theorem_lex_mea_basis_order_irrelevant(strategy: Strategy, a: SAct, a2: SAct, b: SAct)
     requires
         strategy is Lex || strategy is Mea,
@@ -1163,7 +1165,7 @@ pub proof fn theorem_lex_most_recent_fact_wins(a: SAct, b: SAct, i: int)
 }
 
 /// LEX: when one sorted basis is a proper prefix of the other, the longer
-/// one fires first (crates/ferric-rules-core/src/agenda.rs:2516 test
+/// one fires first (agenda.rs test
 /// `lex_sorts_the_entire_basis_and_prefers_a_longer_equal_prefix`).
 pub proof fn theorem_lex_longer_equal_prefix_wins(a: SAct, b: SAct)
     requires
@@ -1433,7 +1435,7 @@ pub proof fn theorem_mea_first_pattern_dominates(a: SAct, b: SAct)
 {
 }
 
-/// MEA: when the first patterns tie, MEA orders exactly as LEX (crates/ferric-rules-core/src/agenda.rs:1200
+/// MEA: when the first patterns tie, MEA orders exactly as LEX (crates/ferric-rules-core/src/agenda.rs:1145
 /// test `mea_falls_back_to_lex_on_tie`). Holds for any saliences.
 pub proof fn theorem_mea_tie_is_lex(a: SAct, b: SAct)
     requires
@@ -1443,7 +1445,7 @@ pub proof fn theorem_mea_tie_is_lex(a: SAct, b: SAct)
 {
 }
 
-/// Sequence rebasing (crates/ferric-rules-core/src/agenda.rs:307 `rebase_sequences`) renumbers live
+/// Sequence rebasing (crates/ferric-rules-core/src/agenda.rs:301 `rebase_sequences`) renumbers live
 /// activations by an order-preserving map; this never changes the outcome of
 /// any comparison, under any strategy.
 pub proof fn theorem_order_preserving_renumbering_preserves_order(
@@ -1864,7 +1866,7 @@ pub proof fn lemma_map_remove(s: Entries, k: SKey)
 // Section 9. The agenda
 // =====================================================================
 
-/// Models `Agenda` (crates/ferric-rules-core/src/agenda.rs:160-183). Ids are `nat`s (SlotMap keys);
+/// Models `Agenda` (crates/ferric-rules-core/src/agenda.rs:162-181). Ids are `nat`s (SlotMap keys);
 /// `rule_ordering`, the lazily built per-rule index, and `created`, a count
 /// that no ordering reads, are not modelled.
 pub struct AgendaModel {
@@ -1872,7 +1874,7 @@ pub struct AgendaModel {
     pub ordering: Entries,
     /// `activations: SlotMap<ActivationId, Activation>`.
     pub activations: Map<nat, SAct>,
-    /// `id_to_key: SecondaryMap<ActivationId, AgendaKey>`.
+    /// Logical inverse of `ordering`. Only the model maintains this map.
     pub id_to_key: Map<nat, SKey>,
     /// `token_to_activations: HashMap<TokenId, OrderedSet<ActivationId>>`, each set as its
     /// members in insertion order (core_stores_ordered_set.rs).
@@ -1883,9 +1885,9 @@ pub struct AgendaModel {
     pub strategy: Strategy,
 }
 
-/// Ordering-index invariant: `validate_consistency` checks 1, 2 and the
-/// first half of 4 (crates/ferric-rules-core/src/agenda.rs:593-629, 653-666) plus the BTreeMap's own
-/// structural invariant (strictly increasing in-order keys).
+/// `validate_consistency` checks cardinality and each live activation's
+/// (key, id). Together these give the bijection below, expressed using
+/// the logical inverse. The tree has strictly increasing in-order keys.
 pub open spec fn ordering_inv(ag: AgendaModel) -> bool {
     &&& strictly_sorted(ag.ordering)
     &&& forall|e: (SKey, nat)| #[trigger]
@@ -1895,7 +1897,7 @@ pub open spec fn ordering_inv(ag: AgendaModel) -> bool {
 }
 
 /// Activation invariant: the identity / sequence / key checks of
-/// `validate_consistency` (crates/ferric-rules-core/src/agenda.rs:679-695).
+/// `validate_consistency` (crates/ferric-rules-core/src/agenda.rs:626-639).
 pub open spec fn activation_inv(ag: AgendaModel) -> bool {
     &&& forall|id: nat| #[trigger]
         ag.activations.contains_key(id) ==> {
@@ -1910,7 +1912,7 @@ pub open spec fn activation_inv(ag: AgendaModel) -> bool {
 }
 
 /// Token-index invariant for the entries of every token, `validate_consistency`
-/// check 3 (crates/ferric-rules-core/src/agenda.rs:631-651).
+/// checks each token's listed activations (agenda.rs:593-610).
 pub open spec fn token_entries_inv(ag: AgendaModel) -> bool {
     forall|t: nat| #[trigger]
         ag.token_to_activations.contains_key(t) ==> {
@@ -1924,7 +1926,7 @@ pub open spec fn token_entries_inv(ag: AgendaModel) -> bool {
 }
 
 /// Every live activation (whose token is not `except`) is indexed under its
-/// token: the second half of check 4 (crates/ferric-rules-core/src/agenda.rs:668-677).
+/// token, as checked by `validate_consistency` (agenda.rs:612-624).
 pub open spec fn token_cover_inv_except(ag: AgendaModel, except: Option<nat>) -> bool {
     forall|id: nat| #[trigger]
         ag.activations.contains_key(id) && except != Some(ag.activations[id].token) ==> {
@@ -1933,7 +1935,7 @@ pub open spec fn token_cover_inv_except(ag: AgendaModel, except: Option<nat>) ->
         }
 }
 
-/// The full consistency invariant (`Agenda::validate_consistency`, crates/ferric-rules-core/src/agenda.rs:592).
+/// The full consistency invariant (`Agenda::validate_consistency`, crates/ferric-rules-core/src/agenda.rs:583).
 pub open spec fn inv(ag: AgendaModel) -> bool {
     &&& ordering_inv(ag)
     &&& activation_inv(ag)
@@ -2027,7 +2029,7 @@ pub proof fn lemma_filter_ne(s: Seq<nat>, aid: nat)
 }
 
 // ---------------------------------------------------------------------
-// add (crates/ferric-rules-core/src/agenda.rs:274)
+// add (crates/ferric-rules-core/src/agenda.rs:269)
 // ---------------------------------------------------------------------
 
 /// The activation as stored by `add`: fresh SlotMap key, next sequence number.
@@ -2035,7 +2037,7 @@ pub open spec fn added_activation(ag: AgendaModel, activation: SAct, new_id: nat
     SAct { id: new_id, activation_seq: ag.next_seq, ..activation }
 }
 
-/// Models `Agenda::add` (crates/ferric-rules-core/src/agenda.rs:274-304) on the path without
+/// Models `Agenda::add` (crates/ferric-rules-core/src/agenda.rs:269-298) on the path without
 /// `rebase_sequences` (`next_seq < u64::MAX`). `new_id` is the key SlotMap
 /// returns, which is never the key of a live entry.
 pub open spec fn add_spec(ag: AgendaModel, activation: SAct, new_id: nat) -> AgendaModel {
@@ -2182,8 +2184,8 @@ pub proof fn theorem_add_preserves_inv(ag: AgendaModel, activation: SAct, new_id
 // ---------------------------------------------------------------------
 
 /// The ordering/activation part of removing the entry `(key, id)`:
-/// `ordering.remove(&key)` (or `pop_first`), `id_to_key.remove(id)`,
-/// `activations.remove(id)`.
+/// remove the entry and the live activation, dropping the corresponding
+/// pair from the model's logical inverse.
 pub open spec fn remove_core(ag: AgendaModel, key: SKey, id: nat) -> AgendaModel {
     AgendaModel {
         ordering: map_remove(ag.ordering, key),
@@ -2304,11 +2306,11 @@ pub proof fn lemma_remove_entry(ag: AgendaModel, id: nat)
 }
 
 // ---------------------------------------------------------------------
-// pop (crates/ferric-rules-core/src/agenda.rs:335)
+// pop (crates/ferric-rules-core/src/agenda.rs:332)
 // ---------------------------------------------------------------------
 
-/// Models `Agenda::pop` (crates/ferric-rules-core/src/agenda.rs:335-348): `ordering.pop_first()`, then
-/// the reverse indices.
+/// Models `Agenda::pop` (crates/ferric-rules-core/src/agenda.rs:332-344): `ordering.pop_first()`, then
+/// the activation and its token index entry.
 pub open spec fn pop_spec(ag: AgendaModel) -> (AgendaModel, Option<SAct>) {
     if ag.ordering.len() == 0 {
         (ag, None)
@@ -2391,11 +2393,11 @@ pub proof fn theorem_pop(ag: AgendaModel)
 }
 
 // ---------------------------------------------------------------------
-// pop_matching (crates/ferric-rules-core/src/agenda.rs:355)
+// pop_matching (crates/ferric-rules-core/src/agenda.rs:351)
 // ---------------------------------------------------------------------
 
 /// The scan `for (key, &id) in ordering.iter().skip(i)` of `pop_matching`
-/// (crates/ferric-rules-core/src/agenda.rs:363-371): the first in-order position at or after `i` holding a
+/// (crates/ferric-rules-core/src/agenda.rs:359-367): the first in-order position at or after `i` holding a
 /// live activation that satisfies `pred`.
 pub open spec fn find_matching(
     s: Entries,
@@ -2439,7 +2441,7 @@ pub proof fn lemma_find_matching(
     }
 }
 
-/// Models `Agenda::pop_matching` (crates/ferric-rules-core/src/agenda.rs:355-385). `pred` is the caller's
+/// Models `Agenda::pop_matching` (crates/ferric-rules-core/src/agenda.rs:351-380). `pred` is the caller's
 /// predicate, modelled as a pure function of the activation.
 pub open spec fn pop_matching_spec(ag: AgendaModel, pred: spec_fn(SAct) -> bool) -> (
     AgendaModel,
@@ -2533,10 +2535,10 @@ pub proof fn theorem_pop_matching(ag: AgendaModel, pred: spec_fn(SAct) -> bool)
 
 
 // ---------------------------------------------------------------------
-// with_strategy / clear (crates/ferric-rules-core/src/agenda.rs:205, 571)
+// with_strategy / clear (crates/ferric-rules-core/src/agenda.rs:201, 564)
 // ---------------------------------------------------------------------
 
-/// Models `Agenda::with_strategy` (crates/ferric-rules-core/src/agenda.rs:205-231).
+/// Models `Agenda::with_strategy` (crates/ferric-rules-core/src/agenda.rs:201-212).
 pub open spec fn with_strategy_spec(strategy: Strategy) -> AgendaModel {
     AgendaModel {
         ordering: Seq::empty(),
@@ -2548,7 +2550,7 @@ pub open spec fn with_strategy_spec(strategy: Strategy) -> AgendaModel {
     }
 }
 
-/// Models `Agenda::clear` (crates/ferric-rules-core/src/agenda.rs:571-579): everything but the strategy
+/// Models `Agenda::clear` (crates/ferric-rules-core/src/agenda.rs:564-571): everything but the strategy
 /// is reset.
 pub open spec fn clear_spec(ag: AgendaModel) -> AgendaModel {
     with_strategy_spec(ag.strategy)
@@ -2577,14 +2579,14 @@ pub proof fn example_add_then_pop(strategy: Strategy, activation: SAct)
 }
 
 // ---------------------------------------------------------------------
-// remove_activations_for_rule (crates/ferric-rules-core/src/agenda.rs:486)
+// remove_activations_for_rule (crates/ferric-rules-core/src/agenda.rs:489)
 // ---------------------------------------------------------------------
 
 /// One iteration of the loop in `remove_activations_for_rule`
-/// (crates/ferric-rules-core/src/agenda.rs:497-506).
+/// (crates/ferric-rules-core/src/agenda.rs:500-507).
 pub open spec fn remove_for_rule_step(ag: AgendaModel, id: nat) -> AgendaModel {
-    let ordering = if ag.id_to_key.contains_key(id) {
-        map_remove(ag.ordering, ag.id_to_key[id])
+    let ordering = if ag.activations.contains_key(id) {
+        map_remove(ag.ordering, build_key_spec(ag.strategy, ag.activations[id]))
     } else {
         ag.ordering
     };
@@ -2612,7 +2614,7 @@ pub open spec fn remove_for_rule_loop(ag: AgendaModel, ids: Seq<nat>) -> AgendaM
     }
 }
 
-/// `act_ids` of `remove_activations_for_rule` (crates/ferric-rules-core/src/agenda.rs:490-494): the live
+/// `act_ids` of `remove_activations_for_rule` (crates/ferric-rules-core/src/agenda.rs:493-497): the live
 /// activations of `rule`, in SlotMap iteration order (any duplicate-free
 /// enumeration).
 pub open spec fn enumerates_rule(ag: AgendaModel, rule: nat, ids: Seq<nat>) -> bool {
@@ -2621,7 +2623,7 @@ pub open spec fn enumerates_rule(ag: AgendaModel, rule: nat, ids: Seq<nat>) -> b
         ids.contains(id) <==> (ag.activations.contains_key(id) && ag.activations[id].rule == rule)
 }
 
-/// Models `Agenda::remove_activations_for_rule` (crates/ferric-rules-core/src/agenda.rs:486-509).
+/// Models `Agenda::remove_activations_for_rule` (crates/ferric-rules-core/src/agenda.rs:489-508).
 pub open spec fn remove_activations_for_rule_spec(ag: AgendaModel, ids: Seq<nat>) -> AgendaModel {
     remove_for_rule_loop(ag, ids)
 }
@@ -2698,11 +2700,11 @@ pub proof fn theorem_remove_activations_for_rule(ag: AgendaModel, rule: nat, ids
 // remove_activations_for_token (crates/ferric-rules-core/src/agenda.rs:458)
 // ---------------------------------------------------------------------
 
-/// One iteration of the loop in `remove_activations_for_token`
-/// (crates/ferric-rules-core/src/agenda.rs:465-478); the token's index entry was already removed.
+/// One iteration of the loop in `remove_activations_into`
+/// (agenda.rs:474-484). The token's index entry has already been removed.
 pub open spec fn remove_for_token_step(ag: AgendaModel, id: nat) -> AgendaModel {
-    let ordering = if ag.id_to_key.contains_key(id) {
-        map_remove(ag.ordering, ag.id_to_key[id])
+    let ordering = if ag.activations.contains_key(id) {
+        map_remove(ag.ordering, build_key_spec(ag.strategy, ag.activations[id]))
     } else {
         ag.ordering
     };
@@ -2724,7 +2726,7 @@ pub open spec fn remove_for_token_loop(ag: AgendaModel, ids: Seq<nat>) -> Agenda
     }
 }
 
-/// Models `Agenda::remove_activations_for_token` (crates/ferric-rules-core/src/agenda.rs:458-481).
+/// Models `Agenda::remove_activations_for_token` (crates/ferric-rules-core/src/agenda.rs:458-485).
 pub open spec fn remove_activations_for_token_spec(ag: AgendaModel, token: nat) -> AgendaModel {
     if !ag.token_to_activations.contains_key(token) {
         ag
@@ -2853,7 +2855,7 @@ pub proof fn theorem_remove_activations_for_token(ag: AgendaModel, token: nat)
 // set_strategy (crates/ferric-rules-core/src/agenda.rs:551)
 // ---------------------------------------------------------------------
 
-/// The rebuild loop of `set_strategy` (crates/ferric-rules-core/src/agenda.rs:561-565): insert every
+/// The `rebuild_ordering` loop of `set_strategy` (crates/ferric-rules-core/src/agenda.rs:321-327): insert every
 /// activation's key under the (new) strategy.
 pub open spec fn rebuild_loop(ag: AgendaModel, ids: Seq<nat>) -> AgendaModel
     decreases ids.len(),
@@ -2884,7 +2886,7 @@ pub open spec fn same_strategy(a: Strategy, b: Strategy) -> bool {
     }
 }
 
-/// Models `Agenda::set_strategy` (crates/ferric-rules-core/src/agenda.rs:551-568); `ids` is the SlotMap
+/// Models `Agenda::set_strategy` (crates/ferric-rules-core/src/agenda.rs:551-561); `ids` is the SlotMap
 /// iteration order of the live activations (any duplicate-free enumeration).
 /// Returns the new agenda and the previous strategy.
 pub open spec fn set_strategy_spec(ag: AgendaModel, strategy: Strategy, ids: Seq<nat>) -> (
@@ -2998,7 +3000,7 @@ pub proof fn lemma_rebuild_loop(ag: AgendaModel, ids: Seq<nat>)
 /// THEOREM (set_strategy). Switching strategy rebuilds a consistent agenda
 /// for the new strategy, keeping every activation (identity, sequence,
 /// recency, complexity), the token index and `next_seq`, and returns the
-/// previous strategy (crates/ferric-rules-core/src/agenda.rs:547-550).
+/// previous strategy (crates/ferric-rules-core/src/agenda.rs:551-561).
 pub proof fn theorem_set_strategy(ag: AgendaModel, strategy: Strategy, ids: Seq<nat>)
     requires
         inv(ag),
@@ -3043,11 +3045,11 @@ pub proof fn theorem_set_strategy(ag: AgendaModel, strategy: Strategy, ids: Seq<
 
 
 // ---------------------------------------------------------------------
-// rebase_sequences and the exhaustion path of add (crates/ferric-rules-core/src/agenda.rs:278-280, 307)
+// rebase_sequences and the exhaustion path of add (crates/ferric-rules-core/src/agenda.rs:273-275, 301)
 // ---------------------------------------------------------------------
 
 /// `chronological` after `sort_unstable_by_key(|&(sequence, _)| sequence)`
-/// (crates/ferric-rules-core/src/agenda.rs:309-314): the live ids, each once, in strictly increasing
+/// (crates/ferric-rules-core/src/agenda.rs:302-307): the live ids, each once, in strictly increasing
 /// sequence order (sequences are distinct under `inv`, so the sorted order is
 /// unique). The sort itself is std's and is taken as given.
 pub open spec fn chronological_order(ag: AgendaModel, chron: Seq<nat>) -> bool {
@@ -3062,7 +3064,7 @@ pub open spec fn position(s: Seq<nat>, x: nat) -> int {
     choose|i: int| 0 <= i < s.len() && s[i] == x
 }
 
-/// The renumbering loop of `rebase_sequences` (crates/ferric-rules-core/src/agenda.rs:315-319): each live
+/// The renumbering loop of `rebase_sequences` (crates/ferric-rules-core/src/agenda.rs:308-312): each live
 /// activation's sequence becomes its position in `chronological`.
 pub open spec fn renumbered(ag: AgendaModel, chron: Seq<nat>) -> Map<nat, SAct> {
     Map::new(
@@ -3071,7 +3073,7 @@ pub open spec fn renumbered(ag: AgendaModel, chron: Seq<nat>) -> Map<nat, SAct> 
     )
 }
 
-/// Models `Agenda::rebase_sequences` (crates/ferric-rules-core/src/agenda.rs:307-330); `ids` is the SlotMap
+/// Models `Agenda::rebase_sequences` (crates/ferric-rules-core/src/agenda.rs:301-327); `ids` is the SlotMap
 /// iteration order used by the rebuild loop.
 pub open spec fn rebase_spec(ag: AgendaModel, chron: Seq<nat>, ids: Seq<nat>) -> AgendaModel {
     rebuild_loop(
@@ -3086,7 +3088,7 @@ pub open spec fn rebase_spec(ag: AgendaModel, chron: Seq<nat>, ids: Seq<nat>) ->
     )
 }
 
-/// Models `Agenda::add` (crates/ferric-rules-core/src/agenda.rs:274) including the exhaustion path.
+/// Models `Agenda::add` (crates/ferric-rules-core/src/agenda.rs:269) including the exhaustion path.
 pub open spec fn add_full_spec(
     ag: AgendaModel,
     activation: SAct,
@@ -3247,7 +3249,7 @@ pub proof fn theorem_rebase(ag: AgendaModel, chron: Seq<nat>, ids: Seq<nat>)
 /// provided the live activations do not fill the whole sequence space
 /// (`chron.len() < u64::MAX`). This is not checked by `add` or
 /// `rebase_sequences` (whose `expect`s at
-/// crates/ferric-rules-core/src/agenda.rs:317-322 only guard `usize -> u64`
+/// crates/ferric-rules-core/src/agenda.rs:309-315 only guard `usize -> u64`
 /// conversions); it is enforced by the `activations` SlotMap, which panics
 /// before holding `u32::MAX` entries (slotmap 1.1.1 src/basic.rs:413-415).
 pub proof fn theorem_add_full_preserves_inv(
