@@ -637,6 +637,52 @@ fn bench_token_store_reverse_index_cycle(c: &mut Criterion) {
     });
 }
 
+/// Both reverse indexes point to the same wide group of siblings. Delete in
+/// a permutation that would make searching a flat list for each ID expensive.
+fn bench_token_fanout_delete(c: &mut Criterion) {
+    let fact = fact_ids(1)[0];
+    for count in [1024, 16_384] {
+        c.bench_function(&format!("token_fanout_delete_{count}"), |b| {
+            let setup = || {
+                let mut store = TokenStore::new();
+                let root = store.insert(Token {
+                    fact: None,
+                    parent: None,
+                    values: BoundValues::new(),
+                    owner_node: NodeId(0),
+                });
+                let ids: Vec<_> = (0..count)
+                    .map(|_| {
+                        store.insert(Token {
+                            fact: Some(fact),
+                            parent: Some(root),
+                            values: BoundValues::new(),
+                            owner_node: NodeId(1),
+                        })
+                    })
+                    .collect();
+                // An odd stride visits each index of a power-of-two array once.
+                let order: Vec<_> = (0..count).map(|i| ids[(i * 4051) % count]).collect();
+                (store, root, order)
+            };
+            let delete = |(store, _, order): &mut (TokenStore, TokenId, Vec<TokenId>)| {
+                for &id in order.iter() {
+                    black_box(store.remove(id));
+                }
+            };
+            let mut sample = setup();
+            assert_eq!(sample.0.tokens_containing(fact).count(), count);
+            assert_eq!(sample.0.children(sample.1).count(), count);
+            sample.0.validate_consistency().unwrap();
+            delete(&mut sample);
+            assert_eq!(sample.0.len(), 1);
+            assert!(sample.0.get(sample.1).is_some());
+            sample.0.validate_consistency().unwrap();
+            b.iter_batched_ref(setup, delete, BatchSize::PerIteration);
+        });
+    }
+}
+
 fn bench_alpha_network_reverse_index_cycle(c: &mut Criterion) {
     let mut symbols = SymbolTable::new();
     let relation = main_relation(
@@ -1233,6 +1279,7 @@ criterion_group!(
     bench_fact_base_relation_symbol_index_cycle,
     bench_fact_base_template_index_cycle,
     bench_token_store_reverse_index_cycle,
+    bench_token_fanout_delete,
     bench_token_cascade_stack,
     bench_alpha_network_reverse_index_cycle,
     bench_alpha_node_store_cycle,

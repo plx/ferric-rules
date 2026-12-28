@@ -88,6 +88,15 @@ fn probe(name: &str, source: &str, expected: usize, check: impl Fn(&Engine)) {
     let again = engine.run(RunLimit::Unlimited).unwrap();
     check_run(&engine, again, 0);
 
+    // Churn and Manners time the entire lifecycle, including the first reset.
+    let ((fresh, result), full) = measure(|| {
+        let mut fresh = phases::prepare(source);
+        let result = fresh.run(RunLimit::Unlimited).unwrap();
+        (fresh, result)
+    });
+    check_run(&fresh, result, expected);
+    assert_eq!(outcome(&fresh), reference);
+
     // Stepping changes how often the engine enters and leaves the run loop.
     // Never charge those operations to the uninterrupted execution sample.
     let (actual, lengths) = stepped(source, expected);
@@ -96,6 +105,7 @@ fn probe(name: &str, source: &str, expected: usize, check: impl Fn(&Engine)) {
     report(name, "run", run);
     report(name, "reset", reset);
     report(name, "run_after_reset", warm);
+    report(name, "load_reset_run", full);
     eprintln!(
         "{name}\tfirings={}\tagenda_sum={}\tagenda_max={}",
         lengths.len(),
@@ -151,12 +161,14 @@ fn main() {
             case.check(engine, callables::CALLS);
         });
     }
-    probe(
-        "churn_1000",
-        &churn::generate_churn_source(1_000),
-        2_001,
-        churn::check,
-    );
+    for n in [1_000, 2_000] {
+        probe(
+            &format!("churn_{n}"),
+            &churn::generate_churn_source(n),
+            2 * n + 1,
+            churn::check,
+        );
+    }
     for n in [32, 64, 128] {
         probe(
             &format!("manners_{n}"),
