@@ -32,7 +32,8 @@ one, two and 1,024 priorities, churn and a 1,000-item lifecycle breakdown.
 Use `audit-expressions` to compare the first and repeated calls, full
 cycles and control frames described in [the benchmark guide](README.md#evaluator-control-frames).
 The experimental `audit-pilot` suite adds the corresponding second-call
-windows and passes `--cfg ferric_expression_pilot` to both builds. Revisions
+windows and the taken path through 50 local assignments. It passes
+`--cfg ferric_expression_pilot` to both builds. Revisions
 predating the experiment ignore this setting. For a direct run, use
 `RUSTFLAGS="--cfg ferric_expression_pilot" cargo bench -p ferric-rules --features serde --bench evaluator_bench`.
 The experiment is disabled in traced builds. Run `cargo test -p ferric-rules-runtime

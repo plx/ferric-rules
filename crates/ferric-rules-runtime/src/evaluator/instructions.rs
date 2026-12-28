@@ -4,11 +4,13 @@
 use smallvec::SmallVec;
 
 use super::{
-    add_operands, as_numeric, mul_operands, sub_operands, EvalError, RuntimeExpr, SourceSpan,
-    Value, MAX_EXPRESSION_DEPTH,
+    add_operands, as_numeric, boolean, is_truthy, mul_operands, sub_operands, BodyAction,
+    EvalContext, EvalError, NumericComparison, RuntimeExpr, SourceSpan, Value,
+    MAX_EXPRESSION_DEPTH,
 };
 
 const MAX_STEPS: usize = 4096;
+const MAX_SLOTS: usize = u64::BITS as usize;
 const MAX_STACK: usize = 16;
 
 #[cfg(test)]
@@ -41,49 +43,88 @@ pub(super) fn enabled() -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Arithmetic {
+enum Operation {
     Add,
     Subtract,
     Multiply,
+    Compare(NumericComparison),
 }
 
-impl Arithmetic {
+impl Operation {
+    fn parse(name: &str) -> Option<Self> {
+        use NumericComparison::{Equal, Greater, GreaterOrEqual, Less, LessOrEqual, NotEqual};
+        Some(match name {
+            "+" => Self::Add,
+            "-" => Self::Subtract,
+            "*" => Self::Multiply,
+            ">" => Self::Compare(Greater),
+            "<" => Self::Compare(Less),
+            ">=" => Self::Compare(GreaterOrEqual),
+            "<=" => Self::Compare(LessOrEqual),
+            "=" => Self::Compare(Equal),
+            "!=" | "<>" => Self::Compare(NotEqual),
+            _ => return None,
+        })
+    }
+
     fn name(self) -> &'static str {
+        use NumericComparison::{Equal, Greater, GreaterOrEqual, Less, LessOrEqual, NotEqual};
         match self {
             Self::Add => "+",
             Self::Subtract => "-",
             Self::Multiply => "*",
+            Self::Compare(Greater) => ">",
+            Self::Compare(Less) => "<",
+            Self::Compare(GreaterOrEqual) => ">=",
+            Self::Compare(LessOrEqual) => "<=",
+            Self::Compare(Equal) => "=",
+            Self::Compare(NotEqual) => "!=",
         }
     }
 
-    fn apply(self, left: &Value, right: &Value, span: &SourceSpan) -> Result<Value, EvalError> {
-        if let (Value::Integer(x), Value::Integer(y)) = (left, right) {
-            return Ok(Value::Integer(match self {
-                Self::Add => x.wrapping_add(*y),
-                Self::Subtract => x.wrapping_sub(*y),
-                Self::Multiply => x.wrapping_mul(*y),
-            }));
-        }
+    fn apply(
+        self,
+        ctx: &mut EvalContext<'_>,
+        left: &Value,
+        right: &Value,
+        span: &SourceSpan,
+    ) -> Result<Value, EvalError> {
         // Use the same kernels even for two floats. The starting value of
         // each fold matters for signed zero. Never reevaluate an operand.
-        let operands = [left, right]
-            .into_iter()
-            .map(|v| as_numeric(v, self.name(), Some(span)));
-        match self {
-            Self::Add => add_operands(operands),
-            Self::Subtract => sub_operands(operands),
-            Self::Multiply => mul_operands(operands),
+        let numeric = |v: &Value| as_numeric(v, self.name(), Some(span));
+        let operands = [left, right].into_iter().map(numeric);
+        match (self, left, right) {
+            (Self::Add, Value::Integer(x), Value::Integer(y)) => {
+                Ok(Value::Integer(x.wrapping_add(*y)))
+            }
+            (Self::Subtract, Value::Integer(x), Value::Integer(y)) => {
+                Ok(Value::Integer(x.wrapping_sub(*y)))
+            }
+            (Self::Multiply, Value::Integer(x), Value::Integer(y)) => {
+                Ok(Value::Integer(x.wrapping_mul(*y)))
+            }
+            (Self::Add, _, _) => add_operands(operands),
+            (Self::Subtract, _, _) => sub_operands(operands),
+            (Self::Multiply, _, _) => mul_operands(operands),
+            (Self::Compare(relation), _, _) => Ok(boolean(
+                ctx,
+                relation.matches(&numeric(left)?, &numeric(right)?),
+            )),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Instruction {
-    Argument(u16),
+    Read(u16),
+    Store(u16),
     Constant(u16),
     // CLIPS checks the first operand before evaluating the second.
-    CheckLeft(Arithmetic, u16),
-    Binary(Arithmetic, u16),
+    CheckLeft(Operation, u16),
+    Binary(Operation, u16),
+    BranchFalse(u16),
+    Jump(u16),
+    False,
     Discard,
     Return { explicit: bool },
 }
@@ -101,6 +142,7 @@ struct Builder {
     steps: Vec<Instruction>,
     constants: Vec<Value>,
     spans: Vec<SourceSpan>,
+    locals: Vec<String>,
 }
 
 impl Builder {
@@ -109,6 +151,51 @@ impl Builder {
             return None;
         }
         self.steps.push(op);
+        Some(())
+    }
+
+    fn slot(&mut self, parameters: &[String], name: &str) -> Option<u16> {
+        let name = name.strip_prefix("$?").unwrap_or(name);
+        // bind_callable_arguments writes aliases in declaration order.
+        if let Some(index) = parameters.iter().rposition(|p| p == name) {
+            return u16::try_from(index).ok();
+        }
+        let index = self
+            .locals
+            .iter()
+            .position(|p| p == name)
+            .unwrap_or_else(|| {
+                self.locals.push(name.to_owned());
+                self.locals.len() - 1
+            });
+        let slot = parameters.len() + index;
+        if slot >= MAX_SLOTS {
+            return None;
+        }
+        u16::try_from(slot).ok()
+    }
+
+    fn begin_sequence(&mut self, len: usize) -> Option<()> {
+        // eval_progn interns FALSE before evaluating any actions. This is
+        // visible in a snapshot even when a later action replaces the result.
+        if len != 1 {
+            self.emit(Instruction::False)?;
+            if len > 1 {
+                self.emit(Instruction::Discard)?;
+            }
+        }
+        Some(())
+    }
+
+    fn arm(&mut self, parameters: &[String], body: &[BodyAction], depth: usize) -> Option<()> {
+        self.begin_sequence(body.len())?;
+        for (index, (_, expr)) in body.iter().enumerate() {
+            if index != 0 {
+                self.emit(Instruction::Discard)?;
+            }
+            // Leave deferred translation and its possible errors to the tree.
+            self.lower(parameters, expr.as_deref()?, depth)?;
+        }
         Some(())
     }
 
@@ -123,10 +210,34 @@ impl Builder {
                 self.emit(Instruction::Constant(index))
             }
             RuntimeExpr::BoundVar { name, .. } => {
-                let name = name.strip_prefix("$?").unwrap_or(name);
-                // bind_callable_arguments writes aliases in declaration order.
-                let index = parameters.iter().rposition(|p| p == name)?;
-                self.emit(Instruction::Argument(u16::try_from(index).ok()?))
+                let slot = self.slot(parameters, name)?;
+                self.emit(Instruction::Read(slot))
+            }
+            RuntimeExpr::If {
+                condition,
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.lower(parameters, condition, depth + 1)?;
+                let branch = self.steps.len();
+                self.emit(Instruction::BranchFalse(0))?;
+                self.arm(parameters, then_branch, depth + 1)?;
+                let jump = self.steps.len();
+                self.emit(Instruction::Jump(0))?;
+                self.steps[branch] =
+                    Instruction::BranchFalse(u16::try_from(self.steps.len()).ok()?);
+                self.arm(parameters, else_branch, depth + 1)?;
+                self.steps[jump] = Instruction::Jump(u16::try_from(self.steps.len()).ok()?);
+                Some(())
+            }
+            RuntimeExpr::Call { name, args, .. } if name == "bind" => {
+                let [RuntimeExpr::BoundVar { name, .. }, value] = args.as_slice() else {
+                    return None;
+                };
+                self.lower(parameters, value, depth + 1)?;
+                let slot = self.slot(parameters, name)?;
+                self.emit(Instruction::Store(slot))
             }
             RuntimeExpr::Call {
                 name,
@@ -136,12 +247,7 @@ impl Builder {
                 let [left, right] = args.as_slice() else {
                     return None;
                 };
-                let op = match name.as_str() {
-                    "+" => Arithmetic::Add,
-                    "-" => Arithmetic::Subtract,
-                    "*" => Arithmetic::Multiply,
-                    _ => return None,
-                };
+                let op = Operation::parse(name)?;
                 let source = u16::try_from(self.spans.len()).ok()?;
                 self.spans.push(span.clone());
                 self.lower(parameters, left, depth + 1)?;
@@ -153,19 +259,41 @@ impl Builder {
         }
     }
 
-    /// Verify stack inputs, guarding order and table references before
-    /// publishing code. Derive logical depth independently of stack usage.
-    fn finish(self, arity: usize) -> Option<Program> {
-        use Instruction::{Argument, Binary, CheckLeft, Constant, Discard, Return};
-        let mut stack = SmallVec::<[(usize, Option<(Arithmetic, u16)>); 4]>::new();
-        let mut depth = 0;
-        let (last, body) = self.steps.split_last()?;
-        let Return { explicit } = *last else {
-            return None;
+    /// Each arm has to leave one result without consuming or overwriting
+    /// anything on the enclosing operand stack. The only legal jump is the
+    /// one just before the else arm. Validate each instruction exactly once.
+    fn block(
+        &self,
+        mut pc: usize,
+        end: usize,
+        slots: usize,
+        initialized: &mut u64,
+        base: usize,
+        nesting: usize,
+    ) -> Option<(usize, usize)> {
+        use Instruction::{
+            Binary, BranchFalse, CheckLeft, Constant, Discard, False, Jump, Read, Store,
         };
-        for &step in body {
+        if nesting >= MAX_EXPRESSION_DEPTH {
+            return None;
+        }
+        let mut stack = SmallVec::<[(usize, Option<(Operation, u16)>); 4]>::new();
+        let mut depth = 0;
+        while pc < end {
+            let step = self.steps[pc];
+            pc += 1;
             match step {
-                Argument(index) if usize::from(index) < arity => stack.push((1, None)),
+                Read(i) if usize::from(i) < slots && *initialized & (1 << i) != 0 => {
+                    stack.push((1, None));
+                }
+                Store(i) if usize::from(i) < slots => {
+                    let (height, None) = stack.last_mut()? else {
+                        return None;
+                    };
+                    *initialized |= 1 << i;
+                    *height += 1;
+                }
+                False => stack.push((1, None)),
                 Constant(index) if usize::from(index) < self.constants.len() => {
                     stack.push((1, None));
                 }
@@ -187,10 +315,35 @@ impl Builder {
                     }
                     stack.push((left.max(right) + 1, None));
                 }
+                BranchFalse(target) => {
+                    let (condition, None) = stack.pop()? else {
+                        return None;
+                    };
+                    let otherwise = usize::from(target);
+                    if otherwise <= pc + 1 || otherwise >= end {
+                        return None;
+                    }
+                    let Jump(join) = self.steps[otherwise - 1] else {
+                        return None;
+                    };
+                    let join = usize::from(join);
+                    if join <= otherwise || join > end {
+                        return None;
+                    }
+                    let pending = base + stack.len();
+                    let mut taken = *initialized;
+                    let (yes, _) =
+                        self.block(pc, otherwise - 1, slots, &mut taken, pending, nesting + 1)?;
+                    let (no, _) =
+                        self.block(otherwise, join, slots, initialized, pending, nesting + 1)?;
+                    *initialized &= taken;
+                    stack.push((condition.max(yes).max(no) + 1, None));
+                    pc = join;
+                }
                 Discard if matches!(&stack[..], [(_, None)]) => stack.clear(),
                 _ => return None,
             }
-            if stack.len() > MAX_STACK {
+            if base + stack.len() > MAX_STACK {
                 return None;
             }
             if let Some(&(height, _)) = stack.last() {
@@ -200,8 +353,22 @@ impl Builder {
         let [(height, None)] = stack.as_slice() else {
             return None;
         };
-        depth = depth.max(*height + usize::from(explicit));
-        if depth > MAX_EXPRESSION_DEPTH || self.steps.len() > MAX_STEPS {
+        Some((depth, *height))
+    }
+
+    fn finish(self, arity: usize) -> Option<Program> {
+        let slots = arity.checked_add(self.locals.len())?;
+        if slots > MAX_SLOTS || self.steps.len() > MAX_STEPS {
+            return None;
+        }
+        let (last, body) = self.steps.split_last()?;
+        let Instruction::Return { explicit } = *last else {
+            return None;
+        };
+        let mut initialized = (0..arity).fold(0_u64, |mask, index| mask | (1 << index));
+        let (depth, last) = self.block(0, body.len(), slots, &mut initialized, 0, 0)?;
+        let depth = depth.max(last + usize::from(explicit));
+        if depth > MAX_EXPRESSION_DEPTH {
             return None;
         }
         Some(Program {
@@ -215,8 +382,12 @@ impl Builder {
 
 impl Program {
     pub(crate) fn compile(parameters: &[String], body: &[RuntimeExpr]) -> Option<Self> {
+        if parameters.len() > MAX_SLOTS {
+            return None;
+        }
         let (last, prefix) = body.split_last()?;
         let mut builder = Builder::default();
+        builder.begin_sequence(body.len())?;
         for expression in prefix {
             builder.lower(parameters, expression, 0)?;
             builder.emit(Instruction::Discard)?;
@@ -247,14 +418,45 @@ impl Program {
         caller_depth <= MAX_EXPRESSION_DEPTH - self.depth
     }
 
-    pub(super) fn execute(&self, arguments: &[Value]) -> Result<Value, EvalError> {
+    pub(super) fn execute(
+        &self,
+        ctx: &mut EvalContext<'_>,
+        arguments: &[Value],
+    ) -> Result<Value, EvalError> {
         #[cfg(test)]
         ENTRIES.set(Some(ENTRIES.get().unwrap() + 1));
 
         let mut stack = SmallVec::<[Value; 4]>::new();
-        for &step in &self.steps {
+        // Store only the overrides. A read of an untouched argument borrows
+        // its original value. The verifier excludes unassigned extra slots.
+        let mut locals = SmallVec::<[Option<Value>; 2]>::new();
+        let mut pc = 0;
+        loop {
+            let step = self.steps[pc];
+            pc += 1;
             match step {
-                Instruction::Argument(i) => stack.push(arguments[usize::from(i)].clone()),
+                Instruction::Read(i) => {
+                    let index = usize::from(i);
+                    let value = locals
+                        .get(index)
+                        .and_then(Option::as_ref)
+                        .unwrap_or_else(|| &arguments[index]);
+                    stack.push(value.clone());
+                }
+                Instruction::Store(i) => {
+                    let index = usize::from(i);
+                    if index >= locals.len() {
+                        locals.resize_with(index + 1, || None);
+                    }
+                    locals[index] = Some(stack.last().unwrap().clone());
+                }
+                Instruction::False => stack.push(boolean(ctx, false)),
+                Instruction::BranchFalse(target) => {
+                    if !is_truthy(&stack.pop().unwrap(), &ctx.engine.symbol_table) {
+                        pc = usize::from(target);
+                    }
+                }
+                Instruction::Jump(target) => pc = usize::from(target),
                 Instruction::Constant(i) => stack.push(self.constants[usize::from(i)].clone()),
                 Instruction::CheckLeft(op, source) => {
                     let span = &self.spans[usize::from(source)];
@@ -263,7 +465,7 @@ impl Program {
                 Instruction::Binary(op, source) => {
                     let right = stack.pop().unwrap();
                     let left = stack.last_mut().unwrap();
-                    *left = op.apply(left, &right, &self.spans[usize::from(source)])?;
+                    *left = op.apply(ctx, left, &right, &self.spans[usize::from(source)])?;
                 }
                 Instruction::Discard => {
                     stack.pop();
@@ -271,6 +473,5 @@ impl Program {
                 Instruction::Return { .. } => return Ok(stack.pop().unwrap()),
             }
         }
-        unreachable!("only validated programs execute")
     }
 }

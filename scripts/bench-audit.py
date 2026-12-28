@@ -103,6 +103,8 @@ FOCUSED_CASES["audit-buckets"] = {
 FOCUSED_CASES["audit-pilot"] = {
     *FOCUSED_CASES["audit-expressions"],
     "eval_callables/warm_one/deffunction", "eval_callables/warm_one/deffunction_untaken_branch",
+    *(f"eval_callables/{phase}deffunction_taken_branch"
+      for phase in ("first/", "warm_one/", "load/", "cold_one/", "cold/", "")),
 }
 
 
