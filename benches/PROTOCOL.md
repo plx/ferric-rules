@@ -31,14 +31,34 @@ cancellation and long recency lists. The `audit-buckets` comparison adds
 one, two and 1,024 priorities, churn and a 1,000-item lifecycle breakdown.
 Use `audit-expressions` to compare the first and repeated calls, full
 cycles and control frames described in [the benchmark guide](README.md#evaluator-control-frames).
-The experimental `audit-pilot` suite adds the corresponding second-call
-windows, the taken path through 50 local assignments, the two shorter
-named counted loops and the unnamed loop. It passes
-`--cfg ferric_expression_pilot` to both builds. Revisions
-predating the experiment ignore this setting. For a direct run, use
-`RUSTFLAGS="--cfg ferric_expression_pilot" cargo bench -p ferric-rules --features serde --bench evaluator_bench`.
-The experiment is disabled in traced builds. Run `cargo test -p ferric-rules-runtime
---features serde --lib expression_parity` separately to check actual entry counts.
+
+The historical `audit-pilot` and `audit-decision` suites reproduce the
+[expression interpreter experiment](../docs/project-overview.md#expression-execution).
+Use a head revision containing the complete pilot. The current runtime no
+longer includes that executor. The runner refuses a head without it.
+
+- `audit-pilot` passes `--cfg ferric_expression_pilot` to both builds.
+  Revisions before the experiment ignore that setting. This suite adds
+  warm single calls, the taken branch, shorter named loops and an unnamed
+  loop to the ordinary expression selection.
+- `audit-decision` enables the pilot only on the head. It also covers the
+  [invocation sweep and restore windows](README.md#expression-invocation-sweep).
+  It records both `base_rustflags` and `rustflags`. Leave
+  `CARGO_ENCODED_RUSTFLAGS` unset and start without the pilot flag.
+
+To compare the two builds of the same source, use the last pilot commit
+with the full sweep and entry-count tests. The script uses separate build
+directories. Each command below runs from the repository root.
+
+```sh
+revision=6a95632d45f4de601e9a4d9b79aff89cb4509a59
+python3 scripts/bench-audit.py "$revision" "$revision" audit-decision /tmp/ferric-decision
+```
+
+To check actual execution counts on this revision, run
+`cargo test -p ferric-rules-runtime --features serde --lib expression_parity`
+in a checkout of that commit. Tracing always uses the tree.
+
 To run locally, use
 `python3 scripts/bench-audit.py BASE_SHA HEAD_SHA audit-matches OUTPUT_DIR`
 with Python 3.11 or newer and an output directory outside the repository.

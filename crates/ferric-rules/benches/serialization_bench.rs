@@ -215,10 +215,76 @@ fn bench_serde_large(c: &mut Criterion) {
     group.finish();
 }
 
+/// Warm the definition once, reset to a pending firing, then save. A restore
+/// must reconstruct derived state without relying on an earlier engine.
+fn expression_snapshot(source: &str, expected: i64) -> Vec<u8> {
+    let check = |engine: &Engine| {
+        assert!(engine.action_diagnostics().is_empty());
+        assert_eq!(engine.get_output("t").unwrap_or_default(), "");
+        assert_eq!(engine.agenda_len(), 0);
+        let ids = support::template_ids(engine, "result");
+        assert_eq!(ids.len(), 1);
+        assert_eq!(
+            support::integer(engine.get_fact_slot_by_name(ids[0], "val").unwrap()),
+            expected
+        );
+    };
+    let mut engine = support::verify_source(source, 1);
+    check(&engine);
+    engine.reset().unwrap();
+    assert_eq!(engine.agenda_len(), 1);
+    let bytes = engine.serialize(SerializationFormat::Cbor).unwrap();
+    let mut restored = Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
+    assert_eq!(restored.agenda_len(), 1);
+    support::verify_run(&mut restored, 1);
+    check(&restored);
+    support::verify_reset_run(&mut restored, 1);
+    check(&restored);
+    bytes
+}
+
+fn bench_expression_restore(c: &mut Criterion) {
+    let mut cases = vec![
+        ("counted_1".to_owned(), support::loops::counted(1), 1),
+        (
+            "counted_100000".to_owned(),
+            support::loops::counted(100_000),
+            5_000_050_000,
+        ),
+    ];
+    for case in support::callables::callable_cases() {
+        if case.is_deffunction() {
+            for calls in [1, support::callables::CALLS] {
+                cases.push((
+                    format!("{}_{calls}", case.name),
+                    case.source(calls),
+                    case.expected(calls),
+                ));
+            }
+        }
+    }
+    let mut group = c.benchmark_group("eval_restore");
+    for (name, source, expected) in cases {
+        group.bench_function(format!("only/{name}"), |b| {
+            let bytes = expression_snapshot(&source, expected);
+            b.iter(|| Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap());
+        });
+        group.bench_function(format!("run/{name}"), |b| {
+            let bytes = expression_snapshot(&source, expected);
+            b.iter(|| {
+                let mut engine = Engine::deserialize(&bytes, SerializationFormat::Cbor).unwrap();
+                engine.run(RunLimit::Unlimited).unwrap()
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_serde_small,
     bench_serde_medium,
     bench_serde_large,
+    bench_expression_restore,
 );
 criterion_main!(benches);

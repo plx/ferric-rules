@@ -1,8 +1,6 @@
 use super::Step::{Eval, Load, Reset, Run};
-use super::{candidate, compare, tree, Datum, EngineConfig, Outcome};
+use super::{transcript, Datum, EngineConfig, Outcome, INCREMENT};
 use crate::{HaltReason, RunLimit::Unlimited};
-
-const INCREMENT: &str = "(deffunction increment (?x) (+ ?x 1))";
 
 #[test]
 fn numeric_arguments_and_results_keep_their_order_and_type() {
@@ -28,13 +26,7 @@ fn numeric_arguments_and_results_keep_their_order_and_type() {
         Eval("(increment (increment 2))"),
         Eval("(funcall increment 41)"),
     ];
-    let log = compare(
-        EngineConfig::utf8(),
-        &steps,
-        tree,
-        candidate,
-        &[0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1],
-    );
+    let log = transcript(EngineConfig::utf8(), &steps);
     assert_eq!(log[3].outcome, Outcome::Returned(Datum::Integer(9)));
     assert_eq!(log[4].outcome, Outcome::Returned(Datum::Integer(i64::MAX)));
     for entry in &log[5..=6] {
@@ -51,6 +43,14 @@ fn numeric_arguments_and_results_keep_their_order_and_type() {
             Outcome::Returned(Datum::Float(value.to_bits()))
         );
     }
+    assert_eq!(
+        log[10].outcome,
+        Outcome::Returned(Datum::Fields(vec![
+            Datum::Symbol("a".into()),
+            Datum::Symbol("b".into())
+        ]))
+    );
+    assert_eq!(log[12].outcome, Outcome::Returned(Datum::Integer(4)));
     assert_eq!(log[13].outcome, Outcome::Returned(Datum::Integer(42)));
 }
 
@@ -69,13 +69,7 @@ fn errors_check_each_operand_before_the_next_one() {
         Eval("(several bad)"),
         Eval("(several 0)"),
     ];
-    let log = compare(
-        EngineConfig::utf8(),
-        &steps,
-        tree,
-        candidate,
-        &[0, 0, 1, 1, 1, 1, 1],
-    );
+    let log = transcript(EngineConfig::utf8(), &steps);
     for (index, column) in [(2, 3), (3, 9)] {
         let Outcome::Failed(message) = &log[index].outcome else {
             panic!("expected type error")
@@ -92,8 +86,8 @@ fn errors_check_each_operand_before_the_next_one() {
 }
 
 #[test]
-fn unsupported_units_stay_whole_and_errors_preserve_earlier_actions() {
-    let log = compare(
+fn an_error_preserves_the_callers_earlier_actions() {
+    let log = transcript(
         EngineConfig::utf8(),
         &[
             Load(INCREMENT),
@@ -108,8 +102,9 @@ fn unsupported_units_stay_whole_and_errors_preserve_earlier_actions() {
             Reset,
             Run(Unlimited),
         ],
-        tree, candidate, &[0,0,0,0,0,1,0,0,1],
     );
+    assert_eq!(log[3].outcome, Outcome::Returned(Datum::Integer(6)));
+    assert_eq!(log[4].outcome, Outcome::Returned(Datum::Integer(3)));
     assert_eq!(log[3].output.get_output("t"), Some("seen"));
     assert_eq!(log[5].output.get_output("t"), Some("seenbefore"));
     for step in [&log[5], &log[8]] {
@@ -125,7 +120,7 @@ fn recursive_callers_share_the_same_depth_limits() {
         Load("(deffunction down (?n) (if (> ?n 0) then (down (- ?n 1)) else (increment 41)))");
     let mut config = EngineConfig::utf8();
     config.max_call_depth = 3;
-    let log = compare(
+    let log = transcript(
         config,
         &[
             Load(INCREMENT),
@@ -135,9 +130,6 @@ fn recursive_callers_share_the_same_depth_limits() {
             Eval("(down 2)"),
             Eval("(down 1)"),
         ],
-        tree,
-        candidate,
-        &[0, 0, 0, 1, 0, 1],
     );
     assert_eq!(log[3].outcome, Outcome::Returned(Datum::Integer(42)));
     assert!(matches!(&log[4].outcome, Outcome::Failed(s) if s.contains("RecursionLimit")));
@@ -145,7 +137,7 @@ fn recursive_callers_share_the_same_depth_limits() {
     config.max_call_depth = 32;
     // Thirty down/if pairs, one outer addition, increment, + and its leaf
     // reach exactly 64. An extra enclosing addition leaves only one frame.
-    let log = compare(
+    let log = transcript(
         config,
         &[
             Load(INCREMENT),
@@ -155,47 +147,17 @@ fn recursive_callers_share_the_same_depth_limits() {
             Eval("(+ 0 (+ 0 (down 29)))"),
             Eval("(increment 1)"),
         ],
-        tree,
-        candidate,
-        &[0, 0, 0, 1, 0, 1],
     );
     assert_eq!(log[3].outcome, Outcome::Returned(Datum::Integer(42)));
     assert!(matches!(&log[4].outcome, Outcome::Failed(s) if s.contains("ExpressionNestingLimit")));
 }
 
-#[test]
-fn every_call_in_the_benchmark_enters_the_program() {
-    let source = "(deftemplate result (slot val))
-       (deffunction increment (?x) (+ ?x 1))
-       (defrule total => (bind ?sum 0)
-         (loop-for-count (?i 1 1000) (bind ?sum (+ ?sum (increment ?i))))
-         (assert (result (val ?sum))))";
-    let log = compare(
-        EngineConfig::utf8(),
-        &[
-            Load(source),
-            Reset,
-            Run(Unlimited),
-            Run(Unlimited),
-            Reset,
-            Run(Unlimited),
-        ],
-        tree,
-        candidate,
-        &[0, 0, 1000, 0, 0, 1000],
-    );
-    for entry in [&log[2], &log[5]] {
-        assert_eq!(entry.outcome, Outcome::Ran(1, HaltReason::AgendaEmpty));
-        assert_eq!(entry.facts.last().unwrap().3, [Datum::Integer(501_500)]);
-    }
-}
-
 #[cfg(feature = "serde")]
 #[test]
-fn restore_and_redefinition_derive_code_from_the_active_definition() {
+fn restore_and_redefinition_select_the_active_function() {
     for &format in crate::SerializationFormat::ALL {
         let restore = super::Step::Restore(format);
-        let log = compare(
+        let log = transcript(
             EngineConfig::utf8(),
             &[
                 Load(INCREMENT),
@@ -207,9 +169,6 @@ fn restore_and_redefinition_derive_code_from_the_active_definition() {
                 Load("(deffunction increment (?x) (+ ?x 4))"),
                 Eval("(increment 1)"),
             ],
-            tree,
-            candidate,
-            &[0, 0, 0, 1, 0, 1, 0, 1],
         );
         assert_eq!(log[3].outcome, Outcome::Returned(Datum::Integer(2)));
         assert_eq!(log[5].outcome, log[3].outcome);
