@@ -286,6 +286,15 @@ cold beta membership construction, traversal, and removal, covering both sides
 of the inline promotion threshold and larger-set controls. Untimed oracles check
 duplicates, remove/reinsert order, and complete reclamation.
 
+### Reading an earlier binding
+
+`storage_indices_bench` includes `token_parent_walk/{one_3,two_9,two_21,five_21,sparse_21}`.
+It builds 512 chains level by level. The first word names the number of bound
+values per level and the number gives the depth. The sparse case keeps two
+values per level and removes 15 of every 16 chains before timing. Each iteration
+reads the last field of the root from every surviving leaf. Untimed checks
+verify those values, the complete fact order, live counts and reverse indexes.
+
 ### Cascade traversal stacks
 
 `storage_indices_bench` includes `token_cascade_stack/{chain_32,fanout_4,fanout_32}`.

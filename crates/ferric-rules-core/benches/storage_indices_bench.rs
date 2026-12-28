@@ -596,6 +596,70 @@ fn bench_fact_base_template_index_cycle(c: &mut Criterion) {
     });
 }
 
+/// Insert each level across many independent chains, as layers of a join
+/// arrive. Keep a sparse control with most chains retracted. Only lookup of
+/// the first condition from each surviving leaf is timed.
+fn bench_token_parent_walk(c: &mut Criterion) {
+    use ferric_rules_core::{binding::ValueRef, BoundField};
+
+    const KEYS: usize = 512;
+    let mut group = c.benchmark_group("token_parent_walk");
+    for (name, depth, width, stride) in [
+        ("one_3", 3, 1, 1),
+        ("two_9", 9, 2, 1),
+        ("two_21", 21, 2, 1),
+        ("five_21", 21, 5, 1),
+        ("sparse_21", 21, 2, 16),
+    ] {
+        group.bench_function(name, |b| {
+            let mut store = TokenStore::new();
+            let facts = fact_ids(KEYS * depth);
+            let mut roots = Vec::with_capacity(KEYS);
+            let mut leaves = vec![None; KEYS];
+            for level in 0..depth {
+                for (key, parent) in leaves.iter_mut().enumerate() {
+                    let row = level * KEYS + key;
+                    let values = (0..width)
+                        .map(|place| Some(ValueRef::new(Value::Integer((row * width + place) as i64))))
+                        .collect();
+                    let id = store.insert(Token {
+                        fact: Some(facts[row]),
+                        values,
+                        parent: *parent,
+                        owner_node: NodeId(level as u32),
+                    });
+                    if level == 0 {
+                        roots.push(id);
+                    }
+                    *parent = Some(id);
+                }
+            }
+            for (key, root) in roots.into_iter().enumerate() {
+                if key % stride != 0 {
+                    assert_eq!(store.remove_cascade(root).len(), depth);
+                }
+            }
+            let field = BoundField { node: NodeId(0), index: (width - 1) as u32 };
+            let live: Vec<_> = leaves.into_iter().step_by(stride).map(Option::unwrap).collect();
+            assert_eq!(live.len(), KEYS / stride);
+            assert_eq!(store.len(), live.len() * depth);
+            for (i, &leaf) in live.iter().enumerate() {
+                let key = i * stride;
+                let expected = (key * width + width - 1) as i64;
+                assert!(matches!(&**store.value(leaf, field).unwrap(), Value::Integer(n) if *n == expected));
+                assert!(store.collect_all_facts(leaf).iter().eq(facts.iter().skip(key).step_by(KEYS)));
+            }
+            store.validate_consistency().unwrap();
+            b.iter(|| {
+                for &leaf in &live {
+                    black_box(store.value(leaf, field));
+                }
+            });
+        });
+    }
+    group.finish();
+}
+
 fn bench_token_store_reverse_index_cycle(c: &mut Criterion) {
     let fact_pool = fact_ids(256);
 
@@ -1278,6 +1342,7 @@ criterion_group!(
     bench_fact_base_relation_index_cycle,
     bench_fact_base_relation_symbol_index_cycle,
     bench_fact_base_template_index_cycle,
+    bench_token_parent_walk,
     bench_token_store_reverse_index_cycle,
     bench_token_fanout_delete,
     bench_token_cascade_stack,
