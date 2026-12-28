@@ -26,7 +26,7 @@ use crate::functions::{
     ActiveCallable, CallableEntry, GenericFunction, ParameterLayout, RegisteredMethod, UserFunction,
 };
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
-use crate::query_cursor::SelectedFact;
+use crate::query_cursor::{ActionQueryCursor, QueryVisit, SelectedFact};
 use crate::sequence_expansion::{is_expansion, Operand, Sequence, SequenceExpansion};
 use crate::tracing_support::ferric_event;
 #[cfg(feature = "tracing")]
@@ -1624,7 +1624,7 @@ fn eval_expanded_query(
             .query_target_module(expression, ctx.current_module);
         ctx.engine.retain_query_targets(&value, module, span)
     })?;
-    let mut cursor = crate::query_cursor::ActionQueryCursor::new(resolved, ctx.engine)?;
+    let mut cursor = ActionQueryCursor::new(resolved, ctx.engine)?;
     let mut frame = QueryFrame::new(ctx, members)?;
     let names = members.iter().map(|member| member.variable.as_str());
     // From here on the targets are held in use, so that `clear` cannot discard
@@ -1637,13 +1637,21 @@ fn eval_expanded_query(
     result
 }
 
-/// A read-only result query can compare the same two operands many times.
-/// Resolve its slot positions after the first successful evaluation. That
-/// evaluation also checks expression depth and the current lexical bindings.
+#[cfg(test)]
+mod query_comparison_tests;
+
+/// Evidence for a pure numeric predicate on a resolved result query. The
+/// first successful evaluation checks depth and lexical bindings. The only
+/// operations admitted here are built-in comparisons, reads of stable
+/// numbers and direct member slots. No calls or globals can change the
+/// bindings, the selected facts or the working memory between visits.
 struct QueryComparison {
     op: NumericComparison,
     left: QueryOperand,
     right: QueryOperand,
+    /// Present only when the outer member is the entire dependency set
+    /// and there is an inner loop. Valid until the cursor moves the outer.
+    outer_result: Option<bool>,
 }
 
 enum QueryOperand {
@@ -1656,10 +1664,18 @@ enum QueryOperand {
 }
 
 impl QueryOperand {
+    fn member(&self) -> Option<usize> {
+        match self {
+            Self::Constant(_) => None,
+            Self::Slot { member, .. } => Some(*member),
+        }
+    }
+
     fn prepare(
         ctx: &mut EvalContext<'_>,
         members: &[(&str, VarId)],
         expr: &RuntimeExpr,
+        cursor: &ActionQueryCursor,
     ) -> Option<Self> {
         match expr {
             RuntimeExpr::Literal(value) => Some(Self::Constant(as_numeric(value, "", None).ok()?)),
@@ -1681,6 +1697,11 @@ impl QueryOperand {
                     return None;
                 };
                 let template = fact.template_id;
+                // Dynamic targets have already run. Check every retained
+                // alternative before relying on the observed layout.
+                if !cursor.has_only_template(member, template) {
+                    return None;
+                }
                 let slot = ctx.engine.symbol_table.resolve_symbol_str(*slot)?;
                 let index = *ctx
                     .engine
@@ -1706,8 +1727,8 @@ impl QueryOperand {
                 template,
                 index,
             } => {
-                // The cursor just selected these live facts. An alternative
-                // target may have a completely different slot layout.
+                // Layout alone does not establish that a new fact has a
+                // number here. A failed guard needs the real diagnostic.
                 let Fact::Template(fact) = candidate.get(*member)?.live(engine)? else {
                     return None;
                 };
@@ -1725,6 +1746,8 @@ impl QueryComparison {
         ctx: &mut EvalContext<'_>,
         members: &[(&str, VarId)],
         expr: &RuntimeExpr,
+        cursor: &ActionQueryCursor,
+        first_result: bool,
     ) -> Option<Self> {
         let RuntimeExpr::Call { name, args, .. } = expr else {
             return None;
@@ -1741,17 +1764,33 @@ impl QueryComparison {
             "!=" | "<>" => NumericComparison::NotEqual,
             _ => return None,
         };
+        let left = QueryOperand::prepare(ctx, members, left, cursor)?;
+        let right = QueryOperand::prepare(ctx, members, right, cursor)?;
+        let last_dependency = left.member().max(right.member());
+        let outer_result =
+            (members.len() > 1 && last_dependency == Some(0)).then_some(first_result);
         Some(Self {
             op,
-            left: QueryOperand::prepare(ctx, members, left)?,
-            right: QueryOperand::prepare(ctx, members, right)?,
+            left,
+            right,
+            outer_result,
         })
     }
 
-    fn matches(&self, engine: &mut crate::Engine, candidate: &[SelectedFact]) -> Option<bool> {
-        let left = self.left.read(engine, candidate)?;
-        let right = self.right.read(engine, candidate)?;
+    fn matches(&mut self, engine: &mut crate::Engine, visit: &QueryVisit<'_>) -> Option<bool> {
+        if !visit.starts_outer {
+            if let Some(result) = self.outer_result {
+                return Some(result);
+            }
+        }
+        let left = self.left.read(engine, visit.facts)?;
+        let right = self.right.read(engine, visit.facts)?;
+        #[cfg(test)]
+        query_comparison_tests::record_comparison();
         let result = self.op.matches(&left, &right);
+        if let Some(previous) = &mut self.outer_result {
+            *previous = result;
+        }
         // Preserve symbol interning order, even for the first TRUE result.
         clips_bool(
             result,
@@ -1767,7 +1806,7 @@ impl QueryComparison {
 fn run_fact_query(
     ctx: &mut EvalContext<'_>,
     name: &str,
-    cursor: &mut crate::query_cursor::ActionQueryCursor,
+    cursor: &mut ActionQueryCursor,
     frame: &mut QueryFrame<'_>,
     predicate: &RuntimeExpr,
     body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
@@ -1780,25 +1819,30 @@ fn run_fact_query(
         ctx.engine.config.string_encoding,
     );
     let mut comparison: Option<QueryComparison> = None;
-    while let Some(candidate) = cursor.advance(ctx.engine, name)? {
+    while let Some(visit) = cursor.advance(ctx.engine, name)? {
         let matches = if let Some(result) = comparison
-            .as_ref()
-            .and_then(|cmp| cmp.matches(ctx.engine, candidate))
+            .as_mut()
+            .and_then(|cmp| cmp.matches(ctx.engine, &visit))
         {
             result
         } else {
             // Keep tracing, action bodies, mixed types and errors on the
             // normal path. The cursor still accounts for every prefix.
+            comparison = None;
             let prepare = !cfg!(feature = "tracing")
                 && frame.selected.is_empty()
                 && matches!(name, "any-factp" | "find-fact" | "find-all-facts");
             frame.select(cursor.addresses());
             frame.evaluate(ctx, |ctx| {
+                #[cfg(test)]
+                query_comparison_tests::record_evaluation();
                 let value = eval_inner(ctx, predicate)?;
+                let result = is_truthy(&value, &ctx.engine.symbol_table);
                 if prepare {
-                    comparison = QueryComparison::prepare(ctx, &frame.members, predicate);
+                    comparison =
+                        QueryComparison::prepare(ctx, &frame.members, predicate, cursor, result);
                 }
-                Ok(is_truthy(&value, &ctx.engine.symbol_table))
+                Ok(result)
             })?
         };
         if is_halted(ctx) {

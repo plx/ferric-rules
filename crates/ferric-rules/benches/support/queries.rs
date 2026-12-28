@@ -1,5 +1,20 @@
 use std::fmt::Write as _;
 
+/// The predicate depends on the outer member alone. Both members still
+/// contribute one address per matching tuple.
+pub fn outer_product() -> String {
+    let mut source =
+        String::from("(deftemplate p (slot v)) (deftemplate q (slot v)) (deffacts rows\n");
+    for i in 0..100 {
+        writeln!(source, "(p (v {i})) (q (v {i}))").unwrap();
+    }
+    source.push_str(
+        ")\n(deffunction query (?limit)
+             (find-all-facts ((?x p) (?y q)) (< ?x:v ?limit)))",
+    );
+    source
+}
+
 pub fn product(n: usize) -> String {
     let mut source =
         String::from("(deftemplate p (slot v))\n(deftemplate q (slot v))\n(deffacts seed\n");
