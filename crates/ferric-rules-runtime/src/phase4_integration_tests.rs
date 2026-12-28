@@ -3601,6 +3601,94 @@ fn delayed_do_for_all_facts_retracts_each_selected_fact_once() {
 }
 
 #[test]
+fn numeric_query_rejects_without_losing_a_later_tuple_or_its_budget() {
+    let source = r"
+        (deftemplate a (slot k))
+        (deftemplate b (slot k) (slot tag))
+        (deffacts seed (a (k 0)) (a (k 2))
+                       (b (k 1)) (b (k 2) (tag x)) (b (k 2.0) (tag y)))
+        (defrule scan =>
+          (printout t (find-all-facts ((?x a) (?y b)) (= ?x:k ?y:k)) crlf))";
+    // Two outer visits and three inner visits per outer fact. The first
+    // match needs both addresses after the first four tuples failed.
+    let (engine, run) = run_with_action_loop_budget(source, 8);
+    assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+    assert_eq!(
+        engine.get_output("t"),
+        Some("(<Fact-2> <Fact-4> <Fact-2> <Fact-5>)\n")
+    );
+    assert!(engine.action_diagnostics().is_empty());
+    let (engine, run) = run_with_action_loop_budget(source, 7);
+    assert_eq!(run.halt_reason, crate::HaltReason::ActionError);
+    assert_action_iteration_limit(&engine, "find-all-facts", 7);
+}
+
+#[test]
+fn numeric_query_nested_calls_stop_at_first_or_last_hit_and_return_empty_on_miss() {
+    let source = r#"
+        (deftemplate row (slot id))
+        (deffacts seed (row (id 2)) (row (id 1)) (row (id 3)))
+        (deffunction lookup (?id) (find-fact ((?r row)) (= ?r:id ?id)))
+        (defrule scan =>
+          (do-for-all-facts ((?r row)) TRUE
+            (printout t ?r ":" (lookup (+ 1 ?r:id)) ":" ?r crlf)))"#;
+    // Outer visits plus inner visits to the last, first and absent facts.
+    let (engine, run) = run_with_action_loop_budget(source, 10);
+    assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+    assert_eq!(
+        engine.get_output("t"),
+        Some("<Fact-1>:(<Fact-3>):<Fact-1>\n<Fact-2>:(<Fact-1>):<Fact-2>\n<Fact-3>:():<Fact-3>\n")
+    );
+    assert!(engine.action_diagnostics().is_empty());
+}
+
+#[test]
+fn numeric_query_result_keeps_identity_after_reuse_and_reset() {
+    let mut engine = new_utf8_engine();
+    load_ok(
+        &mut engine,
+        "(deftemplate row (slot id)) (deffacts seed (row (id 1)) (row (id 2)))",
+    );
+    engine.reset().unwrap();
+    let query = "(nth$ 1 (find-fact ((?r row)) (= ?r:id 2)))";
+    let crate::Value::FactAddress(old) = engine.eval_str(query).unwrap() else {
+        panic!()
+    };
+    let handle = engine
+        .facts()
+        .unwrap()
+        .map(|(id, _)| id)
+        .find(|id| engine.public_fact_index(*id) == Some(2))
+        .unwrap();
+    engine.retract(handle).unwrap();
+    engine.eval_str("(assert (row (id 2)))").unwrap();
+    let crate::Value::FactAddress(replacement) = engine.eval_str(query).unwrap() else {
+        panic!()
+    };
+    assert_eq!(old.public_index(), Some(2));
+    assert_eq!(replacement.public_index(), Some(3));
+    assert_ne!(old, replacement);
+    assert!(engine.get_fact(handle).unwrap().is_none());
+    assert!(
+        crate::fact_address::live_fact_id(&engine.fact_base, engine.fact_epoch, &old).is_none()
+    );
+    engine.reset().unwrap();
+    let crate::Value::FactAddress(after_reset) = engine.eval_str(query).unwrap() else {
+        panic!()
+    };
+    assert_eq!(old.public_index(), after_reset.public_index());
+    assert_ne!(old.epoch(), after_reset.epoch());
+    assert_ne!(old, after_reset);
+    assert!(
+        crate::fact_address::live_fact_id(&engine.fact_base, engine.fact_epoch, &old).is_none()
+    );
+    assert!(
+        crate::fact_address::live_fact_id(&engine.fact_base, engine.fact_epoch, &after_reset)
+            .is_some()
+    );
+}
+
+#[test]
 fn numeric_query_keeps_order_across_templates_and_compares_mixed_numbers() {
     let (engine, run) = run_with_action_loop_budget(
         r#"(deftemplate row (slot id))
