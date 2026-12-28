@@ -23,7 +23,7 @@ use ferric_rules_core::{Fact, FactAddress, FactBase, FactId, StringEncoding};
 
 use crate::config::EngineConfig;
 use crate::functions::{
-    ActiveCallable, CallableEntry, GenericFunction, RegisteredMethod, UserFunction,
+    ActiveCallable, CallableEntry, GenericFunction, ParameterLayout, RegisteredMethod, UserFunction,
 };
 use crate::qualified_name::{parse_qualified_name, QualifiedName};
 use crate::query_cursor::SelectedFact;
@@ -2155,8 +2155,12 @@ fn dispatch_user_function_inner(
         });
     }
 
-    // Evaluate all arguments in the caller's context.
-    let arg_values = eval_args(ctx, args)?;
+    // Evaluate in the caller before resolving any parameter names. Keep
+    // short argument lists inline, with separate storage for recursive calls.
+    let mut arg_values = smallvec::SmallVec::<[Value; 2]>::with_capacity(args.len());
+    for arg in args {
+        arg_values.push(eval_inner(ctx, arg)?);
+    }
 
     // Check arity.
     let required = func.parameters.len();
@@ -2178,19 +2182,12 @@ fn dispatch_user_function_inner(
         });
     }
 
-    // Build a fresh binding frame for the function call.
-    let (fn_var_map, fn_bindings) = bind_callable_arguments(
-        ctx,
-        &func.name,
-        &func.parameters,
-        func.wildcard_parameter.as_deref(),
-        &arg_values,
-        span_ref,
-    )?;
+    let layout = func.parameter_layout(ctx.engine, span_ref)?;
+    let fn_bindings = bind_callable_arguments(layout, &arg_values);
     // Execute in the function's definition module so visibility is checked from
     // the function's definition site.
     let body = func.translated_body(ctx.engine)?;
-    execute_callable_body(ctx, &fn_var_map, &fn_bindings, body, fn_module, None)
+    execute_callable_body(ctx, &layout.variables, &fn_bindings, body, fn_module, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -2431,7 +2428,7 @@ fn method_may_apply(method: &RegisteredMethod, arg_values: &[Value]) -> bool {
 
 struct SelectedMethod {
     index: usize,
-    var_map: VarMap,
+    layout: Arc<ParameterLayout>,
     bindings: BindingSet,
 }
 
@@ -2479,7 +2476,7 @@ fn method_applies(
     ctx: &mut EvalContext<'_>,
     chain: &MethodChain,
     method: &CallableEntry<RegisteredMethod>,
-    bound: &mut Option<(VarMap, BindingSet)>,
+    bound: &mut Option<(Arc<ParameterLayout>, BindingSet)>,
     span: Option<&SourceSpan>,
 ) -> Result<bool, EvalError> {
     let fixed_count = method.parameters.len();
@@ -2498,18 +2495,24 @@ fn method_applies(
         let Some(query) = method.translated_query(i, ctx.engine)? else {
             continue;
         };
-        let (var_map, bindings) = match bound {
+        let (layout, bindings) = match bound {
             Some(bound) => bound,
-            None => bound.insert(bind_callable_arguments(
+            None => bound.insert(bind_method_arguments(
                 ctx,
                 &chain.generic.name,
-                &method.parameters,
-                method.wildcard_parameter.as_deref(),
+                method,
                 &chain.arg_values,
                 span,
             )?),
         };
-        if !method_query_matches(ctx, query, value, chain.generic_module, var_map, bindings)? {
+        if !method_query_matches(
+            ctx,
+            query,
+            value,
+            chain.generic_module,
+            &layout.variables,
+            bindings,
+        )? {
             return Ok(false);
         }
     }
@@ -2532,20 +2535,15 @@ fn select_method(
         if !method_applies(ctx, chain, method, &mut bound, span)? {
             continue;
         }
-        let (var_map, bindings) = match bound {
+        let (layout, bindings) = match bound {
             Some(bound) => bound,
-            None => bind_callable_arguments(
-                ctx,
-                &chain.generic.name,
-                &method.parameters,
-                method.wildcard_parameter.as_deref(),
-                &chain.arg_values,
-                span,
-            )?,
+            None => {
+                bind_method_arguments(ctx, &chain.generic.name, method, &chain.arg_values, span)?
+            }
         };
         return Ok(Some(SelectedMethod {
             index,
-            var_map,
+            layout,
             bindings,
         }));
     }
@@ -2642,7 +2640,7 @@ fn execute_selected_method(
     let body = method.translated_body(ctx.engine)?;
     execute_callable_body(
         ctx,
-        &selected.var_map,
+        &selected.layout.variables,
         &selected.bindings,
         body,
         chain.generic_module,
@@ -2870,23 +2868,16 @@ fn dispatch_specific_method(
         {
             return Err(no_applicable_method(&raw, &chain.arg_values, span));
         }
-        let (var_map, bindings) = match bound {
+        let (layout, bindings) = match bound {
             Some(bound) => bound,
-            None => bind_callable_arguments(
-                ctx,
-                &raw,
-                &method.parameters,
-                method.wildcard_parameter.as_deref(),
-                &chain.arg_values,
-                span.as_ref(),
-            )?,
+            None => bind_method_arguments(ctx, &raw, method, &chain.arg_values, span.as_ref())?,
         };
         invoke_control_method(
             ctx,
             chain,
             &SelectedMethod {
                 index: position,
-                var_map,
+                layout,
                 bindings,
             },
             span,
@@ -2894,84 +2885,36 @@ fn dispatch_specific_method(
     })
 }
 
-fn bind_callable_arguments(
+fn bind_method_arguments(
     ctx: &mut EvalContext<'_>,
-    callable_name: &str,
-    parameters: &[String],
-    wildcard_parameter: Option<&str>,
-    arg_values: &[Value],
+    name: &str,
+    method: &CallableEntry<RegisteredMethod>,
+    args: &[Value],
     span: Option<&SourceSpan>,
-) -> Result<(VarMap, BindingSet), EvalError> {
-    let mut var_map = VarMap::new();
-    let mut bindings = BindingSet::new();
-
-    for (param_name, value) in parameters.iter().zip(arg_values.iter()) {
-        bind_parameter(
-            ctx,
-            callable_name,
-            &mut var_map,
-            &mut bindings,
-            param_name,
-            value.clone(),
-            span,
-        )?;
-    }
-
-    if let Some(wildcard_name) = wildcard_parameter {
-        let mut extra_values = ferric_rules_core::Multifield::new();
-        for value in &arg_values[parameters.len()..] {
-            match value {
-                Value::Multifield(fields) => {
-                    for field in fields.iter() {
-                        extra_values.push(field.clone());
-                    }
-                }
-                value => extra_values.push(value.clone()),
-            }
-        }
-        bind_parameter(
-            ctx,
-            callable_name,
-            &mut var_map,
-            &mut bindings,
-            wildcard_name,
-            Value::Multifield(Box::new(extra_values)),
-            span,
-        )?;
-    }
-
-    Ok((var_map, bindings))
+) -> Result<(Arc<ParameterLayout>, BindingSet), EvalError> {
+    let layout = method.parameter_layout(ctx.engine, name, span)?;
+    Ok((Arc::clone(layout), bind_callable_arguments(layout, args)))
 }
 
-fn bind_parameter(
-    ctx: &mut EvalContext<'_>,
-    callable_name: &str,
-    var_map: &mut VarMap,
-    bindings: &mut BindingSet,
-    parameter_name: &str,
-    value: Value,
-    span: Option<&SourceSpan>,
-) -> Result<(), EvalError> {
-    let sym = ctx
-        .engine
-        .symbol_table
-        .intern_symbol(parameter_name, ctx.engine.config.string_encoding)
-        .map_err(|_| EvalError::TypeError {
-            function: callable_name.to_string(),
-            expected: "valid parameter name".to_string(),
-            actual: parameter_name.to_string(),
-            span: span.cloned(),
-        })?;
-    let var_id = var_map
-        .get_or_create(sym)
-        .map_err(|_| EvalError::TypeError {
-            function: callable_name.to_string(),
-            expected: "bindable variable".to_string(),
-            actual: parameter_name.to_string(),
-            span: span.cloned(),
-        })?;
-    bindings.set(var_id, ValueRef::new(value));
-    Ok(())
+/// The caller has checked arity. Method restrictions and the body read the
+/// same bindings, with a fresh set of local overrides in each scope.
+fn bind_callable_arguments(layout: &ParameterLayout, args: &[Value]) -> BindingSet {
+    let mut bindings = BindingSet::new();
+    for (&slot, value) in layout.fixed.iter().zip(args) {
+        bindings.set(slot, ValueRef::new(value.clone()));
+    }
+
+    if let Some(slot) = layout.wildcard {
+        let mut extra = Multifield::new();
+        for value in args.iter().skip(layout.fixed.len()) {
+            match value {
+                Value::Multifield(fields) => extra.extend(fields.iter().cloned()),
+                value => extra.push(value.clone()),
+            }
+        }
+        bindings.set(slot, ValueRef::new(Value::Multifield(Box::new(extra))));
+    }
+    bindings
 }
 
 // ---------------------------------------------------------------------------

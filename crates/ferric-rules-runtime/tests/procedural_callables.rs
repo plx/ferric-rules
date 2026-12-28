@@ -1,7 +1,8 @@
 //! Callable load validation supports forward declarations without publishing bad bodies.
 
+use ferric_rules_core::Value;
 use ferric_rules_runtime::evaluator::EvalError;
-use ferric_rules_runtime::{ActionError, Engine, EngineConfig, HaltReason, RunLimit};
+use ferric_rules_runtime::{ActionError, Engine, EngineConfig, EvalStrError, HaltReason, RunLimit};
 
 fn run_output(engine: &mut Engine, action: &str) -> String {
     engine
@@ -15,6 +16,66 @@ fn run_output(engine: &mut Engine, action: &str) -> String {
     assert_eq!(result.rules_fired, 1);
     assert!(engine.action_diagnostics().is_empty());
     engine.get_output("t").unwrap_or_default().to_string()
+}
+
+#[test]
+fn direct_and_dynamic_recursion_keep_their_own_parameter_values() {
+    let mut config = EngineConfig::utf8();
+    config.max_call_depth = 4;
+    let mut engine = Engine::new(config);
+    engine
+        .load_str(
+            "(deffunction descend (?n $?tail)
+            (bind ?saved ?n)
+            (bind ?n 99)
+            (bind ?n)
+            (if (= ?n 0) then (return (length$ ?tail)))
+            (+ (descend (- ?n 1) ?tail ?saved) ?n))",
+        )
+        .unwrap();
+    let mut diagnostics = Vec::new();
+    for target in ["descend", "funcall descend"] {
+        let call = |n| format!("({target} {n} (create$ 8 9))");
+        assert!(matches!(engine.eval_str(&call(3)), Ok(Value::Integer(11))));
+        let failure = engine.eval_str(&call(4)).unwrap_err();
+        assert!(matches!(
+            failure,
+            EvalStrError::Evaluation(EvalError::RecursionLimit { depth: 4, .. })
+        ));
+        diagnostics.push(failure.to_string());
+        assert!(matches!(engine.eval_str(&call(0)), Ok(Value::Integer(2))));
+    }
+    assert_eq!(diagnostics[0], diagnostics[1]);
+}
+
+#[test]
+fn parameter_order_belongs_to_the_definition_even_after_clear() {
+    let mut engine = Engine::new(EngineConfig::utf8());
+    engine
+        .load_str(
+            "(deffunction delta (?left ?right) (- ?left ?right))
+             (defmodule OTHER)
+             (deffunction delta (?right ?left) (- ?left ?right))",
+        )
+        .unwrap();
+    engine.eval_str("(set-current-module MAIN)").unwrap();
+    assert!(matches!(
+        engine.eval_str("(delta 5 3)"),
+        Ok(Value::Integer(2))
+    ));
+    engine.eval_str("(set-current-module OTHER)").unwrap();
+    assert!(matches!(
+        engine.eval_str("(funcall delta 5 3)"),
+        Ok(Value::Integer(-2))
+    ));
+    engine.clear();
+    engine
+        .load_str("(deffunction delta (?other ?z ?a ?b ?c) (- ?c ?other))")
+        .unwrap();
+    assert!(matches!(
+        engine.eval_str("(delta 8 7 6 5 4)"),
+        Ok(Value::Integer(-4))
+    ));
 }
 
 #[test]

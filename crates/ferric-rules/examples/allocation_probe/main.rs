@@ -147,7 +147,9 @@ fn main() {
         },
     );
     for case in callables::callable_cases() {
-        probe(case.name, &case.source(), 1, |engine| case.check(engine));
+        probe(case.name, &case.source(callables::CALLS), 1, |engine| {
+            case.check(engine, callables::CALLS);
+        });
     }
     probe(
         "churn_1000",

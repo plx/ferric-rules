@@ -2,7 +2,7 @@ mod support;
 
 use std::fmt::Write as FmtWrite;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use ferric_rules::runtime::{Engine, EngineConfig, RunLimit};
 use support::callables::{callable_cases, CALLS};
 
@@ -453,10 +453,26 @@ fn bench_control_frames(c: &mut Criterion) {
 fn bench_callables(c: &mut Criterion) {
     let mut group = c.benchmark_group("eval_callables");
     for case in callable_cases() {
-        let source = case.source();
+        // First call in a freshly loaded and reset engine. Include lazy
+        // translation and parameter setup, exclude load, reset and drop.
+        let first = case.source(1);
+        group.bench_function(format!("first/{}", case.name), |b| {
+            let mut engine = support::verify_source(&first, 1);
+            case.check(&engine, 1);
+            support::verify_reset_run(&mut engine, 1);
+            case.check(&engine, 1);
+            b.iter_batched_ref(
+                || support::phases::prepare(&first),
+                |engine| engine.run(RunLimit::Unlimited).unwrap(),
+                BatchSize::PerIteration,
+            );
+        });
+        let source = case.source(CALLS);
         group.bench_function(case.name, |b| {
             let mut engine = support::verify_source(&source, 1);
-            case.check(&engine);
+            case.check(&engine, CALLS);
+            support::verify_reset_run(&mut engine, 1);
+            case.check(&engine, CALLS);
             b.iter(|| {
                 engine.reset().unwrap();
                 engine.run(RunLimit::Unlimited).unwrap()

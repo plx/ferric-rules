@@ -87,23 +87,27 @@ pub fn callable_cases() -> [CallableCase; 5] {
 }
 
 impl CallableCase {
-    pub fn source(&self) -> String {
+    pub fn source(&self, calls: i64) -> String {
         format!(
             "(deftemplate result (slot val))
             {}
             (defrule total => (bind ?sum 0)
-              (loop-for-count (?i 1 {CALLS}) (bind ?sum (+ ?sum {})))
+              (loop-for-count (?i 1 {calls}) (bind ?sum (+ ?sum {})))
               (assert (result (val ?sum))))",
             self.definitions, self.call
         )
     }
 
-    pub fn check(&self, engine: &Engine) {
+    pub fn check(&self, engine: &Engine, calls: i64) {
+        assert!(engine.action_diagnostics().is_empty());
+        assert_eq!(engine.get_output("t").unwrap_or_default(), "");
+        assert_eq!(engine.agenda_len(), 0);
+        assert_eq!(engine.fact_count(), 1);
         let ids = super::template_ids(engine, "result");
         assert_eq!(ids.len(), 1);
         assert_eq!(
             super::integer(engine.get_fact_slot_by_name(ids[0], "val").unwrap()),
-            (1..=CALLS).map(self.model).sum::<i64>()
+            (1..=calls).map(self.model).sum::<i64>()
         );
     }
 }
