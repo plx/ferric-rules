@@ -158,6 +158,10 @@ methods, and a chain of five methods. The cost of a call should not depend on th
 size of the definition.
 
 `first/` measures execution of one call immediately after load and reset.
+`warm_one/` times the same rule after a previous execution and reset, both
+outside the measurement. Subtracting the latter from the former estimates
+the cost of all lazy setup on the first firing, including translation. Small
+differences can be lost in run-to-run variation.
 `load/` measures loading the 1,000-call source into a fresh engine.
 For the direct call and the long branch, `cold_one/` and `cold/` time a full
 lifecycle with one or 1,000 calls respectively. All windows use the same
