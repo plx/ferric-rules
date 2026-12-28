@@ -43,6 +43,9 @@ matches on opposite sides of the temporary table build.
 including the second call, changing facts, query batches and full cold
 cycles. It also runs the original scans, address results, churn and
 unqueried lifecycle controls.
+Use `audit-siblings` for the [request controls](README.md#manners_bench),
+Manners, conflict strategies and churn. Keep the [sibling diagnostics](README.md#sibling-matches-and-live-bytes)
+in a separate process from the paired measurements.
 
 The historical `audit-pilot` and `audit-decision` suites reproduce the
 [expression interpreter experiment](../docs/project-overview.md#expression-execution).

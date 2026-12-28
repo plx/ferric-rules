@@ -11,6 +11,7 @@ pub mod loops;
 pub mod manners;
 pub mod phases;
 pub mod queries;
+pub mod requests;
 
 use ferric_rules::core::{Fact, Value};
 use ferric_rules::runtime::{Engine, EngineConfig, FactHandle as FactId, HaltReason, RunLimit};

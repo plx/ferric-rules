@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 
+use ferric_rules::core::ConflictResolutionStrategy;
 use ferric_rules::runtime::Engine;
 
 /// Simplified Manners seating benchmark.
@@ -49,6 +50,12 @@ pub fn check(engine: &Engine, n_guests: usize) {
         (1..=i64::try_from(n_guests).unwrap()).collect::<Vec<_>>()
     );
     let guest_order = seating.values().copied().collect::<Vec<_>>();
+    // In this input the next oldest (breadth) or newest remaining guest
+    // always has a different hobby, so the entire sequence is determined.
+    let breadth = engine.rete().agenda.strategy() == ConflictResolutionStrategy::Breadth;
+    for (i, &guest) in guest_order.iter().enumerate() {
+        assert_eq!(guest, if breadth { i } else { n_guests - 1 - i });
+    }
     for pair in guest_order.windows(2) {
         assert_ne!(
             HOBBIES[pair[0] % HOBBIES.len()],

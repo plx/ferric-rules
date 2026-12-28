@@ -111,20 +111,8 @@ fn bench_manners_128(c: &mut Criterion) {
             let mut oracle = make_engine();
             oracle.load_str(&source).unwrap();
             support::verify_reset_run(&mut oracle, 128);
+            assert_eq!(oracle.rete().agenda.strategy(), strategy);
             support::manners::check(&oracle, 128);
-            // Adjacent guests have different hobbies. The first seat goes
-            // to the oldest guest for breadth and the newest otherwise.
-            // The same choice remains available at every subsequent seat.
-            for id in support::template_ids(&oracle, "seating") {
-                let seat = support::integer(oracle.get_fact_slot_by_name(id, "seat").unwrap());
-                let guest = oracle.get_fact_slot_by_name(id, "guest").unwrap();
-                let expected = if strategy == Breadth {
-                    seat - 1
-                } else {
-                    128 - seat
-                };
-                assert_eq!(support::symbol(&oracle, guest), format!("g{expected}"));
-            }
             assert!(oracle.action_diagnostics().is_empty());
             drop(oracle);
             b.iter(|| {
@@ -183,8 +171,40 @@ fn bench_manners_8_run_only(c: &mut Criterion) {
     });
 }
 
+fn bench_requests(c: &mut Criterion) {
+    use support::requests::Requests::{Separate, Shared};
+    use ConflictResolutionStrategy::{Breadth, Depth};
+
+    let mut group = c.benchmark_group("requests");
+    for requests in [Separate, Shared] {
+        for n in [32, 64, 128] {
+            let source = requests.source(n);
+            for strategy in [Depth, Breadth] {
+                group.bench_function(format!("{requests:?}/{strategy:?}/{n}"), |b| {
+                    let create = || Engine::new(EngineConfig::utf8().with_strategy(strategy));
+                    let mut oracle = create();
+                    oracle.load_str(&source).unwrap();
+                    for _ in 0..2 {
+                        support::verify_reset_run(&mut oracle, n);
+                        requests.check(&oracle, n, strategy);
+                    }
+                    drop(oracle);
+                    b.iter(|| {
+                        let mut engine = create();
+                        engine.load_str(&source).unwrap();
+                        engine.reset().unwrap();
+                        engine.run(RunLimit::Unlimited).unwrap()
+                    });
+                });
+            }
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
+    bench_requests,
     bench_manners_8,
     bench_manners_16,
     bench_manners_32,
