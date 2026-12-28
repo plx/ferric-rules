@@ -36,6 +36,37 @@ its oracle as well as its measurement. Snapshot checks require `--features serde
 Use `--test` results only as correctness evidence. Measurements and comparisons
 come from release-profile `cargo bench` and Criterion's actual median estimates.
 
+## Allocation and agenda diagnostics
+
+Run the probe as a separate process, outside Criterion. Add `-- --steps` to
+include every observed agenda length on standard error.
+
+```sh
+cargo run --quiet -p ferric-rules --release --features serde --example allocation_probe
+```
+
+The example alone installs a counting allocator. Its tab-separated standard
+output lists requests for allocation, zeroed allocation and reallocation,
+their total and the sum of requested bytes on the calling thread. A reallocation
+counts its entire new size. These values describe requests. They cannot tell
+you the live or peak memory footprint, physical bytes copied or elapsed time.
+Compare the same workload, compiler, target and features across fresh processes.
+
+- `load` loads generated source into a fresh engine. `run` executes after its
+  first reset. `reset` clears that completed state and reasserts the inputs.
+  `run_after_reset` executes the same program again on the same engine.
+- `traverse_10k` measures the first and second host calls on unchanged facts.
+- Engine creation, source generation, checking answers and printing reports
+  take place outside the counters. At startup a known allocation between two
+  no-op samples checks that the counter works and clears between phases.
+
+The agenda report on standard error comes from a separate engine. It records
+`agenda_len()` before each single firing and checks the ordered facts with
+public indices, output, firing count, diagnostics and completion against the
+uninterrupted run. An activation that waits for five firings can contribute
+five to the sum. Use this measure to understand the sizes of agendas that
+the engine encounters. It cannot count distinct insertions.
+
 ## Benchmark inventory
 
 ### engine_bench
