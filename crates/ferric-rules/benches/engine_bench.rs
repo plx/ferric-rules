@@ -2,8 +2,9 @@ mod support;
 
 use std::fmt::Write as FmtWrite;
 
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
 use ferric_rules::runtime::{Engine, EngineConfig, RunLimit};
+use support::phases;
 
 // ---------------------------------------------------------------------------
 // Lifecycle benchmarks
@@ -203,20 +204,35 @@ fn bench_compile_only(c: &mut Criterion) {
 /// The same source and execution path supply the oracle and measured work.
 fn bench_lifecycle_sizes(c: &mut Criterion) {
     for n_items in [100, 1_000] {
-        let mut source = String::from("(deffacts startup\n");
-        for i in 0..n_items {
-            writeln!(source, "(item {i})").unwrap();
-        }
-        source.push_str(")\n(defrule consume ?f <- (item ?i) => (retract ?f) (assert (done ?i)))");
-        let validate = |engine: &Engine| {
-            assert!(engine.find_facts("item").unwrap().is_empty());
-            assert_eq!(
-                support::ordered_integers(engine, "done"),
-                (0..i64::try_from(n_items).unwrap()).collect::<Vec<_>>()
+        let source = phases::consume_source(n_items);
+        c.bench_function(&format!("lifecycle_load_only_{n_items}"), |b| {
+            phases::check_lifecycle(&source, n_items);
+            b.iter_batched_ref(
+                || Engine::new(EngineConfig::utf8()),
+                |engine| engine.load_str(&source).unwrap(),
+                BatchSize::PerIteration,
             );
-        };
+        });
+        c.bench_function(&format!("lifecycle_reset_only_{n_items}"), |b| {
+            let mut previous = phases::completed(&source);
+            phases::check_consumed(&previous, n_items);
+            phases::check_cycles(&mut previous, n_items);
+            b.iter_batched_ref(
+                || phases::completed(&source),
+                |engine| engine.reset().unwrap(),
+                BatchSize::PerIteration,
+            );
+        });
+        c.bench_function(&format!("lifecycle_run_only_{n_items}"), |b| {
+            phases::check_lifecycle(&source, n_items);
+            b.iter_batched_ref(
+                || phases::prepare(&source),
+                |engine| engine.run(RunLimit::Unlimited).unwrap(),
+                BatchSize::PerIteration,
+            );
+        });
         c.bench_function(&format!("lifecycle_load_reset_run_{n_items}"), |b| {
-            validate(&support::verify_source(&source, n_items));
+            phases::check_lifecycle(&source, n_items);
             b.iter(|| {
                 let mut engine = Engine::new(EngineConfig::utf8());
                 engine.load_str(&source).unwrap();
@@ -227,10 +243,7 @@ fn bench_lifecycle_sizes(c: &mut Criterion) {
         let mut engine = Engine::new(EngineConfig::utf8());
         engine.load_str(&source).unwrap();
         c.bench_function(&format!("lifecycle_reset_run_{n_items}"), |b| {
-            for _ in 0..2 {
-                support::verify_reset_run(&mut engine, n_items);
-                validate(&engine);
-            }
+            phases::check_cycles(&mut engine, n_items);
             b.iter(|| {
                 engine.reset().unwrap();
                 engine.run(RunLimit::Unlimited).unwrap()

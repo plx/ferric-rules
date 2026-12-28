@@ -53,6 +53,21 @@ come from release-profile `cargo bench` and Criterion's actual median estimates.
 | `compile_template_rule` | Parser + loader only (template + rule, no execution) |
 | `lifecycle_load_reset_run_{100,1000}` | Load, reset, consume N facts and assert N results |
 | `lifecycle_reset_run_{100,1000}` | The same verified workload with compilation excluded |
+| `lifecycle_load_only_{100,1000}` | Load the same source into a fresh, empty engine |
+| `lifecycle_reset_only_{100,1000}` | Reset after one complete consume run |
+| `lifecycle_run_only_{100,1000}` | Run once from a freshly loaded and reset engine |
+
+The three isolated cases use one engine per iteration. Criterion prepares the
+engine before the clock starts and drops the engine and returned value after it
+stops. The reset sample includes clearing the previous results and activating
+all N inputs. The run sample includes retraction and assertion. Each case checks
+two complete reset/run cycles outside timing, including N firings, all `done`
+facts in descending input order, no surviving items, no action diagnostics and
+an empty follow-up run.
+
+The original full lifecycle includes engine creation and destruction. The
+combined reset/run case reuses a loaded engine across iterations. Measure
+those windows directly. Adding the isolated medians cannot reconstruct them.
 
 ### compile_bench
 
@@ -126,6 +141,16 @@ checked outside timing.
 every pair of two templates. `expression_query_*` calls result queries from a
 deffunction: `find_all_10k` selects 1% of 10,000 facts, `any_product_100x100`
 rejects every pair, and `find_all_wide_1k` scans facts with 100-field multislots.
+
+`expression_query_find_all_10k_first` and `expression_query_find_all_10k_repeat`
+both evaluate `(query 7)` through `Engine::eval_str`, including parsing the call
+and returning the integer count. The first case prepares a fresh loaded and
+reset engine outside each sample. The repeat case makes one untimed call and
+keeps the same 10,000 facts for all subsequent calls. Neither times engine
+destruction. Each call has a fresh return value, independent of rule refraction
+or a stored answer fact. Before timing, both cases check repeated counts of 100
+and an absent group with count zero across two resets. The original unsuffixed
+case still times one rule firing and assertion of an answer on a fresh reset.
 
 ### Comparability after correctness repairs
 
