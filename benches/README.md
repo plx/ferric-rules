@@ -146,7 +146,8 @@ The named loops under `eval_loop/eval_loop_*` include engine creation, load,
 reset, execution and drop. `eval_loop/reset_run_100000` reuses the loaded rule.
 The control frames time reset plus execution. The `cold/` cases repeat the
 nested and conditional inputs with the full lifecycle. Each checks the sum
-through two resets and verifies quiescence before timing.
+through two resets and verifies quiescence before timing. The allocation probe
+uses the same sources for the 100,000-step loop and all four control frames.
 
 ### Evaluator callables
 

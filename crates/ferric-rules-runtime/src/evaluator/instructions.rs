@@ -1,17 +1,21 @@
-//! Private experiment for whole deffunction bodies. Only a checked program
-//! can enter the dispatch loop. There is no bytecode decoder or saved program.
+//! Private experiment for whole deffunction bodies and counted RHS loops.
+//! Only a checked program can enter the dispatch loop. There is no bytecode
+//! decoder or saved program.
 
 use smallvec::SmallVec;
 
 use super::{
-    add_operands, as_numeric, boolean, is_truthy, mul_operands, sub_operands, BodyAction,
-    EvalContext, EvalError, NumericComparison, RuntimeExpr, SourceSpan, Value,
+    add_operands, as_numeric, boolean, is_truthy, mod_numeric, mul_operands, sub_operands,
+    BodyAction, EvalContext, EvalError, NumericComparison, RuntimeExpr, SourceSpan, Value,
     MAX_EXPRESSION_DEPTH,
 };
 
 const MAX_STEPS: usize = 4096;
 const MAX_SLOTS: usize = u64::BITS as usize;
 const MAX_STACK: usize = 16;
+type Slots = SmallVec<[Option<Value>; 2]>;
+
+pub(crate) mod counted;
 
 #[cfg(test)]
 mod tests;
@@ -35,7 +39,7 @@ pub(crate) fn measure_entries<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (f(), ENTRIES.get().unwrap())
 }
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     #[cfg(test)]
     return ENTRIES.get().is_some();
     #[cfg(not(test))]
@@ -47,6 +51,7 @@ enum Operation {
     Add,
     Subtract,
     Multiply,
+    Modulo,
     Compare(NumericComparison),
 }
 
@@ -57,6 +62,7 @@ impl Operation {
             "+" => Self::Add,
             "-" => Self::Subtract,
             "*" => Self::Multiply,
+            "mod" => Self::Modulo,
             ">" => Self::Compare(Greater),
             "<" => Self::Compare(Less),
             ">=" => Self::Compare(GreaterOrEqual),
@@ -73,6 +79,7 @@ impl Operation {
             Self::Add => "+",
             Self::Subtract => "-",
             Self::Multiply => "*",
+            Self::Modulo => "mod",
             Self::Compare(Greater) => ">",
             Self::Compare(Less) => "<",
             Self::Compare(GreaterOrEqual) => ">=",
@@ -106,6 +113,7 @@ impl Operation {
             (Self::Add, _, _) => add_operands(operands),
             (Self::Subtract, _, _) => sub_operands(operands),
             (Self::Multiply, _, _) => mul_operands(operands),
+            (Self::Modulo, _, _) => mod_numeric(numeric(left)?, numeric(right)?, Some(span)),
             (Self::Compare(relation), _, _) => Ok(boolean(
                 ctx,
                 relation.matches(&numeric(left)?, &numeric(right)?),
@@ -426,10 +434,18 @@ impl Program {
         #[cfg(test)]
         ENTRIES.set(Some(ENTRIES.get().unwrap() + 1));
 
+        self.evaluate(ctx, arguments, &mut Slots::new())
+    }
+
+    fn evaluate(
+        &self,
+        ctx: &mut EvalContext<'_>,
+        arguments: &[Value],
+        locals: &mut Slots,
+    ) -> Result<Value, EvalError> {
         let mut stack = SmallVec::<[Value; 4]>::new();
-        // Store only the overrides. A read of an untouched argument borrows
-        // its original value. The verifier excludes unassigned extra slots.
-        let mut locals = SmallVec::<[Option<Value>; 2]>::new();
+        // A read of an untouched argument borrows its original value. A
+        // counted loop supplies its complete frame in locals instead.
         let mut pc = 0;
         loop {
             let step = self.steps[pc];

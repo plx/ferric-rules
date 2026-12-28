@@ -13,6 +13,8 @@ use crate::{AgendaEntry, Engine, EngineConfig, ExternalAddress, HaltReason, RunL
 mod branches;
 mod cases;
 #[cfg(all(not(feature = "tracing"), not(kani)))]
+mod counted;
+#[cfg(all(not(feature = "tracing"), not(kani)))]
 mod numeric;
 
 #[cfg(all(not(feature = "tracing"), not(kani)))]

@@ -7,6 +7,7 @@
 
 pub mod callables;
 pub mod churn;
+pub mod loops;
 pub mod manners;
 pub mod phases;
 pub mod queries;
