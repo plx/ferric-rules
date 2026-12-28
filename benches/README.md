@@ -62,6 +62,9 @@ Compare the same workload, compiler, target and features across fresh processes.
   10,000 rows with N hits, for N = 0, 100, 5,000 and 10,000. The first
   returns a length and the second returns the addresses. Both include parsing
   the call. The result stays live through the end of each sample.
+- `equality_*` measures the first and repeated existential queries described
+  below. The probe adds a case that first matches on the second outer row
+  one row beyond the 4,096-row limit for the temporary map.
 - Engine creation is outside all other counters. Source generation, checking
   answers and printing reports are always outside. At startup a known allocation
   between two no-op samples checks that the counter works and clears between phases.
@@ -242,6 +245,19 @@ warmup call. The address controls return the empty and full multifields.
 The first-call and cold cases count every row. The cold case also includes
 engine creation, load, reset and destruction. The untimed checks compare
 every count and ordered address before and after reset.
+
+`query_equality` asks whether any two integers from two templates are equal.
+The disjoint cases put 4, 8, 16, 25, 100, 400 or 800 facts on each side.
+Matching cases replace one inner key so just the first, second or last
+tuple matches. At 8, 100, 400 and 4,096 rows the `row_end` and `second_outer`
+cases match on the last tuple of the first row and the first tuple of
+the second row. The latter includes building a table for one probe.
+The 100-row disjoint program is the same as the existing
+`expression_query_any_product_100x100` rule's query. These cases measure
+one call through `eval_str`, including any temporary table construction,
+lookup and destruction. Only the two `cold_*` cases include engine creation,
+load, reset and destruction. Repeated calls and a second reset must yield
+the expected 0 or 1 with an empty agenda, no output and no action diagnostics.
 
 ### Comparability after correctness repairs
 

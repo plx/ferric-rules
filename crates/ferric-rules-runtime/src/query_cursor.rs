@@ -239,6 +239,15 @@ pub(crate) struct ActionQueryCursor {
 }
 
 impl ActionQueryCursor {
+    /// Each member covers one complete template, with no repeated alternatives.
+    pub(crate) fn single_template_domains(&self, arity: usize) -> bool {
+        self.members.len() == arity
+            && self
+                .members
+                .iter()
+                .all(|member| matches!(member.targets.as_slice(), [QueryTarget::Template(_)]))
+    }
+
     /// A slot position derived from one selected fact is stable across the
     /// member's alternatives only if they all name that retained template.
     pub(crate) fn has_only_template(
@@ -297,7 +306,16 @@ impl ActionQueryCursor {
             prefixes = prefixes.saturating_mul(count);
             remaining = remaining.saturating_add(prefixes - 1);
         }
-        if engine.config.take_action_loop_iterations(remaining) {
+        Self::charge_visits(engine, name, remaining)
+    }
+
+    /// Equivalent to advancing through this many prefixes with no effects.
+    pub(crate) fn charge_visits(
+        engine: &Engine,
+        name: &str,
+        count: usize,
+    ) -> Result<(), EvalError> {
+        if engine.config.take_action_loop_iterations(count) {
             Ok(())
         } else {
             Err(EvalError::ActionIterationLimit {

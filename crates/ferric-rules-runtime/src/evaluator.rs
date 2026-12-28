@@ -1706,6 +1706,7 @@ fn eval_expanded_query(
 mod query_comparison_tests;
 #[cfg(test)]
 mod query_count_tests;
+mod query_product;
 
 /// Evidence for a pure numeric predicate on a resolved result query. The
 /// first successful evaluation checks depth and lexical bindings. The only
@@ -1902,7 +1903,7 @@ fn run_fact_query(
                 && frame.selected.is_empty()
                 && matches!(name, "any-factp" | "find-fact" | "find-all-facts");
             frame.select(cursor.addresses());
-            frame.evaluate(ctx, |ctx| {
+            let matched = frame.evaluate(ctx, |ctx| {
                 #[cfg(test)]
                 query_comparison_tests::record_evaluation();
                 let value = eval_inner(ctx, predicate)?;
@@ -1912,7 +1913,17 @@ fn run_fact_query(
                         QueryComparison::prepare(ctx, &frame.members, predicate, cursor, result);
                 }
                 Ok(result)
-            })?
+            })?;
+            if prepare && !matched && name == "any-factp" && !is_halted(ctx) {
+                if let Some(answer) = comparison
+                    .as_ref()
+                    .and_then(|comparison| comparison.probe_product(ctx.engine, cursor))
+                {
+                    ActionQueryCursor::charge_visits(ctx.engine, name, answer.visits)?;
+                    return Ok(boolean(ctx, answer.found));
+                }
+            }
+            matched
         };
         if is_halted(ctx) {
             break;
