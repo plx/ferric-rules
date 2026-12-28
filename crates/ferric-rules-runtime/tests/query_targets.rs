@@ -61,6 +61,38 @@ fn immediate_alternatives_observe_appends_and_skip_retracted_duplicate_targets()
 }
 
 #[test]
+fn removing_a_pending_tail_ends_only_the_current_alternative() {
+    let engine = run(r#"
+        (deftemplate p (slot v))
+        (deffacts seed (p (v 1)) (p (v 2)))
+        (defrule scan =>
+          (do-for-all-facts ((?f p p)) TRUE
+            (printout t ?f ":" ?f:v "|")
+            (if (= ?f:v 1) then (retract ?f 2) (assert (p (v 3))))))"#);
+    // The append is visible only to the second occurrence of p.
+    assert_eq!(engine.get_output("t"), Some("<Fact-1>:1|<Fact-3>:3|"));
+}
+
+#[test]
+fn nested_queries_resume_after_the_same_chain_of_removed_facts() {
+    let engine = run(r#"
+        (deftemplate p (slot v))
+        (deffacts seed (p (v 1)) (p (v 2)) (p (v 3)) (p (v 4)))
+        (defrule scan =>
+          (do-for-all-facts ((?f p)) TRUE
+            (printout t ?f ":" ?f:v "|")
+            (if (= ?f:v 1) then
+              (do-for-all-facts ((?g p)) TRUE
+                (printout t "inner" ?g ":" ?g:v "|")
+                (if (= ?g:v 1) then (retract ?f 2 3) (assert (p (v 5)))))
+              (printout t ?f ":" ?f:v ":" (fact-existp ?f) "|"))))"#);
+    assert_eq!(
+        engine.get_output("t"),
+        Some("<Fact-1>:1|inner<Fact-1>:1|inner<Fact-4>:4|inner<Fact-5>:5|<Fact-1>:1:FALSE|<Fact-4>:4|<Fact-5>:5|")
+    );
+}
+
+#[test]
 fn reset_expires_each_target_chain_while_retaining_selected_outer_payloads() {
     let engine = run(r#"
         (deftemplate p (slot x)) (deftemplate q (slot x))

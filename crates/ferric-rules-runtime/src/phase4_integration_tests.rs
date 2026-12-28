@@ -3165,6 +3165,36 @@ fn loop_for_count_handles_zero_descending_and_negative_ranges() {
 }
 
 #[test]
+fn live_query_charges_only_the_members_it_visits_after_unlink() {
+    let walk = r#"(do-for-all-facts ((?f item)) TRUE
+                    (printout t ?f ":" ?f:implied "|")
+                    (if (= (fact-index ?f) 1) then
+                      (retract ?f 2 3)
+                      (assert (item 5))))"#;
+    // Both the RHS action and the expression path in a callable share the
+    // cursor. The first fact and two successive pending positions disappear.
+    for action in [walk, "(walk)"] {
+        let source = format!(
+            "(deffacts seed (item 1) (item 2) (item 3) (item 4))
+             (deffunction walk () {walk})
+             (defrule scan => {action})"
+        );
+        let (engine, run) = run_with_action_loop_budget(&source, 3);
+        assert_eq!(run.halt_reason, crate::HaltReason::AgendaEmpty);
+        assert_eq!(
+            engine.get_output("t"),
+            Some("<Fact-1>:(1)|<Fact-4>:(4)|<Fact-5>:(5)|")
+        );
+        assert!(engine.action_diagnostics().is_empty());
+
+        let (engine, run) = run_with_action_loop_budget(&source, 2);
+        assert_eq!(run.halt_reason, crate::HaltReason::ActionError);
+        assert_action_iteration_limit(&engine, "do-for-all-facts", 2);
+        assert_eq!(engine.get_output("t"), Some("<Fact-1>:(1)|<Fact-4>:(4)|"));
+    }
+}
+
+#[test]
 fn rejected_query_charges_each_prefix_and_shares_the_rule_budget() {
     // Two outer facts, three inner facts, and the first alternative repeated:
     // 4 outer visits + 12 inner visits, followed by one loop iteration.

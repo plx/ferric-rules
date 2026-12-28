@@ -84,20 +84,20 @@ pub fn traverse(engine: &mut Engine, call: &str) -> i64 {
     super::integer(&engine.eval_str(call).unwrap())
 }
 
-pub fn check_traversals(source: &str) {
+pub fn check_traversals(source: &str, facts: usize, expected: i64, miss: &str) {
     let mut engine = Engine::new(EngineConfig::utf8());
     let loaded = engine.load_str(source).unwrap();
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     for _ in 0..2 {
         engine.reset().unwrap();
-        assert_eq!(engine.fact_count(), 10_000);
-        // Each eval returns its own value. Probe an absent group as well so
+        assert_eq!(engine.fact_count(), facts);
+        // Each eval returns its own value. Probe an empty result as well so
         // reusing a stale answer cannot satisfy all calls.
-        assert_eq!(traverse(&mut engine, GROUP_QUERY), 100);
-        assert_eq!(traverse(&mut engine, GROUP_QUERY), 100);
-        assert_eq!(traverse(&mut engine, "(query 100)"), 0, "stale count");
-        assert_eq!(traverse(&mut engine, GROUP_QUERY), 100);
-        assert_eq!(engine.fact_count(), 10_000);
+        assert_eq!(traverse(&mut engine, GROUP_QUERY), expected);
+        assert_eq!(traverse(&mut engine, GROUP_QUERY), expected);
+        assert_eq!(traverse(&mut engine, miss), 0, "stale count");
+        assert_eq!(traverse(&mut engine, GROUP_QUERY), expected);
+        assert_eq!(engine.fact_count(), facts);
         assert!(engine.action_diagnostics().is_empty());
         super::verify_run(&mut engine, 0);
         assert!(engine.action_diagnostics().is_empty());
