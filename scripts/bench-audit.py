@@ -30,6 +30,7 @@ SUITES = {
         "ferric-rules-core": ["storage_indices_bench"],
     },
     "audit-queries": {"ferric-rules": ["query_bench"]},
+    "audit-counts": {"ferric-rules": ["query_bench"]},
     "audit-expressions": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-pilot": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-decision": {"ferric-rules": ["evaluator_bench", "engine_bench", "serialization_bench"]},
@@ -115,6 +116,13 @@ FOCUSED_CASES["audit-queries"] = {
       for size in ("10k", "wide_1k") for phase in ("", "_first", "_repeat")),
     "expression_query_any_product_100x100", "rhs_query_product_100x100",
     "api_query_scan_1000i_50c", "api_query_load_1000i_50c",
+}
+FOCUSED_CASES["audit-counts"] = {
+    *FOCUSED_CASES["audit-queries"],
+    *(f"query_count_10k/{phase}" for phase in (
+        "first_all", "repeat_none", "repeat_sparse", "repeat_half", "repeat_all",
+        "addresses_none", "addresses_all", "cold_all",
+    )),
 }
 CALLABLES = ("deffunction", "deffunction_taken_branch", "deffunction_untaken_branch")
 FOCUSED_CASES["audit-decision"] = {

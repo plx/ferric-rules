@@ -118,6 +118,14 @@ pub(crate) struct ExpandedQuery {
     pub(crate) expansion: SequenceExpansion,
 }
 
+pub(crate) fn has_expansion(predicate: &RuntimeExpr, members: &[RuntimeQueryBinding]) -> bool {
+    is_expansion(predicate)
+        || members
+            .iter()
+            .flat_map(|member| &member.restrictions)
+            .any(is_expansion)
+}
+
 /// Expand the operands of a query. As in every call, that comes first. An `expand$`
 /// call among the restrictions becomes one multifield, which may be empty here.
 pub(crate) fn expand_operands<E: From<EvalError>>(
@@ -126,8 +134,7 @@ pub(crate) fn expand_operands<E: From<EvalError>>(
     members: &[RuntimeQueryBinding],
     mut evaluate: impl FnMut(&RuntimeExpr, Option<&SourceSpan>) -> Result<Sequence, E>,
 ) -> Result<Option<ExpandedQuery>, E> {
-    let mut restrictions = members.iter().flat_map(|member| &member.restrictions);
-    if !is_expansion(predicate) && !restrictions.any(is_expansion) {
+    if !has_expansion(predicate, members) {
         return Ok(None);
     }
     let mut expansion = SequenceExpansion::default();

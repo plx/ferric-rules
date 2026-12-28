@@ -34,6 +34,8 @@ cycles and control frames described in [the benchmark guide](README.md#evaluator
 Use `audit-queries` for the outer-member product, the existing expression
 queries, the rule action product and host inspection controls described in
 [the query workloads](README.md#shared-value-and-query-workloads).
+`audit-counts` adds the 10,000-row count and address controls at different
+selectivities, including the first call and cold load.
 
 The historical `audit-pilot` and `audit-decision` suites reproduce the
 [expression interpreter experiment](../docs/project-overview.md#expression-execution).

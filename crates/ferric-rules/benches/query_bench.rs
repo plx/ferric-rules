@@ -148,6 +148,59 @@ fn bench_expression_queries(c: &mut Criterion) {
     }
 }
 
+fn check_counted_rows(source: &str) {
+    let mut engine = prepare(source);
+    for _ in 0..2 {
+        for n in [0, 100, 5_000, 10_000, 0] {
+            assert_eq!(
+                phases::traverse(&mut engine, &format!("(count-rows {n})")),
+                n
+            );
+            let rows = engine.eval_str(&format!("(select-rows {n})")).unwrap();
+            support::queries::check_rows(&rows, u64::try_from(n).unwrap());
+        }
+        support::verify_run(&mut engine, 0);
+        assert_eq!(engine.fact_count(), 10_000);
+        assert_eq!(engine.get_output("t").unwrap_or_default(), "");
+        assert!(engine.action_diagnostics().is_empty());
+        engine.reset().unwrap();
+    }
+}
+
+fn bench_counted_rows(c: &mut Criterion) {
+    const ALL: &str = "(count-rows 10000)";
+    let source = support::queries::counted_rows();
+    let mut group = c.benchmark_group("query_count_10k");
+    group.bench_function("first_all", |b| {
+        check_counted_rows(&source);
+        b.iter_batched_ref(
+            || prepare(&source),
+            |engine| phases::traverse(engine, ALL),
+            BatchSize::PerIteration,
+        );
+    });
+    for (name, call) in [
+        ("repeat_none", "(count-rows 0)"),
+        ("repeat_sparse", "(count-rows 100)"),
+        ("repeat_half", "(count-rows 5000)"),
+        ("repeat_all", ALL),
+        ("addresses_none", "(select-rows 0)"),
+        ("addresses_all", "(select-rows 10000)"),
+    ] {
+        group.bench_function(name, |b| {
+            check_counted_rows(&source);
+            let mut engine = prepare(&source);
+            engine.eval_str(call).unwrap();
+            b.iter(|| engine.eval_str(call).unwrap());
+        });
+    }
+    group.bench_function("cold_all", |b| {
+        check_counted_rows(&source);
+        b.iter(|| phases::traverse(&mut prepare(&source), ALL));
+    });
+    group.finish();
+}
+
 fn check_outer_product(source: &str) {
     let mut engine = prepare(source);
     for _ in 0..2 {
@@ -206,6 +259,7 @@ criterion_group!(
     bench_api_queries,
     bench_rhs_queries,
     bench_expression_queries,
-    bench_outer_product
+    bench_outer_product,
+    bench_counted_rows
 );
 criterion_main!(benches);

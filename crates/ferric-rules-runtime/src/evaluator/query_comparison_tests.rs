@@ -30,7 +30,7 @@ fn counts(ordinary: usize, comparisons: usize, visits: usize) {
     assert_eq!((ORDINARY.replace(0), COMPARISONS.replace(0)), expected);
 }
 
-fn prepare(source: &str, budget: usize) -> Engine {
+pub(super) fn prepare(source: &str, budget: usize) -> Engine {
     let mut config = EngineConfig::utf8();
     config.max_action_loop_iterations = budget;
     let mut engine = Engine::new(config);
@@ -39,7 +39,7 @@ fn prepare(source: &str, budget: usize) -> Engine {
     engine
 }
 
-fn indices(engine: &mut Engine, query: &str) -> Vec<u64> {
+pub(super) fn indices(engine: &mut Engine, query: &str) -> Vec<u64> {
     let Value::Multifield(values) = engine.eval_str(query).unwrap() else {
         panic!("expected a flat query result");
     };

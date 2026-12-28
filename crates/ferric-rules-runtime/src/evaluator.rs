@@ -813,13 +813,20 @@ pub(crate) fn eval_inner(
     ctx: &mut EvalContext<'_>,
     expr: &RuntimeExpr,
 ) -> Result<Value, EvalError> {
+    at_expression_depth(ctx, |ctx| eval_dispatch(ctx, expr))
+}
+
+fn at_expression_depth(
+    ctx: &mut EvalContext<'_>,
+    evaluate: impl FnOnce(&mut EvalContext<'_>) -> Result<Value, EvalError>,
+) -> Result<Value, EvalError> {
     if ctx.expression_depth >= MAX_EXPRESSION_DEPTH {
         return Err(EvalError::ExpressionNestingLimit {
             limit: MAX_EXPRESSION_DEPTH,
         });
     }
     ctx.expression_depth += 1;
-    let result = eval_dispatch(ctx, expr);
+    let result = evaluate(ctx);
     ctx.expression_depth -= 1;
     result
 }
@@ -881,13 +888,38 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
                     span: span.clone(),
                 })
         }
-        RuntimeExpr::Call { name, args, span } => {
-            if args.iter().any(is_expansion) {
-                eval_expanded_call(ctx, name, args, span.as_ref())
-            } else {
-                eval_call(ctx, name, args, span.as_ref())
+        RuntimeExpr::Call { name, args, span } => match args.as_slice() {
+            // This exact unqualified spelling dispatches to the builtin.
+            // Inspect the original syntax before expand$ or funcall can
+            // produce the same argument list. Keep the query's depth frame.
+            [RuntimeExpr::QueryAction {
+                name: operation,
+                bindings,
+                query,
+                body,
+                span: query_span,
+            }] if !cfg!(feature = "tracing")
+                && name == "length$"
+                && operation == "find-all-facts"
+                && body.is_empty()
+                && !crate::query_targets::has_expansion(query, bindings) =>
+            {
+                at_expression_depth(ctx, |ctx| {
+                    eval_fact_query(
+                        ctx,
+                        QueryOperation::CountFields,
+                        bindings,
+                        query,
+                        body,
+                        query_span.as_ref(),
+                    )
+                })
             }
-        }
+            args if args.iter().any(is_expansion) => {
+                eval_expanded_call(ctx, name, args, span.as_ref())
+            }
+            args => eval_call(ctx, name, args, span.as_ref()),
+        },
         RuntimeExpr::FailedExpansion(failed) => Err(failed.raise()),
         RuntimeExpr::If {
             condition,
@@ -1169,7 +1201,14 @@ fn eval_dispatch(ctx: &mut EvalContext<'_>, expr: &RuntimeExpr) -> Result<Value,
             query,
             body,
             span,
-        } => eval_fact_query(ctx, name, bindings, query, body, span.as_ref()),
+        } => eval_fact_query(
+            ctx,
+            QueryOperation::Evaluate(name),
+            bindings,
+            query,
+            body,
+            span.as_ref(),
+        ),
     }
 }
 
@@ -1554,28 +1593,46 @@ pub(crate) fn set_compact_member(
     }
 }
 
+/// Only a direct length$ consumer can discard the addresses. Both modes
+/// execute the same query, including target retention and all diagnostics.
+#[derive(Clone, Copy)]
+enum QueryOperation<'a> {
+    Evaluate(&'a str),
+    CountFields,
+}
+
+impl<'a> QueryOperation<'a> {
+    fn name(self) -> &'a str {
+        match self {
+            Self::Evaluate(name) => name,
+            Self::CountFields => "find-all-facts",
+        }
+    }
+}
+
 fn eval_fact_query(
     ctx: &mut EvalContext<'_>,
-    name: &str,
+    operation: QueryOperation<'_>,
     members: &[RuntimeQueryBinding],
     predicate: &RuntimeExpr,
     body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
     let retained = ctx.engine.active_query_targets.len();
-    let result = eval_fact_query_inner(ctx, name, members, predicate, body, span);
+    let result = eval_fact_query_inner(ctx, operation, members, predicate, body, span);
     ctx.engine.active_query_targets.truncate(retained);
     result
 }
 
 fn eval_fact_query_inner(
     ctx: &mut EvalContext<'_>,
-    name: &str,
+    operation: QueryOperation<'_>,
     members: &[RuntimeQueryBinding],
     predicate: &RuntimeExpr,
     body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
+    let name = operation.name();
     let action = matches!(
         name,
         "do-for-fact" | "do-for-all-facts" | "delayed-do-for-all-facts"
@@ -1600,10 +1657,10 @@ fn eval_fact_query_inner(
             Sequence::new(eval_inner(ctx, operand), span, ctx.engine)
         })?;
     let Some(expanded) = expanded else {
-        return eval_expanded_query(ctx, name, members, predicate, body, span);
+        return eval_expanded_query(ctx, operation, members, predicate, body, span);
     };
     let (members, predicate) = (&expanded.members, &expanded.predicate);
-    let result = eval_expanded_query(ctx, name, members, predicate, body, span);
+    let result = eval_expanded_query(ctx, operation, members, predicate, body, span);
     expanded.expansion.end_call(ctx.engine);
     result
 }
@@ -1611,7 +1668,7 @@ fn eval_fact_query_inner(
 /// Evaluate a query whose operands need no expansion any more.
 fn eval_expanded_query(
     ctx: &mut EvalContext<'_>,
-    name: &str,
+    operation: QueryOperation<'_>,
     members: &[RuntimeQueryBinding],
     predicate: &RuntimeExpr,
     body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
@@ -1631,7 +1688,15 @@ fn eval_expanded_query(
     // this state.
     ctx.engine.retracted_facts.begin_query();
     let result = with_callable_local_scope(ctx, names, None, |ctx| {
-        run_fact_query(ctx, name, &mut cursor, &mut frame, predicate, body, span)
+        run_fact_query(
+            ctx,
+            operation,
+            &mut cursor,
+            &mut frame,
+            predicate,
+            body,
+            span,
+        )
     });
     ctx.engine.retracted_facts.end_query();
     result
@@ -1639,6 +1704,8 @@ fn eval_expanded_query(
 
 #[cfg(test)]
 mod query_comparison_tests;
+#[cfg(test)]
+mod query_count_tests;
 
 /// Evidence for a pure numeric predicate on a resolved result query. The
 /// first successful evaluation checks depth and lexical bindings. The only
@@ -1805,13 +1872,15 @@ impl QueryComparison {
 /// members. A result query has no body.
 fn run_fact_query(
     ctx: &mut EvalContext<'_>,
-    name: &str,
+    operation: QueryOperation<'_>,
     cursor: &mut ActionQueryCursor,
     frame: &mut QueryFrame<'_>,
     predicate: &RuntimeExpr,
     body: &[(ferric_rules_parser::ActionExpr, Option<Box<RuntimeExpr>>)],
     span: Option<&SourceSpan>,
 ) -> Result<Value, EvalError> {
+    let name = operation.name();
+    let mut field_count = 0_usize;
     let mut selected = Vec::new();
     let mut found = ferric_rules_core::Multifield::new();
     let mut result = clips_false(
@@ -1862,7 +1931,14 @@ fn run_fact_query(
                     ctx.engine.config.string_encoding,
                 ));
             }
+            "find-all-facts" if matches!(operation, QueryOperation::CountFields) => {
+                // The result is flat. A successful tuple contributes one
+                // address for each member, including repeated alternatives.
+                field_count = field_count.saturating_add(frame.members.len());
+            }
             "find-fact" | "find-all-facts" => {
+                #[cfg(test)]
+                query_count_tests::record_fields(frame.members.len());
                 found.extend(cursor.addresses().iter().cloned().map(Value::FactAddress));
             }
             "delayed-do-for-all-facts" => selected.push(cursor.addresses().clone()),
@@ -1889,7 +1965,9 @@ fn run_fact_query(
             Err(error) => return Err(error),
         }
     }
-    Ok(if matches!(name, "find-fact" | "find-all-facts") {
+    Ok(if matches!(operation, QueryOperation::CountFields) {
+        length_integer(field_count)
+    } else if matches!(name, "find-fact" | "find-all-facts") {
         Value::Multifield(Box::new(found))
     } else {
         result
@@ -6491,7 +6569,11 @@ fn builtin_length_value(
             })
         }
     };
-    Ok(Value::Integer(i64::try_from(length).unwrap_or(i64::MAX)))
+    Ok(length_integer(length))
+}
+
+fn length_integer(length: usize) -> Value {
+    Value::Integer(i64::try_from(length).unwrap_or(i64::MAX))
 }
 
 /// `subseq$` — extract a 1-indexed inclusive multifield slice.
@@ -9342,6 +9424,33 @@ mod tests {
                     eval(ctx, &expr),
                     Err(EvalError::ActionIterationLimit { limit: 5, .. })
                 ));
+            });
+        }
+    }
+
+    #[test]
+    fn query_count_keeps_the_query_and_operand_depth_checks() {
+        let (mut engine, _) = compact_test_engine();
+        let query = expression_query("find-all-facts", &[("x", "item")], int(1));
+        // length$, query, sym-cat and its literal argument each need a frame.
+        for name in ["length$", "length"] {
+            let expression = call(name, vec![query.clone()]);
+            with_compact_context(&mut engine, None, |ctx| {
+                for remaining in 1..=4 {
+                    let depth = MAX_EXPRESSION_DEPTH - remaining;
+                    ctx.expression_depth = depth;
+                    let result = eval(ctx, &expression);
+                    if remaining == 4 {
+                        assert!(matches!(result, Ok(Value::Integer(1))));
+                    } else {
+                        assert!(matches!(
+                            result,
+                            Err(EvalError::ExpressionNestingLimit { .. })
+                        ));
+                    }
+                    assert_eq!(ctx.expression_depth, depth);
+                    assert!(ctx.engine.active_query_targets.is_empty());
+                }
             });
         }
     }
