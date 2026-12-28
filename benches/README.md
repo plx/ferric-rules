@@ -166,13 +166,34 @@ outside the measurement. Subtracting the latter from the former estimates
 the cost of all lazy setup on the first firing, including translation. Small
 differences can be lost in run-to-run variation.
 `load/` measures loading the 1,000-call source into a fresh engine.
-For the direct call and the long branch, `cold_one/` and `cold/` time a full
-lifecycle with one or 1,000 calls respectively. All windows use the same
-rule and result assertion. The call count changes only the loop bound.
+For the direct call, mixed control and both paths through the long branch,
+`cold_one/` and `cold/` time a full lifecycle with one or 1,000 calls
+respectively. All windows use the same rule and result assertion. The
+call count changes only the loop bound.
 
 `eval_effects/*` runs 1,000 `modify` calls, or `retract` and `assert` pairs, whose
 slot values are expressions. They run in a rule's actions and, for `modify`, in a
 deffunction. The last fact's slots are checked against the loop bounds.
+
+### Expression invocation sweep
+
+`eval_sweep/first` times the first firing on a freshly loaded and reset rule
+for 2, 8, 32, 128, 512 and 1,000 invocations. The single-invocation window
+is under `eval_callables/first`. Each series uses the same increment or
+50-assignment function as above. The `deffunction_mixed` control combines
+arithmetic with a global write. Its sum depends on exactly one write per call.
+
+`eval_sweep/cold` adds full load, reset, execution and drop at 8 and 128 calls
+and at 1 through 512 counted loop iterations. For the small and large named
+loops and the three counted control frames, `first` and `warm` measure one
+firing. Only the warm window executes the region once before the final reset.
+Both exclude setup, reset and drop.
+
+In `serialization_bench`, `eval_restore` saves a CBOR snapshot after one
+execution and a reset. The saved engine has one pending activation. The
+`only` window measures deserialization and drop. The `run` window includes
+the pending firing. Both verify the first restored run and a second run
+after reset outside measurement.
 
 ### Shared-value and query workloads
 

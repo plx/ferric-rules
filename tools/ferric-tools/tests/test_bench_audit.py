@@ -70,9 +70,21 @@ def test_audit_rejects_non_sha_input_before_accessing_git(tmp_path, monkeypatch)
     assert not (tmp_path / "output").exists()
 
 
-def test_pilot_rejects_flags_that_would_silently_override_selection(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suite", ["audit-pilot", "audit-decision-long"])
+def test_pilot_rejects_flags_that_would_silently_override_selection(tmp_path, monkeypatch, suite):
     monkeypatch.setenv("CARGO_ENCODED_RUSTFLAGS", "")
-    monkeypatch.setattr("sys.argv", [str(SCRIPT), "a" * 40, "b" * 40, "audit-pilot", str(tmp_path)])
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "a" * 40, "b" * 40, suite, str(tmp_path)])
+    with pytest.raises(SystemExit) as error:
+        bench_audit.main()
+    assert error.value.code == 2
+
+
+def test_decision_requires_an_unmodified_tree_baseline(tmp_path, monkeypatch):
+    monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
+    monkeypatch.setenv("RUSTFLAGS", "-D warnings --cfg=ferric_expression_pilot")
+    monkeypatch.setattr(
+        "sys.argv", [str(SCRIPT), "a" * 40, "a" * 40, "audit-decision", str(tmp_path)]
+    )
     with pytest.raises(SystemExit) as error:
         bench_audit.main()
     assert error.value.code == 2
@@ -81,16 +93,19 @@ def test_pilot_rejects_flags_that_would_silently_override_selection(tmp_path, mo
 @pytest.mark.parametrize(
     "suite,missing",
     [(suite, False) for suite in bench_audit.FOCUSED_CASES]
-    + [("audit-withdrawal-long", False), ("audit-reset", True)],
+    + [("audit-withdrawal-long", False), ("audit-decision-long", False), ("audit-reset", True)],
 )
 def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypatch, suite, missing):
     output = tmp_path / "output"
     monkeypatch.delenv("CARGO_ENCODED_RUSTFLAGS", raising=False)
     monkeypatch.setenv("RUSTFLAGS", "-D warnings")
     flags = "-D warnings"
-    if suite.startswith("audit-pilot"):
+    if suite.startswith(("audit-pilot", "audit-decision")):
         flags += " --cfg ferric_expression_pilot"
-    monkeypatch.setattr("sys.argv", [str(SCRIPT), "a" * 40, "b" * 40, suite, str(output)])
+    decision = suite.startswith("audit-decision")
+    base_flags = "-D warnings" if decision else flags
+    head = "a" * 40 if decision else "b" * 40
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "a" * 40, head, suite, str(output)])
     monkeypatch.setattr(bench_audit.subprocess, "check_output", lambda *args, **kwargs: "")
     monkeypatch.setattr(bench_audit.platform, "platform", lambda: "test")
     monkeypatch.setattr(bench_audit.platform, "processor", lambda: "test")
@@ -101,7 +116,7 @@ def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypat
         if command[0] == "git":
             return
         assert command[:2] == ["cargo", "bench"]
-        assert kwargs["env"]["RUSTFLAGS"] == flags
+        assert kwargs["env"]["RUSTFLAGS"] == (base_flags if cwd.name == "base" else flags)
         if "--no-run" in command:
             calls.append(("build", cwd.name))
             return
@@ -145,6 +160,7 @@ def test_focused_audit_checks_both_trees_then_reverses_order(tmp_path, monkeypat
     ]
     measurements = json.loads((output / "measurements.json").read_text())
     assert measurements["rustflags"] == flags
+    assert measurements["base_rustflags"] == base_flags
     rounds = measurements["rounds"]
     assert len(rounds) == 2
     for result in rounds:

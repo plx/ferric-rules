@@ -26,6 +26,7 @@ fn candidate(engine: &mut Engine, step: Step<'_>) -> (Outcome, usize) {
 enum Step<'a> {
     Load(&'a str),
     Reset,
+    Clear,
     Eval(&'a str),
     Run(RunLimit),
     Continue(RunLimit),
@@ -154,6 +155,12 @@ fn apply(engine: &mut Engine, step: Step<'_>) -> Outcome {
         },
         Step::Reset => {
             engine.reset().unwrap();
+            Outcome::Ready
+        }
+        Step::Clear => {
+            engine.clear();
+            engine.set_watch_rules(true);
+            engine.enable_output_events();
             Outcome::Ready
         }
         Step::Eval(expr) => match engine.eval_str(expr) {

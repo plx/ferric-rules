@@ -31,6 +31,7 @@ SUITES = {
     },
     "audit-expressions": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
     "audit-pilot": {"ferric-rules": ["evaluator_bench", "engine_bench"]},
+    "audit-decision": {"ferric-rules": ["evaluator_bench", "engine_bench", "serialization_bench"]},
     "audit-reset": {"ferric-rules": ["engine_bench", "exists_bench"]},
     "audit-matches": {
         "ferric-rules": ["join_bench", "manners_bench", "waltz_bench", "engine_bench", "query_bench"],
@@ -107,6 +108,21 @@ FOCUSED_CASES["audit-pilot"] = {
     *(f"eval_callables/{phase}deffunction_taken_branch"
       for phase in ("first/", "warm_one/", "load/", "cold_one/", "cold/", "")),
 }
+CALLABLES = ("deffunction", "deffunction_taken_branch", "deffunction_untaken_branch")
+FOCUSED_CASES["audit-decision"] = {
+    *FOCUSED_CASES["audit-pilot"],
+    *(f"eval_callables/{phase}deffunction_mixed"
+      for phase in ("first/", "warm_one/", "load/", "cold_one/", "cold/", "")),
+    *(f"eval_sweep/first/{name}/{n}" for name in CALLABLES for n in (2, 8, 32, 128, 512, 1000)),
+    *(f"eval_sweep/cold/{name}/{n}" for name in CALLABLES for n in (8, 128)),
+    *(f"eval_sweep/cold/counted_{n}" for n in (1, 8, 32, 128, 512)),
+    *(f"eval_sweep/{phase}/{name}" for phase in ("first", "warm")
+      for name in ("counted_1", "counted_100000", "unnamed_10000", "nested_100x100", "conditional_10000")),
+    *(f"eval_restore/{phase}/{name}_{n}" for phase in ("only", "run")
+      for name in (*CALLABLES, "deffunction_mixed") for n in (1, 1000)),
+    *(f"eval_restore/{phase}/counted_{n}" for phase in ("only", "run") for n in (1, 100000)),
+    "reset_run_join_3", "snapshot_cbor_medium/deserialize",
+}
 
 
 def read_medians(criterion: Path, label: str, destination: Path) -> dict[str, float]:
@@ -137,11 +153,16 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     selection_name = args.suite.removesuffix("-long")
-    rustflags = os.environ.get("RUSTFLAGS", "")
-    if selection_name == "audit-pilot":
+    base_flags = rustflags = os.environ.get("RUSTFLAGS", "")
+    pilot = selection_name in {"audit-pilot", "audit-decision"}
+    if pilot:
         if "CARGO_ENCODED_RUSTFLAGS" in os.environ:
             parser.error("CARGO_ENCODED_RUSTFLAGS overrides the pilot build selection")
+        if selection_name == "audit-decision" and "ferric_expression_pilot" in base_flags:
+            parser.error("audit-decision needs a tree baseline without ferric_expression_pilot")
         rustflags = f"{rustflags} --cfg ferric_expression_pilot".strip()
+        if selection_name == "audit-pilot":
+            base_flags = rustflags
     for revision in (args.base, args.head):
         if not re.fullmatch(r"[0-9a-fA-F]{40}", revision):
             parser.error("base and head must be full 40-digit commit SHAs")
@@ -158,8 +179,8 @@ def main() -> None:
             environment = os.environ.copy()
             if command[0] == "cargo":
                 environment["CARGO_TARGET_DIR"] = str(cwd / "target")
-                if selection_name == "audit-pilot":
-                    environment["RUSTFLAGS"] = rustflags
+                if pilot:
+                    environment["RUSTFLAGS"] = base_flags if cwd == trees["base"] else rustflags
             subprocess.run(command, cwd=cwd, env=environment, stdout=stream, stderr=subprocess.STDOUT, check=True)
 
     for revision in (args.base, args.head):
@@ -191,7 +212,7 @@ def main() -> None:
         "benchmark_source_revision": args.head, "suite": args.suite,
         "command": command, "criterion_arguments": sampling,
         "rustc": capture("rustc", "-Vv"), "platform": platform.platform(),
-        "machine": platform.machine(), "rustflags": rustflags,
+        "machine": platform.machine(), "rustflags": rustflags, "base_rustflags": base_flags,
         "profile": profiles["head"],
         "cpu": Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else platform.processor(),
         "note": "Identical benchmark sources; both builds finish before base/head then head/base measurements. Existing per-group sample-size overrides remain in effect.",

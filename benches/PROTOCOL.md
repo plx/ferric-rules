@@ -39,6 +39,21 @@ predating the experiment ignore this setting. For a direct run, use
 `RUSTFLAGS="--cfg ferric_expression_pilot" cargo bench -p ferric-rules --features serde --bench evaluator_bench`.
 The experiment is disabled in traced builds. Run `cargo test -p ferric-rules-runtime
 --features serde --lib expression_parity` separately to check actual entry counts.
+
+Use `audit-decision` to compare the ordinary evaluator on the base with
+the opt-in interpreter on the head. This selection includes the
+[invocation sweep and restore windows](README.md#expression-invocation-sweep).
+For an isolated comparison, supply the same full revision with the pilot and
+the benchmarks present for both arguments. The two builds use separate
+worktrees and target directories. Start with no pilot flag in `RUSTFLAGS`
+and leave `CARGO_ENCODED_RUSTFLAGS` unset. The runner records
+`base_rustflags` and the head's `rustflags` in the output.
+
+```sh
+revision=$(git rev-parse HEAD)
+python3 scripts/bench-audit.py "$revision" "$revision" audit-decision /tmp/ferric-decision
+```
+
 To run locally, use
 `python3 scripts/bench-audit.py BASE_SHA HEAD_SHA audit-matches OUTPUT_DIR`
 with Python 3.11 or newer and an output directory outside the repository.

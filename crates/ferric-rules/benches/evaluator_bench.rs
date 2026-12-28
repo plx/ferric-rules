@@ -446,10 +446,7 @@ fn bench_callables(c: &mut Criterion) {
             );
         });
         let source = case.source(CALLS);
-        if matches!(
-            case.name,
-            "deffunction" | "deffunction_untaken_branch" | "deffunction_taken_branch"
-        ) {
+        if case.is_deffunction() {
             // Same one-call window as first/, with lazy preparation already
             // done. Exclude both the preceding execution and its reset.
             group.bench_function(format!("warm_one/{}", case.name), |b| {
@@ -495,6 +492,78 @@ fn bench_callables(c: &mut Criterion) {
                 engine.run(RunLimit::Unlimited).unwrap()
             });
         });
+    }
+    group.finish();
+}
+
+/// Vary the number of calls on the first firing without including load,
+/// reset or drop. Use full cold cycles too, including short counted loops.
+fn bench_expression_sweep(c: &mut Criterion) {
+    let mut group = c.benchmark_group("eval_sweep");
+    for case in callable_cases() {
+        if !case.is_deffunction() || case.name == "deffunction_mixed" {
+            continue;
+        }
+        for calls in [2, 8, 32, 128, 512, CALLS] {
+            let source = case.source(calls);
+            let check = || {
+                let mut engine = support::verify_source(&source, 1);
+                case.check(&engine, calls);
+                support::verify_reset_run(&mut engine, 1);
+                case.check(&engine, calls);
+            };
+            group.bench_function(format!("first/{}/{calls}", case.name), |b| {
+                check();
+                b.iter_batched_ref(
+                    || support::phases::prepare(&source),
+                    |engine| engine.run(RunLimit::Unlimited).unwrap(),
+                    BatchSize::PerIteration,
+                );
+            });
+            if matches!(calls, 8 | 128) {
+                group.bench_function(format!("cold/{}/{calls}", case.name), |b| {
+                    check();
+                    b.iter(|| cold_run(&source));
+                });
+            }
+        }
+    }
+    for n in [1, 8, 32, 128, 512] {
+        let source = support::loops::counted(n);
+        group.bench_function(format!("cold/counted_{n}"), |b| {
+            validate_sum(&source, n);
+            b.iter(|| cold_run(&source));
+        });
+    }
+    let named = [
+        ("counted_1", support::loops::counted(1), 1),
+        (
+            "counted_100000",
+            support::loops::counted(100_000),
+            5_000_050_000,
+        ),
+    ];
+    for (name, source, sum) in named.into_iter().chain(support::loops::controls()) {
+        if name == "progn_1000" {
+            continue;
+        }
+        for phase in ["first", "warm"] {
+            group.bench_function(format!("{phase}/{name}"), |b| {
+                checked_sum(&source, sum);
+                b.iter_batched_ref(
+                    || {
+                        let mut engine = support::phases::prepare(&source);
+                        if phase == "warm" {
+                            engine.run(RunLimit::Unlimited).unwrap();
+                            engine.reset().unwrap();
+                        }
+                        engine
+                    },
+                    |engine| engine.run(RunLimit::Unlimited).unwrap(),
+                    BatchSize::PerIteration,
+                );
+            });
+        }
     }
     group.finish();
 }
@@ -555,6 +624,7 @@ criterion_group!(
     bench_test_ce_matching,
     bench_control_frames,
     bench_callables,
+    bench_expression_sweep,
     bench_effects,
 );
 criterion_main!(benches);

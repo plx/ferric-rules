@@ -1,4 +1,4 @@
-use super::Step::{Continue, Eval, Load, Reset, Run};
+use super::Step::{Clear, Continue, Eval, Load, Reset, Run};
 use super::{apply, compare, tree, Datum, Engine, EngineConfig, Observation, Outcome, Step};
 use crate::HaltReason::{ActionError, AgendaEmpty, HaltRequested, LimitReached};
 use crate::RunLimit::{Count, Unlimited};
@@ -7,6 +7,111 @@ const INCREMENT: &str = "(deffunction increment (?x) (+ ?x 1))";
 
 fn baseline(config: EngineConfig, steps: &[Step<'_>]) -> Vec<Observation> {
     compare(config, steps, tree, tree, &vec![0; steps.len()])
+}
+
+fn check_execution(steps: &[Step<'_>], entries: &[usize]) -> Vec<Observation> {
+    #[cfg(all(not(feature = "tracing"), not(kani)))]
+    return compare(EngineConfig::utf8(), steps, tree, super::candidate, entries);
+    #[cfg(any(feature = "tracing", kani))]
+    {
+        assert_eq!(steps.len(), entries.len());
+        baseline(EngineConfig::utf8(), steps)
+    }
+}
+
+#[test]
+fn clear_and_redefinition_replace_both_the_function_and_the_rule() {
+    let first = "(deffunction adjust (?x) (+ ?x 1))
+        (defrule total => (bind ?x 0) (loop-for-count 2 (bind ?x (+ ?x 3)))
+          (assert (answer (adjust ?x))))";
+    let second = "(deffunction adjust (?x) (- ?x 2))
+        (defrule total => (bind ?x 1) (loop-for-count 3 (bind ?x (* ?x 3)))
+          (assert (answer (adjust ?x))))";
+    for (a, b, old, new) in [(first, second, 7, 25), (second, first, 25, 7)] {
+        let log = check_execution(
+            &[
+                Load(a),
+                Reset,
+                Run(Unlimited),
+                Reset,
+                Run(Unlimited),
+                Clear,
+                Load(b),
+                Reset,
+                Run(Unlimited),
+                Load("(deffunction adjust (?x) 91)"),
+                Reset,
+                Run(Unlimited),
+            ],
+            &[0, 0, 2, 0, 2, 0, 0, 0, 2, 0, 0, 2],
+        );
+        for (i, answer) in [(2, old), (4, old), (8, new), (11, 91)] {
+            assert_eq!(log[i].outcome, Outcome::Ran(1, AgendaEmpty));
+            assert_eq!(log[i].facts.last().unwrap().3, [Datum::Integer(answer)]);
+        }
+    }
+}
+
+#[test]
+fn mixed_calls_write_the_global_once_each_in_a_reused_engine() {
+    for calls in [1_i64, 1000] {
+        let source = format!(
+            "(deftemplate result (slot val))
+            (defglobal ?*calls* = 0)
+            (deffunction mixed (?x)
+              (bind ?*calls* (+ ?*calls* 1))
+              (if (> ?x 0) then (+ ?x ?*calls*) else 0))
+            (defrule total => (bind ?sum 0)
+              (loop-for-count (?i 1 {calls}) (bind ?sum (+ ?sum (mixed ?i))))
+              (assert (result (val ?sum))))"
+        );
+        let log = check_execution(
+            &[Load(&source), Reset, Run(Unlimited), Reset, Run(Unlimited)],
+            &[0; 5],
+        );
+        for step in [&log[2], &log[4]] {
+            assert_eq!(step.outcome, Outcome::Ran(1, AgendaEmpty));
+            assert_eq!(
+                step.globals[&("MAIN".to_owned(), "calls".to_owned())],
+                Datum::Integer(calls)
+            );
+            assert_eq!(
+                step.facts.last().unwrap().3,
+                [Datum::Integer(calls * (calls + 1))]
+            );
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn the_first_firing_after_restore_executes_the_expected_number_of_calls() {
+    for n in [1_usize, 2, 8, 32, 128, 512, 1000] {
+        let source = format!(
+            "(deftemplate result (slot val)) {INCREMENT}
+            (defrule total => (bind ?sum 0)
+              (loop-for-count (?i 1 {n}) (bind ?sum (+ ?sum (increment ?i))))
+              (assert (result (val ?sum))))"
+        );
+        let log = check_execution(
+            &[
+                Load(&source),
+                Reset,
+                Run(Unlimited),
+                Reset,
+                Step::Restore(crate::SerializationFormat::Cbor),
+                Run(Unlimited),
+            ],
+            &[0, 0, n, 0, 0, n],
+        );
+        let n = i64::try_from(n).unwrap();
+        for step in [&log[2], &log[5]] {
+            assert_eq!(
+                step.facts.last().unwrap().3,
+                [Datum::Integer(n * (n + 3) / 2)]
+            );
+        }
+    }
 }
 
 // A deliberately tiny stand-in. It handles one exact input and delegates

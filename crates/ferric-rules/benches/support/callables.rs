@@ -16,7 +16,7 @@ pub struct CallableCase {
 
 /// Small deffunctions called directly and through `funcall`, both paths through
 /// a long branch, small and large generics, and a chain of five methods.
-pub fn callable_cases() -> [CallableCase; 8] {
+pub fn callable_cases() -> [CallableCase; 9] {
     let increment = "(deffunction increment (?x) (+ ?x 1))".to_owned();
     let mut long_branch = "(deffunction absolute (?x) (if (< ?x 0) then".to_owned();
     for i in 0..50 {
@@ -79,6 +79,18 @@ pub fn callable_cases() -> [CallableCase; 8] {
             model: |i| 2450 - i,
         },
         CallableCase {
+            name: "deffunction_mixed",
+            // A global write forces the tree path. The sum depends on each
+            // invocation performing the write exactly once, including on reset.
+            definitions: "(defglobal ?*calls* = 0)
+                (deffunction mixed (?x)
+                  (bind ?*calls* (+ ?*calls* 1))
+                  (if (> ?x 0) then (+ ?x ?*calls*) else 0))"
+                .to_owned(),
+            call: "(mixed ?i)",
+            model: |i| 2 * i,
+        },
+        CallableCase {
             name: "funcall",
             definitions: increment,
             call: "(funcall increment ?i)",
@@ -112,6 +124,14 @@ pub fn callable_cases() -> [CallableCase; 8] {
 }
 
 impl CallableCase {
+    pub fn is_deffunction(&self) -> bool {
+        self.name.starts_with("deffunction")
+    }
+
+    pub fn expected(&self, calls: i64) -> i64 {
+        (1..=calls).map(self.model).sum()
+    }
+
     pub fn source(&self, calls: i64) -> String {
         format!(
             "(deftemplate result (slot val))
@@ -132,7 +152,7 @@ impl CallableCase {
         assert_eq!(ids.len(), 1);
         assert_eq!(
             super::integer(engine.get_fact_slot_by_name(ids[0], "val").unwrap()),
-            (1..=calls).map(self.model).sum::<i64>()
+            self.expected(calls)
         );
     }
 }
