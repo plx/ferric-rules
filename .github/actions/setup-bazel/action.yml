@@ -12,6 +12,9 @@ outputs:
   downloads-hit:
     description: Whether the restored downloads are the ones of these lockfiles
     value: ${{ steps.downloads.outputs.cache-hit }}
+  downloads-key:
+    description: The cache key of the downloads
+    value: ${{ steps.downloads.outputs.cache-primary-key }}
 
 runs:
   using: composite
@@ -38,7 +41,12 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/bazel-repo
-        key: bazel-repo-v1-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'bazel/**') }}
+        # Every file that names something to download.
+        key: >-
+          bazel-repo-v1-${{ runner.os }}-${{ hashFiles('.bazelversion',
+          'MODULE.bazel', 'MODULE.bazel.lock', 'bazel/*.MODULE.bazel',
+          'tools/multitool.lock.json', '**/pnpm-lock.yaml', '**/uv.lock', '**/go.sum',
+          'site/chromium.json') }}
         restore-keys: bazel-repo-v1-${{ runner.os }}-
 
     - name: Restore the disk cache
