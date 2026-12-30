@@ -309,7 +309,8 @@ feature that no target enables, or a test that no target runs (see
       (`--config=shipped`);
     - the MSRV tests only run `cargo check` against the committed lockfile.
   - A new advisory does not fail a PR that leaves the locked dependencies alone
-    (`continue-on-error` on that step). `dependency-policy.yml` reports it.
+    (`continue-on-error` on that step), unless its run covers all targets, which
+    include the scans. `dependency-policy.yml` reports it.
   - In `ci.yml`, the scanner-only comparison never blocks, and `|| true` follows
     only commands that write a summary or measure something.
 - **Best-effort steps.** `|| true` on `/usr/bin/time` in `bench-compare.sh` and

@@ -6,9 +6,9 @@ scans, whose answers can change while the repository does not.
 
 In CI, a pull request that changes a lockfile, a manifest or the policy has to pass
 the checks of that file. Every other pull request scans for new advisories too, but
-they do not fail it. All checks run on pushes to `main`, and `dependency-policy.yml`
-repeats them every week. A scanner that cannot run fails like one that finds
-something.
+they fail it only if its run covers all targets, as after a change to `bazel/` or
+`.bazelrc`. All checks run on pushes to `main`, and `dependency-policy.yml` repeats
+them every week. A scanner that cannot run fails like one that finds something.
 
 The scanners own report parsing and advisory matching. There is no separate
 exception evaluator, workspace graph hash, SBOM reconciliation service, or

@@ -35,11 +35,13 @@ targets run is in `tools/ci/` and `.bazelrc`; see `tools/REVIEW.md` and
   - `//bindings/swift:artifacts_test` is `manual`, so nothing runs it unless the
     step adds it to the selection.
   - `Test exactly what ships` runs on `main` with `--config=shipped`. No other step
-    tests the release builds of the Go library, the Node addon, the Swift libraries
-    and the CLI, so it keeps every target of the full run.
+    tests the release builds of the Node addon and the CLI, and the one of the Go
+    library is otherwise tested only weekly, so it keeps every target of the full
+    run.
   - `Scan for new advisories` is the one check that may fail without failing the
     job: advisories appear without a change here. A pull request that changes a
-    lockfile has the same tests among its selected targets.
+    lockfile has the same tests among its selected targets, and so has every full
+    run. There they block.
 - **Bazel's setup.** `.github/actions/setup-bazel` is the only place that
   configures Bazel for CI, and every job that starts Bazel uses it.
   - The `sysctl` allows user namespaces, and `unshare ... true` fails the job when
@@ -47,10 +49,11 @@ targets run is in `tools/ci/` and `.bazelrc`; see `tools/REVIEW.md` and
     neither the network nor undeclared files.
   - `common --config=ci` has `--lockfile_mode=error`. Without it, a job resolves
     other versions than the ones in `MODULE.bazel.lock` and says nothing.
-- **Caches.** Only runs on `main`, or a dispatch with `save_caches`, write them. A
-  pull request's own caches serve no other pull request and push main's out of the
-  repository's 10 GB. A new `actions/cache/save` keeps that condition, and
-  `actions/cache`, which also saves, is not used.
+- **Caches.** `ci.yml` writes them only in runs on `main` and in a dispatch with
+  `save_caches`. A pull request's own caches serve no other pull request and push
+  main's out of the repository's 10 GB. A new `actions/cache/save` keeps that
+  condition. `actions/cache` and `Swatinem/rust-cache` save too, so no workflow that
+  runs on pull requests uses them.
   - `Drop unused cache entries` deletes what this run did not use, so it stays off
     in runs that do not cover all targets, and in the weekly run, where
     `--nocache_test_results` leaves test results untouched.
