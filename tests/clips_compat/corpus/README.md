@@ -214,9 +214,10 @@ on linux/amd64, local reference images are usually arm64, and the two print NaN
 signs differently.
 
 Every program gets a separate process with an empty environment, a 120-second
-default deadline, and a 1,000-firing bound. For `//tests/compat`, Bazel's sandbox
-also denies it the network and write access to the checkout. With `--runtime ''`,
-each process is in a Docker container of its own with a read-only source mount.
+default deadline, and a 1,000-firing bound, and cannot change any file. For
+`//tests/compat`, Bazel's sandbox also denies it the network. With `--runtime ''`,
+each process is in a Docker container of its own without a network. Otherwise the
+command above starts it directly on the host, with the network.
 Version probes use the same configured deadline. Timed-out containers are removed
 explicitly. Load success, complete output/statistics frames, diagnostics,
 and the firing bound are all checked before accepting output. During source

@@ -25,6 +25,7 @@ def _describe(ctx, name, path):
         # From the description to the directory that the other paths start at.
         "base": "/".join([".."] * path(description).count("/")),
         "clips": path(ctx.file.clips),
+        "confine": path(ctx.executable.confine),
         "libraries": [path(file) for file in ctx.files.libraries],
         "loader": path(ctx.file.loader),
         "observer": path(ctx.executable.observer),
@@ -33,7 +34,13 @@ def _describe(ctx, name, path):
     return description
 
 def _clips_runtime_impl(ctx):
-    files = [ctx.file.clips, ctx.file.loader, ctx.executable.observer, ctx.file.provenance] + ctx.files.libraries
+    files = ctx.files.libraries + [
+        ctx.executable.confine,
+        ctx.executable.observer,
+        ctx.file.clips,
+        ctx.file.loader,
+        ctx.file.provenance,
+    ]
 
     # A test and `bazel run` start in their runfiles, a build action elsewhere.
     runfiles = _describe(ctx, ctx.label.name + ".json", lambda file: file.short_path)
@@ -48,6 +55,12 @@ clips_runtime = rule(
     doc = "CLIPS and its observer, started by Debian's own dynamic loader instead of in a container.",
     attrs = {
         "clips": attr.label(allow_single_file = True, mandatory = True),
+        "confine": attr.label(
+            cfg = "target",
+            doc = "Starts a program that cannot change any file.",
+            executable = True,
+            mandatory = True,
+        ),
         "libraries": attr.label_list(allow_files = True, mandatory = True),
         "loader": attr.label(allow_single_file = True, mandatory = True),
         "observer": attr.label(executable = True, cfg = "target", mandatory = True),

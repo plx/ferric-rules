@@ -88,6 +88,57 @@ def test_probe_owns_private_and_imported_facts_without_lookup_errors(runtime, tm
     assert [(fact["module"], fact["relation"]) for fact in ordered] == [("OWN", "initial-fact")]
 
 
+def test_programs_cannot_change_any_file(runtime, tmp_path):
+    """As in the read-only container, also for root and outside the workspace."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "kept.txt").write_text("kept\n")
+    program = f"""
+(printout t (open "new.txt" a "w") (open "kept.txt" b "w") (open "kept.txt" c "a"))
+(printout t (open "{tmp_path}/outside.txt" d "w") (remove "kept.txt") (rename "kept.txt" "x"))
+(printout t (open "kept.txt" e "r") (open "/dev/null" f "w") crlf)
+(exit)
+"""
+    result = subprocess.run(
+        runtime.clips("-f2", "/dev/stdin", root=root, name="test"),
+        input=program,
+        cwd=root,
+        env=runtime.environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.stderr == ""
+    assert result.stdout == "FALSE" * 6 + "TRUETRUE\n"
+    assert [path.name for path in tmp_path.rglob("*")] == ["workspace", "kept.txt"]
+    assert (root / "kept.txt").read_text() == "kept\n"
+
+
+def test_openssl_configuration_of_the_host_has_no_effect(runtime, tmp_path):
+    # Activating any provider unloads the default one, which has the digests.
+    configuration = tmp_path / "openssl.cnf"
+    configuration.write_text(
+        "openssl_conf = c\n[c]\nproviders = p\n[p]\nbase = b\n[b]\nactivate = 1\n"
+    )
+    runtime.environment["OPENSSL_CONF"] = str(configuration)
+    source = tmp_path / "program.clp"
+    source.write_text("(defrule r =>)\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    result = run_clips_observer(
+        str(source),
+        str(tmp_path),
+        runtime,
+        30,
+        fixture_id="observer.openssl",
+        nonce=secrets.token_hex(16),
+        source_sha256=digest,
+        composed_sha256=digest,
+        globals_to_capture=(),
+    )
+    assert result["exit_code"] == 0, result
+    assert result["observation"]["protocol_issues"] == []
+
+
 @pytest.mark.parametrize(
     ("root", "plan", "message"),
     [

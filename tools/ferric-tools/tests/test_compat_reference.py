@@ -57,6 +57,7 @@ def runtime_description(tmp_path) -> Path:
     files.mkdir(parents=True)
     (files / "clips").write_bytes(b"clips")
     (files / "libclips.so.6").write_bytes(b"library")
+    (files / "confine").write_bytes(b"confine")
     (files / "observer").write_bytes(b"observer")
     (files / "provenance").write_text(_record(b"clips", b"library"))
     (files / "loader").write_text(RECORDER.format(directory=tmp_path))
@@ -67,6 +68,7 @@ def runtime_description(tmp_path) -> Path:
             {
                 "base": "..",
                 "clips": "out/clips",
+                "confine": "out/confine",
                 "libraries": ["out/libclips.so.6"],
                 "loader": "out/loader",
                 "observer": "out/observer",
@@ -128,7 +130,7 @@ def test_container_is_isolated_and_sees_the_workspace_read_only(workspace):
         assert "--name ferric-test" in text
 
 
-def test_native_program_gets_no_environment_and_only_the_given_libraries(
+def test_native_program_is_confined_with_no_environment_and_only_the_given_libraries(
     tmp_path, monkeypatch, workspace, runtime_description
 ):
     monkeypatch.setenv("SECRET", "caller")
@@ -140,11 +142,10 @@ def test_native_program_gets_no_environment_and_only_the_given_libraries(
     )
     assert "SECRET" not in (tmp_path / "environment").read_text()
     files = tmp_path / "bazel" / "out"
+    load = ["--inhibit-cache", "--library-path", str(files)]
     assert (tmp_path / "arguments").read_text().splitlines() == [
-        "--inhibit-cache",
-        "--library-path",
-        str(files),
-        str(files / "clips"),
+        *(*load, str(files / "confine")),
+        *(str(files / "loader"), *load, str(files / "clips")),
     ]
 
 
@@ -289,7 +290,7 @@ def test_native_identity_covers_every_file_that_runs(runtime_description):
     runtime = NativeRuntime.load(runtime_description)
     assert reference_provenance(runtime)["binary_sha256"] == sha256_bytes(b"clips")
     before = runtime.identity(1)
-    for path in (runtime.loader, runtime.observer_binary, *runtime.libraries):
+    for path in (runtime.loader, runtime.confine, runtime.observer_binary, *runtime.libraries):
         content = path.read_bytes()
         path.write_bytes(content + b"changed")
         assert runtime.identity(1) != before

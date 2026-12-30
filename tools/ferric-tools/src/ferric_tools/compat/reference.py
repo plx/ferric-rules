@@ -2,8 +2,10 @@
 
 Both runtimes start the same bytes. The container adds nothing that the corpus
 or the observer protocol relies on, so Bazel starts the files with Debian's own
-dynamic loader inside its sandbox and caches the results. The container remains
-for hosts other than Linux, and for the test that compares the two.
+dynamic loader inside its sandbox and caches the results. Like the container,
+`ferric-clips-confine` keeps a program from changing any file; it does not block
+the network or hide the host's files. The container remains for hosts other than
+Linux, and for the test that compares the two.
 """
 
 from __future__ import annotations
@@ -128,6 +130,7 @@ class NativeRuntime:
     """The files of the image, started by Debian's loader, without a container."""
 
     loader: Path
+    confine: Path
     clips_binary: Path
     observer_binary: Path
     provenance: Path
@@ -146,6 +149,7 @@ class NativeRuntime:
 
         return cls(
             loader=file(raw["loader"]),
+            confine=file(raw["confine"]),
             clips_binary=file(raw["clips"]),
             observer_binary=file(raw["observer"]),
             provenance=file(raw["provenance"]),
@@ -155,11 +159,8 @@ class NativeRuntime:
     def _start(self, program: Path, *args: str) -> list[str]:
         directories = dict.fromkeys(str(path.parent) for path in self.libraries)
         # The host's library cache could otherwise supply a missing library.
-        return [
-            *(str(self.loader), "--inhibit-cache", "--library-path", ":".join(directories)),
-            str(program),
-            *args,
-        ]
+        load = (str(self.loader), "--inhibit-cache", "--library-path", ":".join(directories))
+        return [*load, str(self.confine), *load, str(program), *args]
 
     def path(self, file: Path, *, root: Path) -> str:
         return f"{root}/{_relative(file, root)}"
@@ -175,7 +176,8 @@ class NativeRuntime:
 
     def identity(self, timeout: float) -> str:
         """Stand in for the image ID: a digest of every file that runs."""
-        files = (self.loader, self.clips_binary, self.observer_binary, *self.libraries)
+        programs = (self.confine, self.clips_binary, self.observer_binary)
+        files = (self.loader, *programs, *self.libraries)
         listing = sorted(f"{sha256_bytes(path.read_bytes())}  {path.name}\n" for path in files)
         return "sha256:" + sha256_bytes("".join(listing).encode())
 

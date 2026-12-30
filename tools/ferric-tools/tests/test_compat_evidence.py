@@ -37,6 +37,8 @@ def checkout(tmp_path, monkeypatch) -> Path:
     (tmp_path / "files").write_text("".join(f"{name}\n" for name in names))
     monkeypatch.chdir(root)
     monkeypatch.setattr(evidence, "repo_root", lambda: root)
+    # Whether this test's own sandbox blocks the network is not the question.
+    monkeypatch.setattr(evidence, "_require_no_network", lambda: None)
     monkeypatch.setattr(
         cs,
         "checkout_identity",
@@ -225,6 +227,8 @@ def test_failed_missing_and_unfinished_steps_fail_the_verdict(
         # A wrong golden is evidence; that CLIPS did not run is not.
         ({"matches": False, "output": "wrong"}, None, 0),
         ({"matches": False, "error": "reference timed out after 120.0s"}, None, 1),
+        ({"matches": False, "error": "CLIPS exit 126: "}, None, 1),
+        ({"matches": False, "error": "[Errno 11] Resource temporarily unavailable"}, None, 1),
         (None, {"stage": "version", "message": "expected CLIPS 6.30"}, 1),
     ],
 )
@@ -245,6 +249,86 @@ def test_only_an_unusable_reference_fails_the_golden_action(
         *("--runtime", tmp_path / "runtime.json", "--output", output),
     )
     assert outcome.exit_code == code
+
+
+EXITED = {"termination": {"kind": "exit", "exit_code": 0}}
+
+
+@pytest.mark.parametrize(
+    ("clips", "problem"),
+    [
+        (EXITED, None),
+        (None, "no run"),
+        ({"termination": {"kind": "spawn-error"}}, "spawn-error"),
+        ({"termination": {"kind": "timeout"}}, "timeout"),
+        ({"termination": {"kind": "signal"}}, "signal"),
+        (EXITED | {"harness_error": True, "stderr": "no digests"}, "no digests"),
+    ],
+)
+def test_only_an_unusable_reference_fails_the_examples_action(
+    checkout, tmp_path, monkeypatch, clips, problem
+):
+    """Ferric fails in every case here, and that alone is evidence."""
+    entries = {
+        "case.clp": {"oracle": {"version": 1}, "clips": clips},
+        "undeclared.clp": {"clips": None},
+    }
+
+    def tool(root, module, *_args):
+        if module == "ferric_tools.compat.run":
+            write_json(root / evidence.EXAMPLES_MANIFEST, {"files": entries})
+        (root / ".ferric-compat/failures").mkdir(parents=True, exist_ok=True)
+        return 1
+
+    monkeypatch.setattr(evidence, "_tool", tool)
+    plan, output = tmp_path / "plan", tmp_path / "examples"
+    (plan / "harnesses").mkdir(parents=True)
+    write_json(plan / "manifest.json", {})
+    (checkout / "tests/examples").mkdir()
+    (checkout / "tests/examples/case.clp").write_text("(defrule r =>)\n")
+    files = tmp_path / "example-files"
+    files.write_text("tests/examples/case.clp\n")
+    result = call(
+        *("collect-examples", "--files", files, "--plan", plan, "--ferric", tmp_path / "ferric"),
+        *("--runtime", tmp_path / "runtime.json", "--output", output),
+    )
+    assert json.loads((output / "status.json").read_text()) == {"run": 1, "gate": 1}
+    assert result.exit_code == (0 if problem is None else 1), result.output
+    assert ("case.clp" in result.output) is (problem is not None)
+    assert (problem or "") in result.output
+    assert "undeclared.clp" not in result.output
+
+
+@pytest.mark.parametrize("command", ["check-goldens", "collect-corpus", "collect-examples"])
+@pytest.mark.parametrize("reachable", [evidence.socket.AF_INET, evidence.socket.AF_INET6])
+def test_engines_do_not_start_where_fixtures_could_use_the_network(
+    tmp_path, monkeypatch, command, reachable
+):
+    class Probe:
+        def __init__(self, family, _kind):
+            self.family = family
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_error):
+            return None
+
+        def connect(self, _address):
+            if self.family != reachable:
+                raise OSError("Network is unreachable")
+
+    monkeypatch.setattr(evidence.socket, "socket", Probe)
+    monkeypatch.setattr(evidence, "staged", lambda _files: pytest.fail("an engine started"))
+    inputs = {
+        "check-goldens": ("--runtime",),
+        "collect-corpus": ("--ferric-corpus", "--reference"),
+        "collect-examples": ("--runtime", "--plan", "--ferric"),
+    }[command]
+    unused = [argument for name in inputs for argument in (name, tmp_path / "unused")]
+    result = call(command, "--files", tmp_path / "f", "--output", tmp_path / "o", *unused)
+    assert result.exit_code == 1
+    assert "user namespaces" in result.output
 
 
 @pytest.mark.parametrize("failing", [None, "scan", "harness", "harness --check"])
@@ -310,6 +394,16 @@ def test_bind_refuses_another_corpus(checkout, tmp_path, results):
     assert "another corpus" in refusal.output
 
 
+def test_bind_refuses_a_fixture_that_is_a_link(checkout, tmp_path, results):
+    fixture = checkout / "tests/examples/suite/case.clp"
+    fixture.parent.mkdir(parents=True)
+    fixture.symlink_to(results.ferric)
+    refusal = _bind(results, tmp_path / "bound")
+    assert refusal.exit_code != 0
+    assert "tests/examples/suite/case.clp" in refusal.output
+    assert not (tmp_path / "bound" / "corpus.json").exists()
+
+
 @pytest.mark.parametrize("name", ["corpus.json", "compat-manifest.json"])
 def test_bind_refuses_evidence_that_names_a_commit(tmp_path, results, name):
     assert _bind(results, tmp_path / "bound").exit_code == 0
@@ -357,3 +451,69 @@ def test_compare_refuses_evidence_of_another_base(tmp_path, results):
     refusal = _compare(tmp_path, "--base-sha", "f" * 40)
     assert refusal.exit_code != 0
     assert "describes" in refusal.output
+
+
+def _edit(path: Path, change) -> None:
+    value = json.loads(path.read_text())
+    change(value)
+    write_json(path, value)
+
+
+def test_compare_refuses_a_base_without_complete_evidence(tmp_path, results):
+    """Otherwise nothing that the head does to the failed fixture is a regression."""
+    for side in ("base", "head"):
+        assert _bind(results, tmp_path / side).exit_code == 0
+    # The policy can reject a base whose engines all ran, for a divergence.
+    _edit(tmp_path / "base/status.json", lambda codes: codes.update(gate=1))
+    assert _compare(tmp_path).exit_code == 0
+    for codes in ({"run": 1, "gate": 1}, {"gate": 0}):
+        write_json(tmp_path / "base/status.json", codes)
+        refusal = _compare(tmp_path)
+        assert refusal.exit_code != 0
+        assert "no complete evidence" in refusal.output
+        assert "changed=" not in refusal.output
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_compare_refuses_the_outcomes_of_another_commit(tmp_path, results, side):
+    for name in ("base", "head"):
+        assert _bind(results, tmp_path / name).exit_code == 0
+    _edit(
+        tmp_path / side / "compat-manifest.json",
+        lambda manifest: manifest["candidate"].update(commit_sha="f" * 40),
+    )
+    refusal = _compare(tmp_path, "--base-sha", REVISION)
+    assert refusal.exit_code != 0
+    assert f"the {side} evidence mixes" in refusal.output
+
+
+def _scanned(*issues: dict, **fields: str) -> dict:
+    """What the scanner says about a file in which it detected nothing."""
+    status = "invalid" if issues else "valid"
+    scan = {"version": 1, "status": status, "detections": [], "issues": list(issues)}
+    return {"features": [], "unsupported_features": [], "feature_scan": scan, **fields}
+
+
+def test_compare_reports_a_scanner_change_but_no_malformed_file_that_stays(tmp_path, results):
+    span = {"start_byte": 0, "end_byte": 1}
+    span |= dict.fromkeys(("start_line", "start_column", "end_line", "end_column"), 1)
+    issue = {"kind": "unterminated-string", "reason": "malformed-source", "span": span}
+    pending = {"classification": "pending", "reason": "testable"}
+    files = {
+        "case.clp": _scanned(**pending, runability="standalone"),
+        "malformed.clp": _scanned(
+            issue, classification="unassessed", reason="malformed-source", runability="unknown"
+        ),
+    }
+    write_json(results.plan / "scan.json", {"version": 4, "files": files})
+    for side in ("base", "head"):
+        assert _bind(results, tmp_path / side).exit_code == 0
+    same = _compare(tmp_path)
+    assert same.exit_code == 0, same.output
+    assert "changed=false" in same.output.splitlines()
+
+    files["case.clp"] = _scanned(**pending, runability="library")
+    write_json(tmp_path / "head/scan.json", {"version": 4, "files": files})
+    other = _compare(tmp_path)
+    assert other.exit_code == 0, other.output
+    assert "changed=true" in other.output.splitlines()

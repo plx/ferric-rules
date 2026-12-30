@@ -1,7 +1,7 @@
 """Evidence for the CLIPS compatibility gate, as cached build outputs.
 
 Each evidence rule runs engines and records what happened; it succeeds even when
-an engine fails, so that a failure is cached and can be uploaded. The test
+Ferric fails, so that a failure is cached and can be uploaded. The test
 //tests/compat:gate_test turns the evidence into a verdict.
 """
 

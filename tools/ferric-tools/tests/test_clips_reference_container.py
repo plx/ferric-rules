@@ -76,6 +76,29 @@ def test_observations_are_the_same(runtimes, workspace):
     assert observations[0] == observations[1]
 
 
+def test_neither_lets_a_program_change_files(runtimes, workspace):
+    (workspace / "kept.txt").write_text("kept\n")
+    program = """
+(printout t (open "new.txt" a "w") (open "kept.txt" b "w") (open "/tmp/new.txt" c "w"))
+(printout t (remove "kept.txt") (rename "kept.txt" "new.txt"))
+(printout t (open "kept.txt" d "r") (open "/dev/null" e "w") crlf)
+(exit)
+"""
+    for runtime in runtimes:
+        result = subprocess.run(
+            runtime.clips("-f2", "/dev/stdin", root=workspace, name="ferric-container-test"),
+            input=program,
+            cwd=workspace,
+            env=runtime.environment,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        assert result.stdout == "FALSE" * 5 + "TRUETRUE\n"
+    assert [path.name for path in workspace.iterdir()] == ["kept.txt"]
+
+
 def test_container_reproduces_goldens(runtimes, workspace):
     """A sample from the whole corpus; the native runtime reproduces every golden."""
     relative = Path("tests/clips_compat/corpus")

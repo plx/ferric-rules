@@ -35,17 +35,23 @@ under "Observation boundary".
   - Authenticated (HMAC) records go to stderr.
   - Fixture text alone cannot forge a diagnostic or an authenticated record.
   - Capture adds no output of its own to the fixture's output.
-- **Sandboxing.** Fixtures cannot write to the repository or use the network. In
-  the observer, `resolve_regular_repository_file` rejects symlinks, non-regular
-  files and paths that resolve outside the workspace, and `valid_source_path` keeps
-  scenario sources under `tests/examples/` with no `.` or `..` segments. The
-  workspace is `/workspace` unless the caller, never a fixture, passes
-  `--repository-root`. How each runtime confines a program is in
-  `compat/reference.py`; see `tools/ferric-tools/REVIEW.md`. Without the container,
-  a fixture can read files of the host, so nothing secret may be in a file or an
-  argument list.
+- **Sandboxing.** Fixtures cannot change any file. In the container Docker sees to
+  that, and without it `ferric-clips-confine.c`. That program must start every
+  other one, handle every write access that Landlock knows, and fail on a kernel
+  without Landlock. It does not block the network: the evidence actions
+  of `//tests/compat` do, and `bazel run` does not. In the observer,
+  `resolve_regular_repository_file` rejects symlinks, non-regular files and paths
+  that resolve outside the workspace, and `valid_source_path` keeps scenario
+  sources under `tests/examples/` with no `.` or `..` segments. The workspace is
+  `/workspace` unless the caller, never a fixture, passes `--repository-root`. How
+  each runtime confines a program is in `compat/reference.py`; see
+  `tools/ferric-tools/REVIEW.md`. Without the container, a fixture can read files
+  of the host, so nothing secret may be in a file or an argument list.
 - **One set of files.** What the image gains or loses, `clips_runtime` does too,
-  and `runtime_matches_image_test` compares it.
+  and `runtime_matches_image_test` compares it. Only the two programs that start
+  the others differ: `ferric-clips-launcher` and `ferric-clips-confine`.
+- **Nothing from the host.** The observer initializes libcrypto without the
+  host's OpenSSL configuration, which the image does not have.
 
 ## Always check
 

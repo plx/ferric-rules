@@ -56,8 +56,9 @@ Important**, even if every test still passes.
     `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`
     and the `:ro` workspace, and force-removes its named container on timeout.
   - `NativeRuntime` keeps the empty environment, `--inhibit-cache` and the exact
-    library path. Bazel's sandbox denies network and writes; the evidence actions
-    keep `block-network`.
+    library path, and starts everything through `ferric-clips-confine`, which
+    denies writes. Bazel's sandbox denies the network: the evidence actions keep
+    `block-network`, and their commands refuse to run where that had no effect.
   - The nonce and the authentication key reach the observer on stdin only, never
     in an argument list or the environment: a native fixture can read `/proc`.
 - **Evidence is not a verdict** (`compat/evidence.py`).
@@ -66,7 +67,10 @@ Important**, even if every test still passes.
   - An action must fail, not record, when the result says something about the
     machine instead of an engine: Bazel would cache it.
   - Evidence from Bazel holds the all-zero commit. Only `bind` replaces it, after
-    it compared the corpus digests and the program's digest with the checkout.
+    it compared the corpus digests and the program's digest with the checkout, and
+    found no fixture that is a symlink.
+  - `compare` accepts a base only when all its engines ran. Otherwise a head could
+    lose an outcome that the base evidence does not have.
 - **Other revisions' evidence must stay readable.** `compare` reads what the base
   revision's own tools wrote, and `perf-compare.yml` runs this package from the PR
   head against the base revision. Hard-coded crate names, paths or manifest schemas

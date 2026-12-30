@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <clips/clips.h>
+#include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
@@ -1229,6 +1230,10 @@ int main(int argc, char **argv) {
   int scenario_mode;
   int result = 0;
 
+  /* The host's OpenSSL configuration can replace or remove the digests. */
+  if (!OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, NULL)) {
+    fail("cannot initialize libcrypto");
+  }
   if (argc == 5 && strcmp(argv[1], "--repository-root") == 0) {
     set_repository_root(argv[2]);
     argc -= 2;

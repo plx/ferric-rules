@@ -56,7 +56,9 @@ tools/ci/compare_compat.sh BASE_REVISION .ferric-compat/comparison
 
 The script assesses the base in the same checkout with the base's own tools,
 unless `.ferric-compat/comparison/base` already holds its evidence, and then
-compares the two directories without rereading either revision's sources.
+compares the two directories without rereading either revision's sources. It
+refuses a base in which an engine failed on a program: that program has no outcome
+there, so the head could not lose one.
 
 A gap-to-conformance change is verified only with matching scenario/golden
 identity and successful evidence on both sides. Reports distinguish declaration
@@ -184,9 +186,11 @@ The reference consists of pinned Debian files and the observer that Bazel builds
 from `docker/clips-reference/`. It runs in one of two ways:
 
 - **Without a container**, on Linux. Debian's own dynamic loader starts CLIPS or
-  the observer, inside Bazel's sandbox: no network, a read-only host file system,
-  an empty environment, and only the declared libraries. All of `//tests/compat`
-  does this.
+  the observer directly on the host, with an empty environment and only the
+  declared libraries. `ferric-clips-confine` first takes away every right to
+  change a file, with Landlock, which needs Linux 5.13 or later. All of
+  `//tests/compat` does this, inside Bazel's sandbox, which blocks the network.
+  The programs that `bazel run` starts are not in that sandbox.
 - **In a container**, `ferric-rules/clips-reference:latest`, on other hosts:
   no network, no capabilities, a read-only root and a read-only workspace.
   `bazel run //docker/clips-reference:load` puts the image into the local Docker
@@ -196,14 +200,23 @@ from `docker/clips-reference/`. It runs in one of two ways:
 same bytes. `//tools/ferric-tools:test_clips_reference_container`, which needs a
 Docker daemon and must be named to run, checks that they behave the same.
 
-Unlike the container, the sandbox lets a fixture read files of the host. No
-secret of the protocol is among them: the per-run key reaches the observer on its
-standard input only.
+Without the container, a fixture can read files of the host. No secret of the
+protocol is among them: the per-run key reaches the observer on its standard input
+only.
+
+Bazel can block the network only where it may create user namespaces, and says
+nothing when it cannot. The actions that run engines therefore fail when they find
+a route to the network. Ubuntu 24.04 needs this setting:
+
+```console
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
 
 `//tools/ferric-tools:test_clips_reference_integration` covers the observer
 itself. It checks that imported facts are emitted only once, that same-named
 private templates retain their actual modules, that capture adds no fixture output
-or diagnostics, and that the observer reads only regular files of its workspace.
+or diagnostics, that the observer reads only regular files of its workspace, and
+that no program can change a file.
 
 To run a program in the pinned CLIPS:
 
@@ -294,10 +307,10 @@ That test is the blocking verdict on evidence that these targets collect:
 Evidence is a build output and the verdict is a test: a collecting action succeeds
 even when an engine fails, so the failure is retained, and `gate_test` rejects it.
 The action itself fails when the examples and their registry do not fit together,
-and when CLIPS did not start or did not finish in time, which says nothing about
-Ferric and must not be cached. `bind` writes the evidence
-of a rejected commit as well, with the composed inputs of failed runs in
-`failures/`.
+and when CLIPS or its observer gave no result for a program, which says nothing
+about Ferric and must not be cached. `bind` writes the evidence of a rejected
+commit as well, with the composed inputs of failed runs in `failures/`. It refuses a checkout in which a fixture is a symlink, because Bazel would assess the target
+of the link, which no diff shows.
 
 `//tests/compat:ferric` is the assessed program. By default, and in pull requests,
 it is the optimized build that other tests share. With

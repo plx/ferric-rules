@@ -14,6 +14,7 @@ import csv
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,7 @@ from ferric_tools.compat.corpus_summary import UNBOUND_REVISION, write_json
 app = typer.Typer(help=__doc__)
 RUN_ID = "bazel"
 EXAMPLES_MANIFEST = Path("tests/examples/compat-manifest.json")
+FIXTURES = ("tests/clips_compat", "tests/examples")
 # What `bind` writes, besides the inputs of failed runs in `failures/`.
 EVIDENCE_FILES = (
     "compat-ci-gate.json",
@@ -73,6 +75,10 @@ def _copy_files(source: Path, target: Path) -> None:
             shutil.copyfile(file, copy)
 
 
+def _manifest(evidence: Path) -> dict:
+    return json.loads((evidence / EXAMPLES_MANIFEST.name).read_text())
+
+
 def _tool(root: Path, module: str, *args: str, stdout: int | None = None) -> int:
     """Run one of this package's programs on the repository at `root`."""
     return subprocess.run(
@@ -91,12 +97,31 @@ def _tool(root: Path, module: str, *args: str, stdout: int | None = None) -> int
 def _require_reference(problems: list[str]) -> None:
     """Fail the action, so that Bazel keeps no result that depends on the machine.
 
-    CLIPS is pinned and every reviewed program terminates in it. When it does not
-    start or takes too long, the evidence says nothing about Ferric.
+    CLIPS is pinned and every reviewed program terminates in it. When it gives no
+    result, the evidence says nothing about Ferric.
     """
     if problems:
         print("\n".join(problems), file=sys.stderr)
         raise typer.Exit(1)
+
+
+def _require_no_network() -> None:
+    """Fail unless the sandbox has cut this process off the network, as the container does.
+
+    Without user namespaces Bazel silently uses a sandbox that cannot do that, and
+    then shares the results with every other machine.
+    """
+    for family, address in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
+        # Connecting a UDP socket sends nothing: it only looks for a route.
+        with contextlib.suppress(OSError), socket.socket(family, socket.SOCK_DGRAM) as probe:
+            probe.connect((address, 9))
+            print(
+                "Fixtures could use the network: Bazel's linux-sandbox is not in use. It needs "
+                "unprivileged user namespaces, which Ubuntu allows after\n"
+                "    sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+                file=sys.stderr,
+            )
+            raise typer.Exit(1)
 
 
 @app.command()
@@ -106,6 +131,7 @@ def check_goldens(
     output: Annotated[Path, typer.Option(help="Reference report to write")],
 ) -> None:
     """Check every golden of the corpus against CLIPS; Ferric takes no part."""
+    _require_no_network()
     output, runtime = output.absolute(), runtime.absolute()
     with staged(files) as root:
         # A mismatch is in the report as well as in the exit code.
@@ -119,7 +145,7 @@ def check_goldens(
     problems = [
         f"{path}: {result['error']}"
         for path, result in report["results"].items()
-        if "timed out" in result.get("error", "")
+        if "error" in result
     ]
     if error := report["evidence"]["error"]:
         problems.append(f"{error['stage']}: {error['message']}")
@@ -134,6 +160,7 @@ def collect_corpus(
     output: Annotated[Path, typer.Option(help="Corpus summary to write")],
 ) -> None:
     """Characterize the corpus with Ferric, and combine that with the reference report."""
+    _require_no_network()
     ferric_corpus, reference = ferric_corpus.resolve(), reference.resolve()
     output = output.absolute()
     with staged(files) as root, tempfile.TemporaryDirectory() as scratch:
@@ -194,6 +221,7 @@ def collect_examples(
 
     A failure is evidence, so Bazel keeps it; `verify` is what fails.
     """
+    _require_no_network()
     runtime, output = runtime.absolute(), output.absolute()
     candidate = ("--ferric-bin", str(ferric.resolve()))
     output.mkdir(parents=True, exist_ok=True)
@@ -219,15 +247,16 @@ def collect_examples(
         write_json(output / "status.json", codes)
         shutil.copyfile(manifest, output / EXAMPLES_MANIFEST.name)
         _copy_files(root / ".ferric-compat/failures", output / "failures")
-    entries = json.loads((output / EXAMPLES_MANIFEST.name).read_text())["files"]
-    _require_reference(
-        [
-            f"{path}: {entry['clips']['termination']['kind']} of CLIPS"
-            for path, entry in entries.items()
-            if entry.get("clips")
-            and entry["clips"]["termination"]["kind"] in {"spawn-error", "timeout"}
-        ]
-    )
+    problems = []
+    for path, entry in _manifest(output)["files"].items():
+        if not entry.get("oracle"):
+            continue
+        clips = entry.get("clips") or {}
+        end = clips.get("termination", {}).get("kind", "no run")
+        if end != "exit" or clips.get("harness_error"):
+            detail = clips.get("observation_error", "no result")
+            problems.append(f"{path}: {end} of CLIPS: {detail}\n{clips.get('stderr', '')}")
+    _require_reference(problems)
 
 
 @app.command()
@@ -278,6 +307,15 @@ def bind(
     for name in EVIDENCE_FILES:
         (output / name).unlink(missing_ok=True)
 
+    # Every input of a Bazel action is a link, so only the checkout shows a fixture
+    # whose content is not in the reviewed diff.
+    if links := [
+        str(file.relative_to(root))
+        for directory in FIXTURES
+        for file in (root / directory).rglob("*")
+        if file.is_symlink()
+    ]:
+        raise typer.BadParameter(f"fixtures must not be symlinks: {', '.join(sorted(links))}")
     summary = corpus_summary.load_summary(corpus)
     checkout = corpus_summary.checkout_identity(root)
     if summary["checkout"]["revision"] != UNBOUND_REVISION:
@@ -289,7 +327,7 @@ def bind(
         # A run that produced no usable report has no identity.
         if "revision" in run:
             run["revision"] = checkout["revision"]
-    manifest = json.loads((examples / EXAMPLES_MANIFEST.name).read_text())
+    manifest = _manifest(examples)
     candidate = manifest.get("candidate", {})
     if candidate.get("binary_sha256") != sha256_bytes(ferric.read_bytes()):
         raise typer.BadParameter("the manifest describes another Ferric program")
@@ -318,7 +356,8 @@ def compare(
 ) -> None:
     """Report how the head differs from the base; fail when it lost a compatible outcome.
 
-    Prints `changed=true` or `changed=false`: whether any outcome or the corpus differs.
+    Prints `changed=true` or `changed=false`: whether any outcome, the corpus or what
+    the scanner says about a file differs.
     """
     base, head, output = _from_caller(base), _from_caller(head), _from_caller(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -326,6 +365,16 @@ def compare(
     commits = [summary["checkout"]["revision"] for summary in summaries]
     if base_sha not in (None, commits[0]):
         raise typer.BadParameter(f"the base evidence describes {commits[0]}, not {base_sha}")
+    for name, side, commit in zip(("base", "head"), (base, head), commits, strict=True):
+        if (assessed := _manifest(side)["candidate"]["commit_sha"]) != commit:
+            raise typer.BadParameter(f"the {name} evidence mixes {commit} and {assessed}")
+    # A divergence has an outcome. A run that failed has none for some fixture, and
+    # then nothing that the head does to that fixture would count as a regression.
+    if json.loads((base / "status.json").read_text()).get("run") != 0:
+        raise typer.BadParameter(
+            f"the base commit {commits[0]} has no complete evidence to compare with: "
+            "an engine failed there; see its compat-manifest.json"
+        )
     links = ("--base-sha", commits[0], "--head-sha", commits[1])
     if repo:
         links += ("--repo", repo)
@@ -354,6 +403,9 @@ def compare(
     with (output / "compat-diff.tsv").open(newline="", encoding="utf-8") as file:
         changed = any(row["change"] != "unchanged" for row in csv.DictReader(file, delimiter="\t"))
     changed |= summaries[0]["corpus"] != summaries[1]["corpus"]
+    # The list also has every malformed file, which is no difference.
+    observations = json.loads((output / "compat-scanner-diff.json").read_text())["changes"]
+    changed |= any(row["change"] != "structured-evidence" for row in observations)
     print(f"changed={str(changed).lower()}")
     if any(codes):
         raise typer.Exit(1)

@@ -51,6 +51,14 @@ cc_binary(
     ],
 )
 
+# The runtime without a container is started through this program instead.
+cc_binary(
+    name = "ferric-clips-confine",
+    srcs = ["ferric-clips-confine.c"],
+    copts = _COPTS,
+    target_compatible_with = LINUX,
+)
+
 cc_binary(
     name = "ferric-clips-launcher",
     srcs = ["ferric-clips-launcher.c"],
@@ -108,6 +116,7 @@ _RUNTIME_FILES = [
 clips_runtime(
     name = "runtime",
     clips = "@debian_clips//:clips",
+    confine = ":ferric-clips-confine",
     libraries = [
         "@debian_libc6//:libc.so.6",
         "@debian_libc6//:libm.so.6",

@@ -3,8 +3,9 @@
 #
 #     tools/ci/compare_compat.sh BASE_COMMIT OUTPUT_DIR
 #
-# Fails when HEAD lost a compatible outcome that the base has; together with
-# //tests/compat:gate_test, that is the blocking compatibility check. Writes
+# Fails when HEAD lost a compatible outcome that the base has, or when the base
+# has no complete evidence; together with //tests/compat:gate_test, that is the
+# blocking compatibility check. Writes
 #
 #     OUTPUT_DIR/base, OUTPUT_DIR/head   the evidence of each commit
 #     OUTPUT_DIR/report                  the reports; compat-diff-report.md is
@@ -22,7 +23,7 @@ main() {
         echo "usage: tools/ci/compare_compat.sh BASE_COMMIT OUTPUT_DIR" >&2
         exit 2
     fi
-    local base output head
+    local base output head gate
     mkdir -p "$2"
     output="$(cd "$2" && pwd)"
     cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -31,7 +32,9 @@ main() {
     bazel run //tests/compat:bind -- "$output/head" >&2
 
     # Commits from before the gate was a Bazel test have no evidence to compare.
-    if ! git cat-file -e "$base:tests/compat/BUILD.bazel" 2>/dev/null; then
+    # Unlike `git cat-file`, this fails when git cannot read the commit's tree.
+    gate="$(git ls-tree --name-only "$base" -- tests/compat/BUILD.bazel)"
+    if [[ -z "$gate" ]]; then
         mkdir -p "$output/report"
         printf '## CLIPS Compatibility Comparison\n\n%s\n' \
             "No comparison: the base commit ${base:0:10} predates //tests/compat." \
