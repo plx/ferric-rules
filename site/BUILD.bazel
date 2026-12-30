@@ -52,6 +52,7 @@ _PROGRAMS = {
     "build_program": "tools/build.mjs",
     "check_dist": "tools/check-dist.mjs",
     "chromium_pin": "tools/chromium-pin.mjs",
+    "format_program": "tools/format.mjs",
     "typecheck": "tools/typecheck.mjs",
 }
 
@@ -134,6 +135,13 @@ prettier.prettier_test(
     chdir = package_name(),
     data = [":all_sources"],
     include_transitive_types = True,
+    node_toolchain = NODE24,
+)
+
+js_binary(
+    name = "format",
+    data = [":node_modules/prettier"],
+    entry_point = ":format_program",
     node_toolchain = NODE24,
 )
 
