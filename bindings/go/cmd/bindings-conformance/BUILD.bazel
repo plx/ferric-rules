@@ -6,3 +6,12 @@ go_binary(
     visibility = ["//visibility:public"],
     deps = ["//bindings/go"],
 )
+
+filegroup(
+    name = "module_srcs",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
+    visibility = ["//bindings/go:__pkg__"],
+)

@@ -49,3 +49,15 @@ write_source_file(
     out_file = "lib/libferric_rules_ffi.a",
     tags = ["manual"],
 )
+
+filegroup(
+    name = "module_srcs",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "lib/*.a",
+        ],
+    ),
+    visibility = ["//bindings/go:__pkg__"],
+)

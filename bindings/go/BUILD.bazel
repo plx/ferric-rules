@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/go:golangci_lint.bzl", "golangci_lint_test")
 
 go_library(
     name = "go",
@@ -22,5 +23,21 @@ go_test(
         "//bindings/go/internal/ffi",
         "@com_github_stretchr_testify//require",
         "@net_pgregory_rapid//:rapid",
+    ],
+)
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    size = "small",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "*.md",
+            "BUILD.bazel",
+        ],
+    ) + [
+        # A package that does not declare its module_srcs is an error, not a gap.
+        "//bindings/go/{}:module_srcs".format(package)
+        for package in subpackages(include = ["**"])
     ],
 )

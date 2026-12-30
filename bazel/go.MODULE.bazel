@@ -1,4 +1,4 @@
-"""Go: the SDK and the modules of go.mod."""
+"""Go: the SDK, the modules of go.mod, and what golangci-lint needs."""
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 
@@ -16,3 +16,12 @@ go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.config(version_selection = "fast_imprecise")
 go_deps.from_file(go_mod = "//bindings/go:go.mod")
 use_repo(go_deps, "com_github_stretchr_testify", "net_pgregory_rapid")
+
+go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy")
+
+go_module_proxy(
+    name = "go_module_proxy",
+    go = "@go_sdk//:bin/go",
+    go_mod = "//bindings/go:go.mod",
+    go_sum = "//bindings/go:go.sum",
+)
