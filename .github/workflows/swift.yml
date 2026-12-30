@@ -1,5 +1,5 @@
-# Builds and tests the Swift package (macOS runner), and compares its semantics
-# with Rust on the shared bindings-conformance corpus, on pull requests and
+# Builds and tests the Swift package with Cargo and Xcode (macOS runner), and
+# checks it on the shared bindings-conformance corpus, on pull requests and
 # pushes to main that touch the Swift binding, the Rust crates beneath it or the
 # corpus and its runner, and on manual dispatch.
 name: Swift
@@ -17,6 +17,7 @@ on:
       - "crates/ferric-rules/Cargo.toml"
       - "crates/ferric-rules/src/**"
       - "tests/bindings-conformance/**"
+      - "tests/swift-consumer/**"
       - "tools/bindings-conformance-adapter/**"
       - "tools/ferric-tools/pyproject.toml"
       - "tools/ferric-tools/src/ferric_tools/_paths.py"
@@ -40,6 +41,7 @@ on:
       - "crates/ferric-rules/Cargo.toml"
       - "crates/ferric-rules/src/**"
       - "tests/bindings-conformance/**"
+      - "tests/swift-consumer/**"
       - "tools/bindings-conformance-adapter/**"
       - "tools/ferric-tools/pyproject.toml"
       - "tools/ferric-tools/src/ferric_tools/_paths.py"
@@ -80,11 +82,12 @@ jobs:
       - name: Test Swift 6 concurrency and lifetime contracts
         run: swift test --package-path bindings/swift -Xswiftc -strict-concurrency=complete
       - uses: astral-sh/setup-uv@v7
-      - name: Compare Swift with Rust on the shared semantic corpus
+      - name: Check Swift on the shared semantic corpus
         run: |
           scripts/build-bindings-conformance-swift.sh
           uv run --locked --project tools/ferric-tools \
-            ferric-bindings-conformance --binding rust --binding swift
+            ferric-bindings-conformance --binding swift \
+            --adapter swift=target/bindings-conformance/swift-adapter
       # The conformance adapter is a macOS tool, so iOS builds only the wrapper.
       - name: Build iOS device wrapper
         run: |
