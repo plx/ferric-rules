@@ -40,4 +40,9 @@ common:release --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
 common --test_output=errors
 common --test_summary=terse
 
+# ── Swift ────────────────────────────────────────────────────────────────────
+# Tests the native libraries in bindings/swift/Artifacts, which
+# `bazel run //bindings/swift:stage` put there, instead of building them.
+common:staged-swift-artifacts --//bindings/swift:artifacts=//bindings/swift:staged_artifacts
+
 try-import %workspace%/.bazelrc.user

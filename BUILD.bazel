@@ -5,6 +5,7 @@ exports_files(
         "LICENSE-APACHE",
         "LICENSE-MIT",
         "README.md",
+        "THIRD_PARTY_NOTICES.md",
         "rustfmt.toml",
     ],
     visibility = ["//visibility:public"],

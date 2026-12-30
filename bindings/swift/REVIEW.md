@@ -31,7 +31,22 @@ the native contract it relies on.
     must change with them.
   - `FactID` ownership is checked before any native call.
 
+- **`swiftpm.sh` must not pass without testing.** `swift test` exits 0 when it
+  finds no tests, so the script compares the number that ran with the number of
+  `@Test` in the sources. Command substitutions are plain assignments, because
+  `--sdk "$(cmd)"` would hide a failure.
+- **`//bazel/apple:archive_only` is for static libraries.** Its toolchain has no
+  linker, and nothing that links may be built with it. `MODULE.bazel` registers it
+  before `@llvm`, which matches macOS too, and the build of the XCFramework must
+  not come to need Apple's SDK.
+
 ## Always check
+
+- **One build definition.** `Package.swift` alone says how the Swift code is
+  built, since that is what users of the package get. Bazel builds the native
+  libraries and runs SwiftPM.
+- **A new macOS test** takes `SWIFTPM_TEST_ATTRS`. Without the `requires-macos` tag
+  and `target_compatible_with`, it fails on Linux or never runs on a Mac.
 
 - **Concurrency checking.** The package stays in Swift 6 language mode:
   `swift-tools-version: 6.0`, `swiftLanguageModes: [.v6]`, and no per-target

@@ -4,6 +4,8 @@ ignore_directories([
     "**/target",
     "**/dist",
     "**/.astro",
+    "**/.build",
+    "**/.swiftpm",
     ".claude/worktrees",
     ".ferric-compat",
 ])

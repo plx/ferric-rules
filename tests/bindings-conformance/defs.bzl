@@ -1,10 +1,13 @@
 """One test per binding over the shared semantic corpus."""
 
 load("@rules_python//python:defs.bzl", "py_test")
+load("//bindings/swift:swiftpm.bzl", "SWIFTPM_TEST_ATTRS")
 
 # Also checked against corpus.json by the runner.
 _BINDINGS = ["c", "go", "node", "python", "rust", "swift"]
-_MACOS_ONLY = ["swift"]
+
+# The Swift adapter compiles the package before it runs.
+_EXTRA_ATTRS = {"swift": SWIFTPM_TEST_ATTRS | {"size": "medium"}}
 
 def bindings_conformance_tests(name, adapters, **kwargs):
     """Declares <name>_<binding>_test for every binding and a suite called <name>."""
@@ -15,7 +18,6 @@ def bindings_conformance_tests(name, adapters, **kwargs):
         tests.append("{}_{}_test".format(name, binding))
         py_test(
             name = tests[-1],
-            size = "small",
             main_module = "ferric_tools.bindings_conformance",
             args = [
                 "--binding={}".format(binding),
@@ -25,8 +27,7 @@ def bindings_conformance_tests(name, adapters, **kwargs):
                 adapter,
                 "//tests/bindings-conformance:corpus",
             ],
-            target_compatible_with = ["@platforms//os:macos"] if binding in _MACOS_ONLY else [],
             deps = ["//tools/ferric-tools:bindings_conformance"],
-            **kwargs
+            **({"size": "small"} | kwargs | _EXTRA_ATTRS.get(binding, {}))
         )
     native.test_suite(name = name, tests = tests)
