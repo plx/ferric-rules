@@ -20,19 +20,23 @@ _ARCHIVE_ONLY = "//bazel/apple:archive_only"
 _PLATFORMS = "//command_line_option:platforms"
 _SHIPPED = "//bazel/rust:shipped"
 
+def _profile(settings, platform):
+    if settings[_SHIPPED] == "release":
+        return RELEASE_SETTINGS
+
+    # Tests run the macOS library, on threads of Swift with 512 KiB of stack. The
+    # frames of an unoptimized engine are too large for that. Nothing runs the
+    # libraries for iOS.
+    return {setting: settings[setting] for setting in RELEASE_SETTINGS} | {
+        "//command_line_option:compilation_mode": "opt" if platform == "macos" else "fastbuild",
+    }
+
 def _slices_transition_impl(settings, _attr):
     unknown = [name for name in settings[_ENABLED] if name not in _SLICES]
     if unknown:
         fail("unknown XCFramework slices {}; choose from {}".format(unknown, sorted(_SLICES)))
-    if settings[_SHIPPED] == "release":
-        profile = RELEASE_SETTINGS
-    else:
-        # Without optimization: no other target would share an optimized build.
-        profile = {setting: settings[setting] for setting in RELEASE_SETTINGS} | {
-            "//command_line_option:compilation_mode": "fastbuild",
-        }
     return {
-        name: profile | {
+        name: _profile(settings, _SLICES[name].platform) | {
             _ARCHIVE_ONLY: True,
             _PLATFORMS: [str(Label("@rules_rs//rs/platforms:" + _SLICES[name].triple))],
         }

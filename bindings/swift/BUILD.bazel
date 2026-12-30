@@ -52,7 +52,7 @@ sh_binary(
     srcs = ["stage.sh"],
     args = select({
         "//bazel/rust:shipped_release": ["release"],
-        "//conditions:default": ["unoptimized"],
+        "//conditions:default": ["fast"],
     }),
     data = [":built_artifacts"],
     tags = ["manual"],
