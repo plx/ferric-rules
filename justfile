@@ -68,12 +68,16 @@ check-changed base="origin/main":
     python3 tools/ci/select_targets.py select --bazel-diff "$scratch/bazel-diff" \
         --base "$(git merge-base "{{base}}" HEAD)" --patterns "$scratch/targets"
     if [[ -s "$scratch/targets" ]]; then
-        bazel test --config=lint --target_pattern_file="$scratch/targets"
+        status=0
+        bazel test --config=lint --skip_incompatible_explicit_targets \
+            --target_pattern_file="$scratch/targets" || status=$?
+        # 4: the build passed, and none of the targets is a test.
+        if [[ "$status" != 4 ]]; then exit "$status"; fi
     fi
 
 # Format Rust, Python and the site
 fmt:
-    cargo fmt --all
+    find crates examples tools -name '*.rs' -not -path '*/target/*' -not -path '*/node_modules/*' -print0 | xargs -0 bazel run --run_in_cwd @rules_rust//tools/upstream_wrapper:rustfmt -- --edition 2021
     bazel run --run_in_cwd //tools/ferric-tools:ruff -- check --fix tools/ferric-tools/src tools/ferric-tools/tests
     bazel run --run_in_cwd //tools/ferric-tools:ruff -- format tools/ferric-tools/src tools/ferric-tools/tests
     bazel run //site:format
@@ -101,7 +105,7 @@ tool name *args:
 
 # Run a Criterion benchmark in the release profile, e.g. `just bench join`
 bench name *args:
-    CRITERION_HOME="$PWD/target/criterion" bazel run --config=release //crates/ferric-rules:{{name}}_bench -- --bench {{args}}
+    CRITERION_HOME="$PWD/target/criterion" bazel run --config=release //crates/ferric-rules:{{name}}_bench -- --bench "${@:2}"
 
 # Check the absolute limits on the main workloads
 bench-thresholds:

@@ -3,6 +3,7 @@ load("@crates//ferric-rules-ffi:data.bzl", "aliases", "all_crate_deps", "crate_d
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/cargo:cargo_test.bzl", "cargo_test")
 load("//bazel/cargo:package.bzl", "cargo_package")
 load("//bazel/cc:header_compile_test.bzl", "header_compile_test")
 load("//bazel/rust:defs.bzl", "BARE", "ferric_rust_benches", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_static_library", "ferric_rust_test", "variant_aliases", "variant_deps")
@@ -422,3 +423,16 @@ c_tsan_test(
         ("canary_use_after_free", "AddressSanitizer: heap-use-after-free"),
     ]
 ]
+
+# The documented build of the C library for those who use Cargo. Nothing else here
+# links the shared library or uses the `ffi-*` profiles of Cargo.toml.
+cargo_test(
+    name = "cargo_build_test",
+    size = "medium",
+    commands = ["build -p ferric-rules-ffi --profile ffi-dev"],
+    creates = [
+        "ffi-dev/libferric_rules_ffi.a",
+        "ffi-dev/libferric_rules_ffi.so",
+    ],
+    repository = "cargo_1_75_linux_x86_64",
+)

@@ -1,5 +1,6 @@
 """Rules for the Python binding: built once, tested on every supported interpreter."""
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_python//python:defs.bzl", "PyInfo")
 load("@rules_python//python:pytest_test.bzl", "pytest_test")
 
@@ -85,7 +86,7 @@ def _maturin_dist_impl(ctx):
     args.add("--package", ctx.label.package)
     args.add("--sources", sources)
     args.add("--out", out.path)
-    if ctx.var["COMPILATION_MODE"] == "opt":
+    if ctx.var["COMPILATION_MODE"] == "opt" or ctx.attr._shipped[BuildSettingInfo].value == "release":
         args.add("--optimize")
     ctx.actions.run(
         mnemonic = "MaturinDist",
@@ -109,7 +110,7 @@ The output has the directories `wheel`, `sdist` and `sdist-wheel` with one file
 each; the last wheel is built from the sdist alone. The oldest supported
 interpreter builds the first wheel and the newest one the last.
 
-With `-c opt` the wheels are what a user gets; otherwise Cargo does not optimize,
+With `-c opt` or `--config=shipped` the wheels are what a user gets; otherwise Cargo does not optimize,
 because the build takes minutes. The sdist has only the files that `cargo_package`
 exports, so it lacks the tests that `maturin sdist` includes in a checkout.""",
     cfg = _any_interpreter,
@@ -121,6 +122,7 @@ exports, so it lacks the tests that `maturin sdist` includes in a checkout.""",
             allow_single_file = True,
             cfg = "exec",
         ),
+        "_shipped": attr.label(default = "//bazel/rust:shipped", providers = [BuildSettingInfo]),
         "_maturin": attr.label(default = "@ferric_python_pip//maturin:data", cfg = "exec"),
         "_tool": attr.label(default = "//bazel/python:maturin_dist", cfg = "exec", executable = True),
     },

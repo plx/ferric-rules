@@ -1,4 +1,4 @@
-"""`cargo check` with the Cargo and rustc of one release, as a test."""
+"""Cargo commands with the Cargo and rustc of one release, as a test."""
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
@@ -8,7 +8,7 @@ def _is_crate_root(path):
         path.endswith(".rs") and ("/benches/" in path or "/examples/" in path)
     )
 
-def _checked_dependencies_impl(ctx):
+def _dependencies_impl(ctx):
     archive = ctx.actions.declare_file(ctx.label.name + ".tar.gz")
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
 
@@ -20,7 +20,7 @@ def _checked_dependencies_impl(ctx):
     ]))
     ctx.actions.run(
         executable = ctx.executable._script,
-        arguments = ["dependencies", archive.path, listing.path] + ctx.attr.flags,
+        arguments = ["dependencies", archive.path, listing.path] + ctx.attr.commands,
         inputs = ctx.files.graph + ctx.files.vendor + ctx.files.sysroot + [listing],
         outputs = [archive],
         env = ctx.attr.env | {
@@ -28,8 +28,8 @@ def _checked_dependencies_impl(ctx):
             "VENDOR": ctx.files.vendor[0].path,
             "WORK": ctx.attr.work,
         },
-        mnemonic = "CargoCheckDependencies",
-        progress_message = "Checking the crates.io packages for %{label}",
+        mnemonic = "CargoDependencies",
+        progress_message = "Compiling the crates.io packages for %{label}",
         resource_set = _all_cpus,
     )
     return DefaultInfo(files = depset([archive]))
@@ -37,19 +37,19 @@ def _checked_dependencies_impl(ctx):
 def _all_cpus(_os, _inputs):
     return {"cpu": 4, "memory": 2048}
 
-_checked_dependencies = rule(
-    implementation = _checked_dependencies_impl,
+_dependencies = rule(
+    implementation = _dependencies_impl,
     attrs = {
         "cargo": attr.label(allow_single_file = True, mandatory = True),
+        "commands": attr.string_list(mandatory = True),
         "env": attr.string_dict(),
-        "flags": attr.string_list(mandatory = True),
         "graph": attr.label(allow_files = True, mandatory = True),
         "sysroot": attr.label(allow_files = True, mandatory = True),
         "vendor": attr.label(allow_files = True, mandatory = True),
         "work": attr.string(mandatory = True),
         "workspace": attr.label(allow_files = True, mandatory = True),
         "_script": attr.label(
-            default = "//bazel/cargo:cargo_check.sh",
+            default = "//bazel/cargo:cargo_test.sh",
             allow_single_file = True,
             executable = True,
             cfg = "exec",
@@ -62,13 +62,16 @@ _PLATFORM = [
     "@platforms//os:linux",
 ]
 
-def cargo_check_test(name, repository, flags, env = {}, **kwargs):
-    """Checks the workspace with the Cargo and rustc of a `cargo_sysroot`.
+def cargo_test(name, repository, commands, creates = [], env = {}, **kwargs):
+    """Runs Cargo on the workspace, with the Cargo and rustc of a `cargo_sysroot`.
+
+    A command that links uses the machine's `cc`, as for any user of Cargo.
 
     Args:
       name: target name.
       repository: name of the `cargo_sysroot`, visible from the root module.
-      flags: one string of `cargo check` flags for each run.
+      commands: one string for each run, such as "check --workspace".
+      creates: files that they have to leave in the target directory.
       env: extra variables.
       **kwargs: passed to `sh_test`.
     """
@@ -77,11 +80,11 @@ def cargo_check_test(name, repository, flags, env = {}, **kwargs):
     vendor = "@cargo_vendor//:vendor"
     work = "/tmp/ferric-" + name
 
-    _checked_dependencies(
+    _dependencies(
         name = name + "_dependencies",
         cargo = cargo,
+        commands = commands,
         env = env,
-        flags = flags,
         graph = "//bazel/cargo:graph",
         sysroot = sysroot,
         target_compatible_with = _PLATFORM,
@@ -91,11 +94,11 @@ def cargo_check_test(name, repository, flags, env = {}, **kwargs):
     )
     sh_test(
         name = name,
-        srcs = ["//bazel/cargo:cargo_check.sh"],
+        srcs = ["//bazel/cargo:cargo_test.sh"],
         args = [
             "test",
             "$(rootpath {}_dependencies)".format(name),
-        ] + ["'{}'".format(f) for f in flags],
+        ] + ["'{}'".format(command) for command in commands],
         data = [
             name + "_dependencies",
             cargo,
@@ -105,6 +108,7 @@ def cargo_check_test(name, repository, flags, env = {}, **kwargs):
         ],
         env = env | {
             "CARGO_BIN": "$(rootpath {})".format(cargo),
+            "CREATES": " ".join(creates),
             "VENDOR": "$(rootpath {})".format(vendor),
             "WORK": work,
         },

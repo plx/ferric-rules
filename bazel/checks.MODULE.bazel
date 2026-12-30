@@ -45,6 +45,9 @@ sanitizer_toolchains.toolchain(
     edition = "2021",
     version = "1.99.1",
 )
+
+# //bazel/sanitizers uses the second one. Bazel's warning about it, and
+# `bazel mod tidy`, which removes it, are wrong.
 use_repo(sanitizer_toolchains, "rust_sanitizer", "rustc_linux_x86_64_1_99_1")
 
 http_archive(

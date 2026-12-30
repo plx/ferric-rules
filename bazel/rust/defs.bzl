@@ -400,7 +400,6 @@ def ferric_rust_integration_tests(
         srcs,
         deps,
         modules = {},
-        overrides = {},
         shared_srcs = [],
         **kwargs):
     """One test target for each file in `tests/`, as Cargo does, and a suite.
@@ -410,12 +409,11 @@ def ferric_rust_integration_tests(
       srcs: the crate roots, normally `glob(["tests/*.rs"])`.
       deps: dependencies of every test.
       modules: extra sources for a crate root, by its file stem.
-      overrides: extra attributes for a crate root, by its file stem.
       shared_srcs: extra sources for every crate root.
       **kwargs: passed to every `ferric_rust_test`.
     """
     tests = [src.split("/")[-1].removesuffix(".rs") for src in srcs]
-    for stem in list(modules) + list(overrides):
+    for stem in modules:
         if stem not in tests:
             fail("{} is not one of the tests of {}".format(stem, name))
     for src, stem in zip(srcs, tests):
@@ -424,7 +422,7 @@ def ferric_rust_integration_tests(
             srcs = [src] + shared_srcs + modules.get(stem, []),
             crate_root = src,
             deps = deps,
-            **(kwargs | overrides.get(stem, {}))
+            **kwargs
         )
     native.test_suite(name = name, tests = tests)
 

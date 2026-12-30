@@ -23,7 +23,7 @@ makes many targets build or test something other than their names say.
   `rust/profiles.bzl`, so that the same test can run on the release build. With a
   plain `opt_*` rule, no run ever tests what users get. A `release_*` rule below a
   target of `//...` puts the slow build into every PR.
-- **The oldest supported Rust.** `cargo/cargo_check.sh` runs the Cargo and rustc
+- **The oldest supported Rust.** `cargo/cargo_test.sh` runs the Cargo and rustc
   of the release that the target names, whatever `rust-toolchain.toml` says.
   `msrv_1_75_test` (the workspace without the Python crate) and
   `python_msrv_1_83_test` keep `--locked`, and each checks the default features and

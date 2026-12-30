@@ -76,6 +76,6 @@ common:remote-write --remote_upload_local_results
 # ── Swift ────────────────────────────────────────────────────────────────────
 # Tests the native libraries in bindings/swift/Artifacts, which
 # `bazel run //bindings/swift:stage` put there, instead of building them.
-common:staged-swift-artifacts --//bindings/swift:artifacts=//bindings/swift:staged_artifacts
+common:staged-swift-artifacts --//bindings/swift:staged
 
 try-import %workspace%/.bazelrc.user

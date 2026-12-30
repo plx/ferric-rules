@@ -1,4 +1,5 @@
 load("@bazel_lib//lib:write_source_files.bzl", "write_source_files")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/apple:xcframework.bzl", "static_xcframework")
@@ -38,11 +39,24 @@ filegroup(
     ),
 )
 
-# --config=staged-swift-artifacts selects :staged_artifacts.
-label_flag(
+# Set by --config=staged-swift-artifacts.
+bool_flag(
+    name = "staged",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "staged_enabled",
+    flag_values = {":staged": "True"},
+)
+
+alias(
     name = "artifacts",
-    build_setting_default = ":built_artifacts",
-    # `//...` would build the default value.
+    actual = select({
+        ":staged_enabled": ":staged_artifacts",
+        "//conditions:default": ":built_artifacts",
+    }),
+    # `//...` would build it.
     tags = ["manual"],
 )
 
