@@ -85,6 +85,12 @@ jobs:
             --base "$BASE" --base-hashes "$RUNNER_TEMP/target-hashes/hashes.json" \
             --tag requires-macos --patterns "$RUNNER_TEMP/targets"
 
+      # A build reads only the parts that it uses, but bazel-diff reads all of it.
+      # What can change the file selects everything, so bazel-diff has not run.
+      - name: Check that MODULE.bazel.lock is complete
+        if: steps.select.outputs.mode == 'all'
+        run: bazel mod deps --lockfile_mode=error > /dev/null
+
       # ── Build and test ─────────────────────────────────────────────────────
       - name: Restore the disk cache
         if: steps.select.outputs.mode != 'none' && !inputs.cold

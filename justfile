@@ -89,6 +89,7 @@ fmt:
 
 # Rewrite the checked-in files that a build generates
 update-generated:
+    bazel mod deps --lockfile_mode=update > /dev/null
     bazel run //crates/ferric-rules-ffi:update_header
     bazel run //tools/dependency-policy:update_license_notices
 
