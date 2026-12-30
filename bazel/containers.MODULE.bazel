@@ -1,0 +1,150 @@
+"""Container images, and the Debian packages that they and the native CLIPS reference consist of.
+
+Changing the base image or a CLIPS package also changes the pins that
+docker/clips-reference/REVIEW.md lists.
+"""
+
+pull = use_repo_rule("@rules_img//img:pull.bzl", "pull")
+
+pull(
+    name = "debian_bookworm_slim",
+    digest = "sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241",
+    layer_handling = "eager",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+    registry = "index.docker.io",
+    repository = "library/debian",
+    tag = "bookworm-slim",
+)
+
+deb_package = use_repo_rule("//bazel/debian:deb_package.bzl", "deb_package")
+
+deb_package(
+    name = "debian_clips",
+    debs = {
+        "c/clips/clips_6.30-4.1_amd64.deb": "c3514a321372556e7f19272f87991257f6f2156a755993d5c39570811d3c596d",
+        "c/clips/clips_6.30-4.1_arm64.deb": "e934bbd3d4c3c02b878ba8e969216d05990e447877ca79be15a087ab290ba876",
+    },
+    files = {"clips": "usr/bin/clips"},
+)
+
+deb_package(
+    name = "debian_libclips",
+    debs = {
+        "c/clips/libclips_6.30-4.1_amd64.deb": "dfcd2715d532a7f165d299c8f84ad0c9f5e6b92ae050bca6010255b5107b8e87",
+        "c/clips/libclips_6.30-4.1_arm64.deb": "48cf045ed692e58232e682adccb3af0af67e7c3864f3816da438e96dc05155af",
+    },
+    files = {
+        "libclips.so.6": "usr/lib/libclips.so.6",
+        "libclips.so.6.30": "usr/lib/libclips.so.6.30",
+    },
+)
+
+deb_package(
+    name = "debian_libclips_dev",
+    debs = {
+        "c/clips/libclips-dev_6.30-4.1_amd64.deb": "80146a1bf090a722f753c7c90f1b0bffbd30727480cec1f3cd5955fd3a93385f",
+        "c/clips/libclips-dev_6.30-4.1_arm64.deb": "7b15c37db273776e1965d8a9bdafc0febf01c73ffda336644a2fdb62fdaea667",
+    },
+    headers = True,
+)
+
+# The version in debian_bookworm_slim, so that the native reference runs the
+# same loader and C library as the container.
+deb_package(
+    name = "debian_libc6",
+    debs = {
+        "g/glibc/libc6_2.36-9+deb12u14_amd64.deb": "ba4f88f73dbc3ae9055f3c20f4523bfdbaf1ad13ff95e258924f77d20b4fbedf",
+        "g/glibc/libc6_2.36-9+deb12u14_arm64.deb": "01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4",
+    },
+    files = {
+        "libc.so.6": "lib/{triplet}/libc.so.6",
+        "libm.so.6": "lib/{triplet}/libm.so.6",
+        "loader": "lib/{triplet}/{loader}",
+    },
+)
+
+deb_package(
+    name = "debian_libssl3",
+    debs = {
+        "o/openssl/libssl3_3.0.20-1~deb12u2_amd64.deb": "89be24b41bff568ee6e7caf5680a3d808e80315ed92e407056ce0fa7a5bda025",
+        "o/openssl/libssl3_3.0.20-1~deb12u2_arm64.deb": "a256e03cc3abd7243ac5c6ee91a9deb56478221ef0d3c2b0748551e13140c0bf",
+    },
+    files = {"libcrypto.so.3": "usr/lib/{triplet}/libcrypto.so.3"},
+)
+
+deb_package(
+    name = "debian_libssl_dev",
+    debs = {
+        "o/openssl/libssl-dev_3.0.20-1~deb12u2_amd64.deb": "43ef5c109056b1507a0972631ee8292e727029aeda1516b4672cb041730ae3af",
+        "o/openssl/libssl-dev_3.0.20-1~deb12u2_arm64.deb": "c6941a83bebd83d2a1cd2db56418062d8f48b3200786aacafa194b75a93a3702",
+    },
+    headers = True,
+)
+
+# Programs of the benchmark image.
+deb_package(
+    name = "debian_jq",
+    debs = {
+        "j/jq/jq_1.6-2.1+deb12u2_amd64.deb": "f2303584378ac85f6d3a9ae8e46412196061681e81610d3b020abe4b5d389eb0",
+        "j/jq/jq_1.6-2.1+deb12u2_arm64.deb": "c232e9407e0f47006dd6077804c1274fd2e4f8be02efc78822db748ed65bea99",
+    },
+    files = {"jq": "usr/bin/jq"},
+)
+
+deb_package(
+    name = "debian_libjq1",
+    debs = {
+        "j/jq/libjq1_1.6-2.1+deb12u2_amd64.deb": "f501b6349a3c2462af59e7a598ebd71e7889de46c9ddf852eb12ebeba7df21a2",
+        "j/jq/libjq1_1.6-2.1+deb12u2_arm64.deb": "2f5b9f70fd6d954123c3c8d0a1b306fe3703dc88c6362ccbe28713e55e7a730b",
+    },
+    files = {"libjq.so.1": "usr/lib/{triplet}/libjq.so.1"},
+)
+
+deb_package(
+    name = "debian_libonig5",
+    debs = {
+        "libo/libonig/libonig5_6.9.8-1_amd64.deb": "59ecfce6d88c7c4b09496ce182b3b8303e8e8477664e009b16ae83a09cd12be7",
+        "libo/libonig/libonig5_6.9.8-1_arm64.deb": "4693ac0f4fc8f2b8b4a7854463a8061a5b0fe7a7c2eb46b9cc21bc4c3adaf1ee",
+    },
+    files = {"libonig.so.5": "usr/lib/{triplet}/libonig.so.5"},
+)
+
+deb_package(
+    name = "debian_bc",
+    debs = {
+        "b/bc/bc_1.07.1-3+b1_amd64.deb": "baaa4e935c5e3bcd57d4f2f4e7a1ddc67bd4eb8629d98f97a696548849ae01ac",
+        "b/bc/bc_1.07.1-3_arm64.deb": "05c76885eb988eb171087e7c41dd7d2e3da521ffd1fe88f955f8e69c81ff16fb",
+    },
+    files = {"bc": "usr/bin/bc"},
+)
+
+deb_package(
+    name = "debian_libreadline8",
+    debs = {
+        "r/readline/libreadline8_8.2-1.3_amd64.deb": "e02ebbd3701cf468dbf98d6d917fbe0325e881f07fe8b316150c8d2a64486e66",
+        "r/readline/libreadline8_8.2-1.3_arm64.deb": "f3b162b7c1e05430607e792ebdbfc417cbd1f1d32cf83664133ae63d811a72d2",
+    },
+    files = {"libreadline.so.8": "lib/{triplet}/libreadline.so.8"},
+)
+
+deb_package(
+    name = "debian_time",
+    debs = {
+        "t/time/time_1.9-0.2_amd64.deb": "10257c6fe888e6578550b1f20705d282dd630b76f8df0c006aec3031fefe5e23",
+        "t/time/time_1.9-0.2_arm64.deb": "79ea009c4785d294ac17150e7cf5c5f32d04ab6a52f121c114770d5381e0d597",
+    },
+    files = {"time": "usr/bin/time"},
+)
+
+deb_package(
+    name = "hyperfine",
+    debs = {
+        "hyperfine_1.18.0_amd64.deb": "29efc2e0e637e88a37d7565872c9411b1b6b797d762b4ef74f9d8d1b572aed49",
+        "hyperfine_1.18.0_arm64.deb": "940c243df265bf7be0a392f9450793f3e50b678669d28bbd64e3ea7584b9b27f",
+    },
+    files = {"hyperfine": "usr/bin/hyperfine"},
+    mirrors = ["https://github.com/sharkdp/hyperfine/releases/download/v1.18.0"],
+)

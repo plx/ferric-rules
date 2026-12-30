@@ -92,6 +92,9 @@ struct scenario_plan {
 };
 
 static struct observer_config config;
+/* The container uses the default. A caller that runs without one names the
+   directory that stands for it. */
+static char repository_root[MAX_SCENARIO_PATH + 1] = REPOSITORY_ROOT;
 static void *observer_environment = NULL;
 static int observed_halt_rules = 0;
 static int observed_halt_execution = 0;
@@ -579,10 +582,22 @@ static void sha256_file(const char *path,
 }
 
 static int contained_in_repository(const char *path) {
-  const size_t root_length = sizeof(REPOSITORY_ROOT) - 1;
+  const size_t root_length = strlen(repository_root);
 
-  return strncmp(path, REPOSITORY_ROOT, root_length) == 0 &&
+  return strncmp(path, repository_root, root_length) == 0 &&
          path[root_length] == '/';
+}
+
+static void set_repository_root(const char *path) {
+  char resolved[PATH_MAX];
+  struct stat status;
+
+  if (path[0] != '/' || realpath(path, resolved) == NULL ||
+      strcmp(resolved, "/") == 0 || strlen(resolved) > MAX_SCENARIO_PATH ||
+      stat(resolved, &status) != 0 || !S_ISDIR(status.st_mode)) {
+    fail("repository root is not a directory");
+  }
+  (void)snprintf(repository_root, sizeof(repository_root), "%s", resolved);
 }
 
 static void resolve_regular_repository_file(
@@ -636,7 +651,7 @@ static void resolve_scenario_source(
     const char *relative_path, char output[MAX_SCENARIO_PATH + 1]) {
   char candidate[MAX_SCENARIO_PATH + 1];
   const int length = snprintf(candidate, sizeof(candidate), "%s/%s",
-                              REPOSITORY_ROOT, relative_path);
+                              repository_root, relative_path);
 
   if (length <= 0 || (size_t)length >= sizeof(candidate)) {
     fail("scenario source path is too long");
@@ -1214,11 +1229,16 @@ int main(int argc, char **argv) {
   int scenario_mode;
   int result = 0;
 
+  if (argc == 5 && strcmp(argv[1], "--repository-root") == 0) {
+    set_repository_root(argv[2]);
+    argc -= 2;
+    argv += 2;
+  }
   if (argc != 3 ||
       (strcmp(argv[1], "--source") != 0 &&
        strcmp(argv[1], "--scenario") != 0)) {
     fprintf(stderr,
-            "usage: ferric-clips-observer "
+            "usage: ferric-clips-observer [--repository-root <directory>] "
             "--source|--scenario <repository-path>\n");
     return 127;
   }
