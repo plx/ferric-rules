@@ -2,7 +2,9 @@
 
 rules_go has a race and an msan mode, but no asan mode. What `go test -asan`
 does is the "asan" build tag, -asan for the compiler and the linker, and
-external linking, and rules_go has a setting for each.
+external linking, and rules_go has a setting for each. The go command
+also instruments the C code of cgo packages; the `copts` of such a go_library
+have to do that here.
 
 The sanitizer runtime is the one that Rust ships; see //bazel/sanitizers.
 go_asan_runtime.patch keeps `-fsanitize=address` out of Go's runtime/asan, or

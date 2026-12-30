@@ -22,6 +22,11 @@ go_library(
         "//conditions:default": ["//crates/ferric-rules-ffi:ferric_rules_ffi_static"],
     }),
     cgo = True,
+    # The settings of go_asan_test do not reach the C code of the package.
+    copts = select({
+        "//bazel/sanitizers:asan_enabled": ["-fsanitize=address"],
+        "//conditions:default": [],
+    }),
     importpath = "github.com/plx/ferric-rules/bindings/go/internal/ffi",
     visibility = ["//bindings/go:__subpackages__"],
 )
