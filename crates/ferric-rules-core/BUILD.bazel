@@ -12,8 +12,8 @@ _FEATURES = [
 
 ferric_rust_library(
     name = "ferric-rules-core",
-    cargo_features = _FEATURES,
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     optional_deps = [dep for dep in all_crate_deps(normal = True) if dep.startswith("@crates//serde-")],
     tracing_deps = ["@crates//tracing"],
     deps = all_crate_deps(normal = True),
@@ -23,21 +23,21 @@ ferric_rust_test(
     name = "unit_tests",
     cargo = crate_data(),
     cargo_features = _FEATURES,
+    crate = ":ferric-rules-core",
     # proptest replays the recorded failures of the module under test, which it
     # finds next to the crate's sources.
     data = glob([
         "proptest-regressions/**",
         "src/**/*.rs",
     ]),
-    crate = ":ferric-rules-core",
     deps = all_crate_deps(normal_dev = True),
 )
 
 ferric_rust_benches(
     name = "benches",
-    cargo_features = _FEATURES,
     srcs = glob(["benches/*.rs"]),
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     deps = [":ferric-rules-core"] + all_crate_deps(
         normal = True,
         normal_dev = True,

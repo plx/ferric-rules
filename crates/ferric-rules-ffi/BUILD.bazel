@@ -147,24 +147,24 @@ cc_library(
 # A consumer whose enums are narrower than Rust's must not compile.
 header_compile_test(
     name = "header_c11_short_enums_test",
+    include = "ferric.h",
     copts = [
         "-std=c11",
         "-fshort-enums",
     ],
     dep = ":header",
-    include = "ferric.h",
     rejected_with = "must be 32 bits",
 )
 
 header_compile_test(
     name = "header_cxx98_short_enums_test",
+    include = "ferric.h",
     copts = [
         "-std=c++98",
         "-fshort-enums",
         "-DFERRIC_SERDE",
     ],
     dep = ":header",
-    include = "ferric.h",
     language = "c++",
     # C++98 has no static_assert; the fallback is an array type of negative size.
     rejected_with = "ferric_static_assert_",
@@ -173,6 +173,7 @@ header_compile_test(
 [
     header_compile_test(
         name = "header_cxx{}_test".format(year),
+        include = "ferric.h",
         copts = [
             "-std=c++" + year,
             "-pedantic-errors",
@@ -182,7 +183,6 @@ header_compile_test(
             "-DFERRIC_SERDE",
         ],
         dep = ":header",
-        include = "ferric.h",
         language = "c++",
     )
     for year in [
@@ -231,7 +231,10 @@ shipped_files(
 ferric_rust_static_library(
     name = "ferric_rules_ffi_static_bare",
     srcs = glob(["src/**/*.rs"]),
-    aliases = variant_aliases(aliases(), BARE),
+    aliases = variant_aliases(
+        aliases(),
+        BARE,
+    ),
     cargo = crate_data(),
     cargo_features = _FEATURES,
     rustc_flags = _CHECK_CFG,

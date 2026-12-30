@@ -48,11 +48,11 @@ cargo_test(
 cargo_test(
     name = "python_msrv_1_83_test",
     size = "large",
-    # The stable ABI needs no interpreter to build against.
-    env = {"PYO3_NO_PYTHON": "1"},
     commands = [
         "check -p ferric-rules-python",
         "check -p ferric-rules-python --all-features",
     ],
+    # The stable ABI needs no interpreter to build against.
+    env = {"PYO3_NO_PYTHON": "1"},
     repository = "cargo_1_83_linux_x86_64",
 )

@@ -11,8 +11,8 @@ _FEATURES = [
 
 ferric_rust_library(
     name = "ferric-rules-parser",
-    cargo_features = _FEATURES,
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     optional_deps = [dep for dep in all_crate_deps(normal = True) if dep.startswith("@crates//serde-")],
     deps = all_crate_deps(normal = True),
 )

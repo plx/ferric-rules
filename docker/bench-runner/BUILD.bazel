@@ -22,7 +22,13 @@ image_layer(
     default_metadata = file_metadata(mode = "0644"),
     file_metadata = {
         "/usr/bin/" + name: _EXECUTABLE
-        for name in ["bc", "clips", "hyperfine", "jq", "time"]
+        for name in [
+            "bc",
+            "clips",
+            "hyperfine",
+            "jq",
+            "time",
+        ]
     },
 )
 

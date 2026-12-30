@@ -32,7 +32,10 @@ ferric_rust_binary(
 ferric_rust_binary(
     name = "ferric_bare",
     srcs = glob(["src/**/*.rs"]),
-    aliases = variant_aliases(aliases(), BARE),
+    aliases = variant_aliases(
+        aliases(),
+        BARE,
+    ),
     cargo = crate_data(),
     cargo_features = _FEATURES,
     crate_name = "ferric",
@@ -45,7 +48,10 @@ ferric_rust_binary(
 ferric_rust_binary(
     name = "ferric_tracing",
     srcs = glob(["src/**/*.rs"]),
-    aliases = variant_aliases(aliases(), TRACING),
+    aliases = variant_aliases(
+        aliases(),
+        TRACING,
+    ),
     cargo = crate_data(),
     cargo_features = _FEATURES,
     crate_features = _FEATURES,

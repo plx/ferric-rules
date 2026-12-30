@@ -13,9 +13,9 @@ _FEATURES = [
 
 ferric_rust_library(
     name = "ferric-rules",
-    cargo_features = _FEATURES,
     aliases = aliases(),
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     deps = all_crate_deps(normal = True),
 )
 
@@ -33,12 +33,12 @@ _TEST_DEPS = [":ferric-rules"] + all_crate_deps(
 
 ferric_rust_test(
     name = "bench_workloads",
-    cargo_features = _FEATURES,
     srcs = ["tests/bench_workloads.rs"] + glob([
         "benches/support/*.rs",
         "tests/bench_workloads/*.rs",
     ]),
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     crate_root = "tests/bench_workloads.rs",
     deps = _TEST_DEPS,
 )
@@ -48,9 +48,9 @@ ferric_rust_test(
     # Replays the whole corpus three times: as is, through snapshots, and with
     # the rules loaded late.
     timeout = "long",
-    cargo_features = _FEATURES,
     srcs = glob(["tests/compat_corpus/*.rs"]),
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     crate_root = "tests/compat_corpus/main.rs",
     data = [
         "Cargo.toml",
@@ -62,18 +62,18 @@ ferric_rust_test(
 
 ferric_rust_test(
     name = "ferric_semantic_regressions",
-    cargo_features = _FEATURES,
     srcs = ["tests/ferric_semantic_regressions.rs"],
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     data = glob(["tests/fixtures/**"]),
     deps = _TEST_DEPS,
 )
 
 ferric_rust_benches(
     name = "benches",
-    cargo_features = _FEATURES,
     srcs = glob(["benches/*.rs"]),
     cargo = crate_data(),
+    cargo_features = _FEATURES,
     crate_features = ["serde"],
     shared_srcs = glob([
         "benches/query_bench/*.rs",

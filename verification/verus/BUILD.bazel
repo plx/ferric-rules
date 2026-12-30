@@ -7,8 +7,8 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
         args = ["$(rootpath {})".format(proof)],
         data = [
             proof,
-            "@verus_linux_x86_64//:rust_verify",
             "@verus_linux_x86_64//:release",
+            "@verus_linux_x86_64//:rust_verify",
             "@verus_linux_x86_64//:z3",
             "@verus_rust_linux_x86_64//:bin/rustc",
             "@verus_rust_linux_x86_64//:sysroot",

@@ -10,7 +10,10 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-_CLI = ["@ferric_tools_pip//rich", "@ferric_tools_pip//typer"]
+_CLI = [
+    "@ferric_tools_pip//rich",
+    "@ferric_tools_pip//typer",
+]
 
 py_library(
     name = "core",
@@ -30,7 +33,10 @@ py_library(
     name = "bat",
     srcs = glob(["src/ferric_tools/bat/*.py"]),
     imports = ["src"],
-    deps = [":compat", ":core"] + _CLI,
+    deps = [
+        ":compat",
+        ":core",
+    ] + _CLI,
 )
 
 py_library(
@@ -132,7 +138,10 @@ py_binary(
 )
 
 [
-    ferric_pytest(name = name, deps = deps)
+    ferric_pytest(
+        name = name,
+        deps = deps,
+    )
     for name, deps in {
         "test_bat_analyze": [":bat"],
         "test_clips_oracle": [":compat"],
@@ -157,21 +166,64 @@ py_binary(
 ]
 
 [
-    ferric_pytest(name = name, data = data, deps = deps)
+    ferric_pytest(
+        name = name,
+        data = data,
+        deps = deps,
+    )
     for name, deps, data in [
-        ("test_bench_audit", [":core"], ["//scripts:bench-audit.py"]),
-        ("test_bindings_conformance", [":bindings_conformance"], ["//tests/bindings-conformance:corpus"]),
-        ("test_compat_ci_gate", [":compat"], ["//tests/examples:compat-ci-policy.json"]),
-        ("test_compat_documentation", [":core"], [
-            "//docs:compatibility.md",
-            "//site:src/content/docs/docs/compatibility.md",
-            "//tests/examples:compat-semantic-policy.json",
-        ]),
-        ("test_compat_scan", [":bat", ":compat"], []),
-        ("test_compose_pr_comment", [":core"], ["//scripts:compose-pr-comment.sh"]),
-        ("test_corpus_summary", [":compat"], ["//tests/clips_compat:corpus"]),
-        ("test_paths", [":core"], ["//:Cargo.toml"]),
-        ("test_segment_check", [":bat"], ["//tests/generated:test_suite_segments"]),
+        (
+            "test_bench_audit",
+            [":core"],
+            ["//scripts:bench-audit.py"],
+        ),
+        (
+            "test_bindings_conformance",
+            [":bindings_conformance"],
+            ["//tests/bindings-conformance:corpus"],
+        ),
+        (
+            "test_compat_ci_gate",
+            [":compat"],
+            ["//tests/examples:compat-ci-policy.json"],
+        ),
+        (
+            "test_compat_documentation",
+            [":core"],
+            [
+                "//docs:compatibility.md",
+                "//site:src/content/docs/docs/compatibility.md",
+                "//tests/examples:compat-semantic-policy.json",
+            ],
+        ),
+        (
+            "test_compat_scan",
+            [
+                ":bat",
+                ":compat",
+            ],
+            [],
+        ),
+        (
+            "test_compose_pr_comment",
+            [":core"],
+            ["//scripts:compose-pr-comment.sh"],
+        ),
+        (
+            "test_corpus_summary",
+            [":compat"],
+            ["//tests/clips_compat:corpus"],
+        ),
+        (
+            "test_paths",
+            [":core"],
+            ["//:Cargo.toml"],
+        ),
+        (
+            "test_segment_check",
+            [":bat"],
+            ["//tests/generated:test_suite_segments"],
+        ),
     ]
 ]
 
@@ -184,7 +236,10 @@ native_binary(
 
 filegroup(
     name = "python_sources",
-    srcs = glob(["src/**/*.py", "tests/**/*.py"]),
+    srcs = glob([
+        "src/**/*.py",
+        "tests/**/*.py",
+    ]),
 )
 
 [
@@ -193,12 +248,22 @@ filegroup(
         size = "small",
         src = "@ferric_tools_pip//ruff:data",
         out = name + "_/ruff",
-        args = args + ["--no-cache", "tools/ferric-tools/src", "tools/ferric-tools/tests"],
-        data = ["pyproject.toml", ":python_sources"],
+        args = args + [
+            "--no-cache",
+            "tools/ferric-tools/src",
+            "tools/ferric-tools/tests",
+        ],
+        data = [
+            "pyproject.toml",
+            ":python_sources",
+        ],
     )
     for name, args in {
         "ruff_check_test": ["check"],
-        "ruff_format_test": ["format", "--check"],
+        "ruff_format_test": [
+            "format",
+            "--check",
+        ],
     }.items()
 ]
 
