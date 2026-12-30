@@ -49,10 +49,14 @@ def _sources_used_impl(name, visibility, sources):  # buildifier: disable=unused
         src
         for src in sources
         # The glob of a library or program has the other programs of the crate too.
-        if src not in (roots if src.startswith("src/bin/") else used)
+        if src not in (roots if _is_program(src) else used)
     ]
     if unused:
         fail("in no target of {}: {}".format(native.package_name(), ", ".join(unused)))
+
+def _is_program(src):
+    parts = src.split("/")
+    return parts[:2] == ["src", "bin"] and (len(parts) == 3 or parts[3:] == ["main.rs"])
 
 def _files(rule, attribute):
     value = rule.get(attribute) or []

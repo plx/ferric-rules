@@ -422,7 +422,8 @@ unnoticed, also in CI, which makes it **Important** in the PR that adds it.
 
 The build itself reports these, so they are not findings:
 
-- a Rust file of a crate, or a C file in a crate's `tests/c/`, that is in no target;
+- a Rust file of a crate, or a C file in a crate's `tests/c/`, that is in no target,
+  and an example in `examples/users-guide/` without a `BUILD.bazel`;
 - a `_test.go` file that no `go_test` lists, a `.test.ts` file of `packages/ferric`
   outside the directories of `_SUITES`, and a `tools/ferric-tools/tests/test_*.py`
   without a `ferric_pytest`;
@@ -438,13 +439,13 @@ Nothing reports the rest:
 
 - **Files listed by name.** Every test in `tools/ci/` and `docker/clips-reference/`
   is named in the `BUILD.bazel` there.
-- **First of its kind.** A new crate needs its `unit_tests`. A new folder in
-  `examples/users-guide/` needs a `BUILD.bazel`; `Cargo.toml` names these members by
-  a glob, so nothing misses it.
+- **First of its kind.** A new crate needs its `unit_tests`. The users-guide examples
+  have none: Bazel runs these programs, but not a `#[test]` in one of them.
 - **Features.** A Rust test is built with the features that `cargo test --workspace`
   turns on, which include `serde`. Code behind `tracing` or `testing` is left out
   without a word, even a whole file with `#![cfg(feature = "...")]`. It needs a
-  target like `tracing_smoke` or `unit_tests_tracing` in the runtime crate.
+  target like `tracing_smoke` or `unit_tests_tracing` in the runtime crate. The
+  latter runs only the tests below `evaluator::`.
 - **`#[ignore]`.** Such a test runs only if its target passes `--include-ignored`.
 - **`manual`.** The tag hides a target from `//...`, from the selection for PRs and
   from the lints. A test may have it only when another target or a workflow runs it,

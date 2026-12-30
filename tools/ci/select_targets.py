@@ -113,11 +113,14 @@ def generate(bazel_diff, out, previous=None):
 
 def generate_at(commit, bazel_diff, out):
     """Hash another commit in this checkout, so one Bazel server serves both."""
+    command = ("git", "symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = subprocess.run(command, check=False, text=True, stdout=subprocess.PIPE)
+    before = branch.stdout.strip() or git("rev-parse", "HEAD")
     run("git", "checkout", "--quiet", "--detach", commit)
     try:
         generate(bazel_diff, out)
     finally:
-        run("git", "checkout", "--quiet", "-")  # the branch or commit before
+        run("git", "checkout", "--quiet", before)
 
 
 def impacted(arguments, scratch):

@@ -175,7 +175,10 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.sha }}
         run: |
-          grep -qxE '//\.\.\.|//tests/compat:(examples|corpus|plan)' "$RUNNER_TEMP/targets" || exit 0
+          if ! grep -qxE '//\.\.\.|//tests/compat:(examples|corpus|plan)' "$RUNNER_TEMP/targets"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit
+          fi
           status=0
           tools/ci/compare_compat.sh "$BASE" "$RUNNER_TEMP/compat" >> "$GITHUB_OUTPUT" || status=$?
           cat "$RUNNER_TEMP/compat/report/compat-diff-report.md" >> "$GITHUB_STEP_SUMMARY" || true
@@ -313,6 +316,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
         if: needs.linux.outputs.compat-changed == 'true' || needs.linux.outputs.compat-status == 'failure'
+        continue-on-error: true # there is none when the engine did not compile
         with:
           name: compat-report
           path: ${{ runner.temp }}/compat
@@ -321,10 +325,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.number }}
           STATUS: ${{ needs.linux.outputs.compat-status }}
+          CHANGED: ${{ needs.linux.outputs.compat-changed }}
         run: |
           report="$RUNNER_TEMP/compat/report/compat-diff-report.md"
-          if [[ -f "$report" || "$STATUS" == failure ]]; then
+          if [[ "$STATUS" == failure || "$CHANGED" == true ]]; then
             bash scripts/compose-pr-comment.sh --pr "$PR" --compat-report "$report" --compat-status "$STATUS"
-          else
+          elif [[ "$CHANGED" == false ]]; then
             bash scripts/compose-pr-comment.sh --pr "$PR" --unchanged
-          fi
+          fi # else nothing was compared
