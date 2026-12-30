@@ -182,8 +182,7 @@ standalone perf report).
     a change affects it. Runs on `main` also test exactly what ships
     (`--config=shipped`) and write the caches that pull requests read; the weekly run
     repeats every test without cached results;
-  - path-filtered: `swift.yml` (the Swift package with Cargo and Xcode) and
-    `site-publish.yml` (deploys `site/` from `main`);
+  - `site-publish.yml` deploys `site/` when a push to `main` changes it;
   - weekly or manual: `dependency-policy.yml` (scans for new advisories),
     `benchmarks.yml`, and `dependency-update.yml` (refreshes
     every lockfile in one pull request on Monday and merges it on Thursday if

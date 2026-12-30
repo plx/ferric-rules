@@ -23,9 +23,6 @@ Xcode nor an installed Rust toolchain. If iOS is unnecessary, this is faster:
 bazel run --config=shipped --//bazel/apple:slices=macos-arm64 //bindings/swift:stage
 ```
 
-So far the Bazel targets have run on Linux only. Until CI has run them on macOS,
-`scripts/build-swift.sh` still builds the same package with Cargo and `xcodebuild`.
-
 Everything else needs a Mac and Xcode with its macOS and iOS SDKs. Select Xcode
 with `xcode-select`, or set `DEVELOPER_DIR` in the shell running these commands
 (for example, `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`).

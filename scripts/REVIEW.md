@@ -45,9 +45,6 @@ doing its job is Important.**
     `MODULE.bazel.lock`.
   - Each file that it can change is in the list of allowed files in
     `dependency-update.yml`.
-- **`build-swift.sh`** `cmp`s `examples/embedding/launch-selection.clp` against
-  `bindings/swift/Tests/FerricTests/Fixtures/launch.clp`. Without that, the Swift
-  tests can use a stale fixture.
 
 ## Always check
 

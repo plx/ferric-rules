@@ -89,9 +89,9 @@ targets run is in `tools/ci/` and `.bazelrc`; see `tools/REVIEW.md` and
     `site/chromium.json` and `THIRD_PARTY_NOTICES.md`;
   - dropping a workflow from `CHECK_WORKFLOWS`, or accepting a conclusion other
     than `success`, a run on another commit, or a head commit by a person.
-- **Path filters.** A workflow that checks something has none, apart from
-  `swift.yml`. `site-publish.yml` checks nothing and publishes only what is in
-  `site/`. A filter lists every file that the jobs read, the workflow included.
+- **Path filters.** A workflow that checks something has none. `site-publish.yml`
+  has one, because it checks nothing and publishes only what is in `site/`. A filter
+  lists every file that the jobs read, the workflow included.
 - **Pipelines without pipefail.** No workflow sets `shell:`, so `run:` steps use
   `bash -e {0}` without `pipefail`. A new pipeline whose left side is the real
   check (`bazel test ... | tee log`) passes even when the check fails.

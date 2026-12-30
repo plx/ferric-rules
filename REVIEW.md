@@ -582,7 +582,6 @@ must list the tests that ran.
   - the Swift tests, as a byte-identical copy in
     `bindings/swift/Tests/FerricTests/Fixtures/launch.clp`, and
     `//bindings/swift:consumer_test`;
-  - `scripts/build-swift.sh` and `scripts/swift-consumer-smoke.sh`;
   - `scripts/test-node-package-artifact.mjs`;
   - the Python embedding-contract tests.
 
