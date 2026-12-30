@@ -1,6 +1,16 @@
+load("@crates//ferric-rules-python:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/python:defs.bzl", "PYTHON_VERSIONS", "abi3_extension", "binding_pytest", "maturin_dist")
+load("//bazel/rust:defs.bzl", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_shared_library", "ferric_rust_test")
+load("//bazel/rust:profiles.bzl", "opt_files")
 
-cargo_package()
+# Without these, editing a test does not package the crate again.
+cargo_package(exclude = [
+    "REVIEW.md",
+    "packaging/**",
+    "tests/**",
+])
 
 exports_files(
     [
@@ -10,4 +20,190 @@ exports_files(
         "uv.lock",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "default",
+    "serde",
+    "testing",
+    "tracing",
+]
+
+_RUST_VERSION = "1.83"
+
+_DEPS = all_crate_deps(normal = True) + [":build_script"]
+
+# ── Library ──────────────────────────────────────────────────────────────────
+
+ferric_rust_build_script(
+    name = "build_script",
+    cargo = crate_data(),
+    rust_version = _RUST_VERSION,
+    deps = all_crate_deps(build = True),
+)
+
+# Cargo makes only the shared library. This one has the docs and unit tests.
+ferric_rust_library(
+    name = "ferric-rules-python",
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    rust_version = _RUST_VERSION,
+    deps = _DEPS,
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    size = "small",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate = ":ferric-rules-python",
+    rust_version = _RUST_VERSION,
+)
+
+# ── Extension module ─────────────────────────────────────────────────────────
+
+ferric_rust_shared_library(
+    name = "ferric_cdylib",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_name = "ferric",
+    rust_version = _RUST_VERSION,
+    # Used through `ferric_opt_cdylib` only.
+    tags = ["manual"],
+    deps = _DEPS,
+)
+
+# Counts live engines, so that tests can observe when one is destroyed.
+ferric_rust_shared_library(
+    name = "ferric_testing_cdylib",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = crate_data()["crate_features"] + ["testing"],
+    crate_name = "ferric_testing",
+    rust_version = _RUST_VERSION,
+    deps = _DEPS,
+)
+
+opt_files(
+    name = "ferric_opt_cdylib",
+    srcs = [":ferric_cdylib"],
+)
+
+# The package that `import ferric` finds.
+abi3_extension(
+    name = "ferric",
+    package_name = "ferric",
+    cdylib = ":ferric_opt_cdylib",
+    visibility = ["//visibility:public"],
+)
+
+abi3_extension(
+    name = "ferric_testing",
+    package_name = "ferric",
+    cdylib = ":ferric_testing_cdylib",
+)
+
+# ── Python tests ─────────────────────────────────────────────────────────────
+
+py_library(
+    name = "conftest",
+    testonly = True,
+    srcs = ["tests/conftest.py"],
+    deps = ["@ferric_python_pip//pytest"],
+)
+
+# These files are about the project's metadata and need no binding.
+_METADATA_TESTS = ["tests/test_support_contract.py"]
+
+[
+    binding_pytest(
+        name = name,
+        size = "medium",
+        srcs = glob(
+            ["tests/test_*.py"],
+            exclude = _METADATA_TESTS,
+        ),
+        data = glob(["tests/fixtures/*.py"]) + ["//examples/embedding:launch-selection.clp"],
+        env = env,
+        python_versions = PYTHON_VERSIONS,
+        deps = [
+            package,
+            ":conftest",
+        ],
+    )
+    for name, package, env in [
+        ("bindings_test", ":ferric", {}),
+        # Also unoptimized, with overflow checks and debug assertions.
+        (
+            "instrumented_bindings_test",
+            ":ferric_testing",
+            {"FERRIC_REQUIRE_TESTING": "1"},
+        ),
+    ]
+]
+
+binding_pytest(
+    name = "support_contract_test",
+    size = "small",
+    srcs = _METADATA_TESTS,
+    data = [
+        "pyproject.toml",
+        "uv.lock",
+        "//:Cargo.toml",
+        "//:justfile",
+        "//bazel:python.MODULE.bazel",
+    ],
+)
+
+# Answers the shared corpus of //tests/bindings-conformance.
+py_binary(
+    name = "bindings_conformance_adapter",
+    testonly = True,
+    srcs = ["tests/bindings_conformance_adapter.py"],
+    visibility = ["//visibility:public"],
+    deps = [":ferric"],
+)
+
+# ── Packages ─────────────────────────────────────────────────────────────────
+
+maturin_dist(
+    name = "maturin_dist",
+    srcs = ["//bazel/cargo:workspace"],
+    vendor = "@cargo_vendor//:vendor",
+)
+
+_CONSUMERS = {
+    "{}_consumer_py{}_test".format(
+        kind.replace("-", "_"),
+        version,
+    ): (kind, version)
+    for kind in [
+        "wheel",
+        "sdist-wheel",
+    ]
+    for version in PYTHON_VERSIONS
+}
+
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = ["packaging/consumer_test.py"],
+        args = ["$(rootpath :maturin_dist)/" + kind],
+        data = [":maturin_dist"],
+        main = "packaging/consumer_test.py",
+        python_version = version,
+    )
+    for name, (kind, version) in _CONSUMERS.items()
+]
+
+test_suite(
+    name = "consumer_tests",
+    tests = _CONSUMERS.keys(),
 )

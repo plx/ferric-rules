@@ -8,7 +8,7 @@ import ferric
 import pytest
 
 LAUNCH_SOURCE = (
-    Path(__file__).resolve().parents[3]
+    Path(__file__).absolute().parents[3]
     / "examples"
     / "embedding"
     / "launch-selection.clp"

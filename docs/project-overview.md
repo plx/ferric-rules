@@ -17,7 +17,7 @@ linked from [§6](#6-documentation-docs).
 | `ferric-rules-ffi` | C ABI over the runtime (`libferric_rules_ffi`, checked-in `ferric.h` verified by `just check-ffi-header`). Has its own `ffi-dev`/`ffi-release` profiles; C regression harnesses live in `crates/ferric-rules-ffi/tests/c/`. |
 | `ferric-rules-ffi-macros` | Proc macro that wraps each exported C function in panic containment. |
 | `ferric-rules-napi` | napi-rs native addon used by the TypeScript package. |
-| `ferric-rules-python` | PyO3 extension module `ferric`, built with `maturin`; tests in `tests/*.py`. |
+| `ferric-rules-python` | PyO3 extension module `ferric`, packaged with `maturin`; tests in `tests/*.py`. |
 | `ferric-rules-bench-gen` | Generates benchmark inputs. |
 
 `Engine` is `Send + Sync`: ownership can move between threads, shared
@@ -80,8 +80,8 @@ bindings-conformance` runs through the Rust, C, Go, Node, and Python adapters,
 plus the Swift adapter on macOS.
 
 CI checks local packages through consumers outside the checkout:
-[`scripts/python-consumer-smoke.sh`](../scripts/python-consumer-smoke.sh)
-builds a host wheel and installs it into a fresh virtual environment;
+`//crates/ferric-rules-python:consumer_tests` builds a host wheel and an sdist
+and installs each into a fresh virtual environment of every supported CPython;
 [`scripts/test-node-package-artifact.mjs`](../scripts/test-node-package-artifact.mjs)
 packs the Node package and host addon, then installs and exercises them offline.
 The Swift binding keeps its native build and external consumer checks.

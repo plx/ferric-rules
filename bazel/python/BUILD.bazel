@@ -1,0 +1,12 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+load(":defs.bzl", "PYTHON_VERSIONS")
+
+py_binary(
+    name = "maturin_dist",
+    srcs = ["maturin_dist.py"],
+    # This interpreter also builds the wheel from the sdist.
+    python_version = PYTHON_VERSIONS[-1],
+    visibility = ["//crates/ferric-rules-python:__pkg__"],
+    # The PEP 517 backend. The program is an input of the action.
+    deps = ["@ferric_python_pip//maturin"],
+)

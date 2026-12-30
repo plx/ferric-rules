@@ -36,6 +36,7 @@ Issues = "https://github.com/plx/ferric-rules/issues"
 [dependency-groups]
 dev = [
     "pytest>=9.0.3",
+    "pytest-bazel>=1",
     "maturin>=1.0,<2.0",
 ]
 
