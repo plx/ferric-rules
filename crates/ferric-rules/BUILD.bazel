@@ -1,6 +1,7 @@
 load("@crates//ferric-rules:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("//bazel/cargo:package.bzl", "cargo_package")
 load("//bazel/rust:defs.bzl", "ferric_rust_benches", "ferric_rust_library", "ferric_rust_test")
+load("//bazel/rust:profiles.bzl", "opt_rust_test")
 
 cargo_package()
 
@@ -77,5 +78,42 @@ ferric_rust_benches(
         "benches/query_bench/*.rs",
         "benches/support/*.rs",
     ]),
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_test(
+    name = "msrv_metadata",
+    size = "small",
+    srcs = ["tests/msrv_metadata.rs"],
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    data = [
+        "//bazel/cargo:workspace",
+        "@rules_rust//cargo:current_cargo_toolchain",
+    ],
+    # A path that is valid where the test starts, which is where it runs Cargo.
+    rustc_env = {"CARGO": "$(rootpath @rules_rust//cargo:current_cargo_toolchain)"},
+    deps = [
+        "@crates//serde",
+        "@crates//serde_json",
+    ],
+)
+
+# Asserts how the time of core operations grows with their input. Those tests are
+# `#[ignore]`d for Cargo, because they need an optimized engine.
+ferric_rust_test(
+    name = "scaling_tests",
+    size = "large",
+    srcs = ["tests/scaling_tests.rs"],
+    args = [
+        "--include-ignored",
+        "--test-threads=1",
+    ],
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    # It measures CPU time and tolerates load, see the top of the file. If it ever
+    # fails on a busy machine, replace this with "exclusive".
+    tags = ["cpu:2"],
+    test_rule = opt_rust_test,
     deps = _TEST_DEPS,
 )

@@ -44,6 +44,24 @@ ferric_rust_test(
     deps = all_crate_deps(normal_dev = True),
 )
 
+# Some tests expect other numbers when the engine traces its work.
+ferric_rust_test(
+    name = "unit_tests_tracing",
+    cargo = crate_data(),
+    crate_features = crate_data()["crate_features"] + ["tracing"],
+    cargo_features = _FEATURES,
+    compile_data = _FIXTURES + [
+        "tests/match_limits/mod.rs",
+        "//tests/clips_compat:expression_parity",
+    ],
+    crate = ":ferric-rules-runtime_tracing",
+    data = _FIXTURES + glob([
+        "proptest-regressions/**",
+        "src/**/*.rs",
+    ]),
+    deps = all_crate_deps(normal_dev = True),
+)
+
 ferric_rust_integration_tests(
     name = "integration_tests",
     cargo_features = _FEATURES,

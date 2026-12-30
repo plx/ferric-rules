@@ -1,3 +1,378 @@
+load("@bazel_lib//lib:write_source_files.bzl", "write_source_files")
+load("@crates//ferric-rules-ffi:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/cc:header_compile_test.bzl", "header_compile_test")
+load("//bazel/rust:defs.bzl", "BARE", "ferric_rust_benches", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_static_library", "ferric_rust_test", "variant_aliases", "variant_deps")
+load("//bazel/rust:profiles.bzl", "release_cc_library")
+load("//bazel/sanitizers:defs.bzl", "c_asan_ubsan_test", "c_tsan_test", "rust_asan_cc_library", "rust_tsan_cc_library")
 
 cargo_package()
+
+exports_files(
+    ["ferric.h"],
+    visibility = ["//visibility:public"],
+)
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "serde",
+    "tracing",
+]
+
+# build.rs declares these to Cargo; rules_rust does not pass that on.
+_CHECK_CFG = ["--check-cfg=cfg(ferric_ffi_compile,ferric_ffi_test_panic_injection)"]
+
+_DEPS = all_crate_deps(normal = True) + [":build_script"]
+
+# ── Library ──────────────────────────────────────────────────────────────────
+
+ferric_rust_build_script(
+    name = "build_script",
+    cargo = crate_data(),
+    # What decides the header, as in `watch_sources`.
+    data = ["cbindgen.toml"] + glob(
+        ["src/**/*.rs"],
+        exclude = [
+            "src/**/kani_proofs.rs",
+            "src/tests.rs",
+            "src/tests/**",
+        ],
+    ),
+    deps = all_crate_deps(build = True),
+)
+
+ferric_rust_library(
+    name = "ferric-rules-ffi",
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    rustc_flags = _CHECK_CFG,
+    tracing_deps = ["@crates//tracing"],
+    deps = _DEPS,
+)
+
+_TEST_DATA = [
+    "ferric.h",
+    "src/engine.rs",
+    "src/error.rs",
+    "src/types.rs",
+    "//:Cargo.toml",
+    "//bindings/go/internal/ffi:lib/ferric.h",
+    "//tests/fixtures/ffi",
+]
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate = ":ferric-rules-ffi",
+    data = _TEST_DATA,
+    rustc_flags = _CHECK_CFG,
+    deps = all_crate_deps(normal_dev = True),
+)
+
+ferric_rust_test(
+    name = "unit_tests_serde",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate = ":ferric-rules-ffi_serde",
+    crate_features = ["serde"],
+    data = _TEST_DATA,
+    rustc_flags = _CHECK_CFG,
+    deps = all_crate_deps(normal_dev = True),
+)
+
+ferric_rust_benches(
+    name = "benches",
+    srcs = glob(["benches/*.rs"]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    deps = [":ferric-rules-ffi"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+# ── Header ───────────────────────────────────────────────────────────────────
+
+genrule(
+    name = "generated_header",
+    srcs = [":build_script"],
+    outs = ["ferric.generated.h"],
+    cmd = "cp $(execpath :build_script)/ferric.h $@",
+    visibility = ["//bindings/go/internal/ffi:__pkg__"],
+)
+
+# Tests that the committed header is current. `bazel run` it to update this copy
+# and the Go one.
+write_source_files(
+    name = "update_header",
+    additional_update_targets = ["//bindings/go/internal/ffi:update_header"],
+    files = {"ferric.h": ":generated_header"},
+)
+
+cc_library(
+    name = "header",
+    hdrs = ["ferric.h"],
+    includes = ["."],
+    # What Rust's standard library needs from the system.
+    linkopts = select({
+        "@platforms//os:macos": [
+            "-framework",
+            "Security",
+            "-framework",
+            "CoreFoundation",
+        ],
+        "//conditions:default": [
+            "-lpthread",
+            "-ldl",
+            "-lm",
+        ],
+    }),
+    visibility = ["//visibility:public"],
+)
+
+# A consumer whose enums are narrower than Rust's must not compile.
+header_compile_test(
+    name = "header_c11_short_enums_test",
+    copts = [
+        "-std=c11",
+        "-fshort-enums",
+    ],
+    dep = ":header",
+    include = "ferric.h",
+    rejected_with = "must be 32 bits",
+)
+
+header_compile_test(
+    name = "header_cxx98_short_enums_test",
+    copts = [
+        "-std=c++98",
+        "-fshort-enums",
+        "-DFERRIC_SERDE",
+    ],
+    dep = ":header",
+    include = "ferric.h",
+    language = "c++",
+    # C++98 has no static_assert; the fallback is an array type of negative size.
+    rejected_with = "ferric_static_assert_",
+)
+
+[
+    header_compile_test(
+        name = "header_cxx{}_test".format(year),
+        copts = [
+            "-std=c++" + year,
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-DFERRIC_SERDE",
+        ],
+        dep = ":header",
+        include = "ferric.h",
+        language = "c++",
+    )
+    for year in [
+        "03",
+        "98",
+    ]
+]
+
+# ── Archives ─────────────────────────────────────────────────────────────────
+
+# For Go, Swift and C hosts: with snapshots.
+ferric_rust_static_library(
+    name = "ferric_rules_ffi_static",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = ["serde"],
+    crate_name = "ferric_rules_ffi",
+    # The oldest systems that the Swift package supports.
+    rustc_env = select({
+        "@platforms//os:ios": {"IPHONEOS_DEPLOYMENT_TARGET": "18.0"},
+        "@platforms//os:macos": {"MACOSX_DEPLOYMENT_TARGET": "15.0"},
+        "//conditions:default": {},
+    }),
+    rustc_flags = _CHECK_CFG,
+    visibility = ["//visibility:public"],
+    deps = _DEPS,
+)
+
+ferric_rust_static_library(
+    name = "ferric_rules_ffi_static_bare",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = variant_aliases(aliases(), BARE),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    rustc_flags = _CHECK_CFG,
+    deps = variant_deps(_DEPS, BARE),
+)
+
+# Every export panics when the environment variable FERRIC_FFI_TEST_PANIC names it.
+ferric_rust_static_library(
+    name = "ferric_rules_ffi_static_panic_injection",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = ["serde"],
+    rustc_flags = _CHECK_CFG + ["--cfg=ferric_ffi_test_panic_injection"],
+    deps = _DEPS,
+)
+
+release_cc_library(
+    name = "ferric_rules_ffi_static_panic_injection_release",
+    deps = [":ferric_rules_ffi_static_panic_injection"],
+)
+
+rust_asan_cc_library(
+    name = "ferric_rules_ffi_asan",
+    visibility = ["//bindings/go/internal/ffi:__pkg__"],
+    deps = [":ferric_rules_ffi_static"],
+)
+
+rust_tsan_cc_library(
+    name = "ferric_rules_ffi_tsan",
+    deps = [":ferric_rules_ffi_static_bare"],
+)
+
+sh_test(
+    name = "exports_test",
+    size = "small",
+    srcs = ["tests/exports_test.sh"],
+    args = [
+        "$(rootpath @llvm//tools:llvm-nm)",
+        "$(rootpath ferric.h)",
+        "$(rootpaths :ferric_rules_ffi_static)",
+        "$(rootpaths :ferric_rules_ffi_static_panic_injection)",
+    ],
+    data = [
+        "ferric.h",
+        ":ferric_rules_ffi_static",
+        ":ferric_rules_ffi_static_panic_injection",
+        "@llvm//tools:llvm-nm",
+    ],
+)
+
+# ── C programs ───────────────────────────────────────────────────────────────
+
+_C_OPTS = [
+    "-std=c11",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+
+[
+    c_asan_ubsan_test(
+        name = name + "_c_test",
+        size = "small",
+        srcs = ["tests/c/{}.c".format(name)],
+        conlyopts = _C_OPTS,
+        deps = [
+            ":ferric_rules_ffi_static_bare",
+            ":header",
+        ],
+    )
+    for name in [
+        "discriminant_abuse",
+        "embedded_nul",
+        "error_channels",
+        "multifield_copy",
+        "output_lifetime",
+    ]
+]
+
+c_tsan_test(
+    name = "diagnostic_concurrency_c_test",
+    size = "small",
+    srcs = ["tests/c/diagnostic_concurrency.c"],
+    conlyopts = _C_OPTS + [
+        "-O1",
+        "-g",
+    ],
+    deps = [
+        ":ferric_rules_ffi_tsan",
+        ":header",
+    ],
+)
+
+[
+    cc_test(
+        name = "panic_containment{}_c_test".format(profile),
+        size = "small",
+        srcs = ["tests/c/panic_containment.c"],
+        conlyopts = _C_OPTS,
+        deps = [
+            ":ferric_rules_ffi_static_panic_injection" + profile,
+            ":header",
+        ],
+    )
+    for profile in [
+        "",
+        "_release",
+    ]
+]
+
+# A sanitizer that sees nothing passes every test. These programs have a bug that
+# it must report.
+c_asan_ubsan_test(
+    name = "canary_leak",
+    srcs = ["tests/c/canary_leak.c"],
+    conlyopts = _C_OPTS,
+    tags = ["manual"],
+    deps = [
+        ":ferric_rules_ffi_static_bare",
+        ":header",
+    ],
+)
+
+c_asan_ubsan_test(
+    name = "canary_use_after_free",
+    srcs = ["tests/c/canary_use_after_free.c"],
+    conlyopts = _C_OPTS,
+    tags = ["manual"],
+    deps = [
+        ":ferric_rules_ffi_static_bare",
+        ":header",
+    ],
+)
+
+c_tsan_test(
+    name = "canary_race",
+    srcs = ["tests/c/canary_race.c"],
+    conlyopts = _C_OPTS,
+    tags = ["manual"],
+    deps = [
+        ":ferric_rules_ffi_tsan",
+        ":header",
+    ],
+)
+
+[
+    sh_test(
+        name = canary + "_test",
+        size = "small",
+        srcs = ["tests/canary_test.sh"],
+        args = [
+            "$(rootpath :{})".format(canary),
+            "'{}'".format(report),
+        ],
+        data = [":" + canary],
+        target_compatible_with = [
+            "@platforms//cpu:x86_64",
+            "@platforms//os:linux",
+        ],
+    )
+    for canary, report in [
+        ("canary_leak", "LeakSanitizer: detected memory leaks"),
+        ("canary_race", "ThreadSanitizer: data race"),
+        ("canary_use_after_free", "AddressSanitizer: heap-use-after-free"),
+    ]
+]

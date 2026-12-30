@@ -629,7 +629,7 @@ fn main() {
 
     // Generate the header into memory so we can post-process it.
     let bindings = cbindgen::Builder::new()
-        .with_crate(&crate_dir)
+        .with_src(std::path::Path::new(&crate_dir).join("src/lib.rs"))
         .with_config(config)
         .with_header(HEADER_PREAMBLE)
         .generate()

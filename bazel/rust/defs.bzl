@@ -20,10 +20,13 @@ crate below it, external ones included, a second output directory and a second
 compilation.
 """
 
+load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_proc_macro.bzl", "rust_proc_macro")
+load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
-load("@rules_rust//rust:defs.bzl", "rust_doc", "rust_doc_test")
+load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_doc", "rust_doc_test", "rustfmt_test")
 
 # [workspace.package] in Cargo.toml.
 EDITION = "2021"
@@ -167,6 +170,109 @@ def ferric_rust_library(
         crate_features = cargo["crate_features"],
     )
 
+def ferric_rust_build_script(name, cargo, deps, data = [], rust_version = RUST_VERSION, **kwargs):
+    """The crate's `build.rs`, linted.
+
+    Args:
+      name: target name, to be listed in the `deps` of the crate.
+      cargo: the crate's `crate_data()`.
+      deps: the crate's `all_crate_deps(build = True)`.
+      data: the files that the script reads.
+      rust_version: the crate's `rust-version`.
+      **kwargs: passed to `cargo_build_script`.
+    """
+    cargo_build_script(
+        name = name,
+        srcs = ["build.rs"],
+        crate_root = "build.rs",
+        data = data,
+        edition = EDITION,
+        lint_config = cargo["lint_config"],
+        pkg_name = cargo["package_name"],
+        rustc_env = {"CARGO_PKG_RUST_VERSION": rust_version},
+        version = VERSION,
+        deps = deps,
+        **kwargs
+    )
+
+    # The program is a target tagged `manual`, which `--config=lint //...` skips.
+    program = [":{}_".format(name)]
+    rust_clippy_test(
+        name = name + "_clippy_test",
+        size = "small",
+        targets = program,
+    )
+    rustfmt_test(
+        name = name + "_rustfmt_test",
+        size = "small",
+        targets = program,
+    )
+
+def ferric_rust_proc_macro(
+        name,
+        cargo,
+        cargo_features = [],
+        rust_version = RUST_VERSION,
+        rustc_env = {},
+        rustc_flags = [],
+        **kwargs):
+    """A proc-macro crate, with its docs. The arguments are those of `ferric_rust_library`."""
+    rust_proc_macro(
+        name = name,
+        **(dict(
+               srcs = native.glob(["src/**/*.rs"]),
+               crate_name = cargo["crate_name"],
+               edition = EDITION,
+               version = VERSION,
+               visibility = ["//visibility:public"],
+           ) |
+           _cargo_attrs(cargo, cargo_features, rust_version, rustc_env, rustc_flags) |
+           kwargs)
+    )
+    _docs(name, cargo, cargo_features, rustc_flags)
+
+def ferric_rust_static_library(
+        name,
+        cargo,
+        cargo_features,
+        crate_name = None,
+        features = [],
+        rust_version = RUST_VERSION,
+        rustc_env = {},
+        rustc_flags = [],
+        tags = [],
+        **kwargs):
+    """A crate and all it depends on as an archive for a C linker.
+
+    Args:
+      name: target name.
+      cargo: the crate's `crate_data()`.
+      cargo_features: the features that the crate's Cargo.toml declares.
+      crate_name: names the archive, `lib<crate_name>.a`; by default `name`. It
+        must be unique in the package.
+      features: C++ toolchain features.
+      rust_version: the crate's `rust-version`.
+      rustc_env: more compile-time environment variables.
+      rustc_flags: more compiler flags.
+      tags: tags of the target.
+      **kwargs: passed to `rust_static_library`.
+    """
+    rust_static_library(
+        name = name,
+        crate_name = crate_name or name,
+        edition = EDITION,
+        # Otherwise rustc copies the toolchain's libc++, libc++abi and libunwind
+        # into the archive, where they collide with those of its consumer.
+        features = features + ["-static_link_cpp_runtimes"],
+        # The library target has the same sources.
+        tags = tags + [
+            "no_clippy",
+            "no_rustfmt",
+        ],
+        version = VERSION,
+        **(_cargo_attrs(cargo, cargo_features, rust_version, rustc_env, rustc_flags) | kwargs)
+    )
+
 def ferric_rust_binary(
         name,
         cargo,
@@ -210,6 +316,7 @@ def ferric_rust_test(
         rust_version = RUST_VERSION,
         rustc_env = {},
         rustc_flags = [],
+        test_rule = rust_test,
         **kwargs):
     """A `rust_test` with the environment and lints that Cargo gives a test.
 
@@ -221,9 +328,10 @@ def ferric_rust_test(
       rust_version: the crate's `rust-version`.
       rustc_env: more compile-time environment variables.
       rustc_flags: more compiler flags.
-      **kwargs: passed to `rust_test`.
+      test_rule: `rust_test`, or a variant such as `opt_rust_test`.
+      **kwargs: passed to `test_rule`.
     """
-    rust_test(
+    test_rule(
         name = name,
         crate = crate,
         # Cargo builds every test with the features of its package. rules_rust

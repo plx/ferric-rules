@@ -1,3 +1,11 @@
+load("@crates//ferric-rules-ffi-macros:data.bzl", "all_crate_deps", "crate_data")
 load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "ferric_rust_proc_macro")
 
 cargo_package()
+
+ferric_rust_proc_macro(
+    name = "ferric-rules-ffi-macros",
+    cargo = crate_data(),
+    deps = all_crate_deps(normal = True),
+)

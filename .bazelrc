@@ -27,6 +27,13 @@ common:lint --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
 common:lint --aspects=@rules_rust//rust:defs.bzl%rustfmt_aspect
 common:lint --output_groups=+clippy_checks,+rustfmt_checks
 
+# Cargo's `release` profile for a whole command, such as `bazel run` of a bench.
+# //bazel/rust:profiles.bzl does the same for single targets.
+common:release --compilation_mode=opt
+common:release --@rules_rust//rust/settings:lto=fat
+common:release --@rules_rust//rust/settings:codegen_units=1
+common:release --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+
 # ── Tests ────────────────────────────────────────────────────────────────────
 common --test_output=errors
 common --test_summary=terse

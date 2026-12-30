@@ -1,0 +1,12 @@
+load("@bazel_lib//lib:write_source_files.bzl", "write_source_files")
+
+exports_files(
+    ["lib/ferric.h"],
+    visibility = ["//crates/ferric-rules-ffi:__pkg__"],
+)
+
+write_source_files(
+    name = "update_header",
+    files = {"lib/ferric.h": "//crates/ferric-rules-ffi:generated_header"},
+    visibility = ["//crates/ferric-rules-ffi:__pkg__"],
+)

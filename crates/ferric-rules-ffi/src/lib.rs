@@ -95,6 +95,11 @@
 //! - `types` — C-facing value types and conversion helpers
 //! - `header` — C header generation support
 
+// Without it the crate still compiles and exports every function, but none of
+// them contains panics.
+#[cfg(not(ferric_ffi_compile))]
+compile_error!("build with `--cfg ferric_ffi_compile`, as build.rs does");
+
 pub mod engine;
 pub mod error;
 pub mod header;
