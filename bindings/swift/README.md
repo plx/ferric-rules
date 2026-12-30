@@ -194,6 +194,12 @@ swift test --package-path bindings/swift -Xswiftc -strict-concurrency=complete
 No check runs on an iOS device or simulator. Other systems skip all of these
 except the fixture check.
 
+`bazel test //bindings/swift:artifacts_test` reads the three native libraries, on a
+Mac or on Linux: each must be for the right platform and oldest system, define
+every function of the C header and link. It is the only check of the iOS ones.
+Name it: `//bindings/swift/...` leaves it out, because on Linux nothing else there
+builds the libraries.
+
 `//bindings/swift:conformance_adapter` is the package's program for the semantic
 corpus that all bindings share; see
 [the corpus README](../../tests/bindings-conformance/README.md).

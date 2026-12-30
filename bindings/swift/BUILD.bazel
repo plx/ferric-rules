@@ -1,4 +1,5 @@
 load("@bazel_lib//lib:write_source_files.bzl", "write_source_files")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/apple:xcframework.bzl", "static_xcframework")
 load(":swiftpm.bzl", "swiftpm_test")
@@ -14,7 +15,8 @@ static_xcframework(
     headers = [
         "Support/CFerric.h",
         "Support/module.modulemap",
-        "//crates/ferric-rules-ffi:ferric.h",
+        # Not the committed copy, which can be stale until its test runs.
+        "//crates/ferric-rules-ffi:generated_header",
     ],
     library = "//crates/ferric-rules-ffi:ferric_rules_ffi_static",
     notices = [
@@ -49,6 +51,28 @@ sh_binary(
     name = "stage",
     srcs = ["stage.sh"],
     data = [":built_artifacts"],
+    tags = ["manual"],
+)
+
+# Runs on Linux too, but builds all of :built_artifacts, so only when asked.
+py_test(
+    name = "artifacts_test",
+    size = "small",
+    srcs = ["artifacts_test.py"],
+    args = [
+        "$(rootpath //crates/ferric-rules-ffi:tests/exports_test.sh)",
+        "$(rootpath @llvm//tools:llvm-nm)",
+        "$(rootpath @llvm//tools:llvm-readobj)",
+        "$(rootpath @llvm//tools:ld64.lld)",
+        package_name() + "/Artifacts/CFerric.xcframework",
+    ],
+    data = [
+        ":artifacts",
+        "//crates/ferric-rules-ffi:tests/exports_test.sh",
+        "@llvm//tools:ld64.lld",
+        "@llvm//tools:llvm-nm",
+        "@llvm//tools:llvm-readobj",
+    ],
     tags = ["manual"],
 )
 
@@ -103,6 +127,7 @@ sh_binary(
         "swiftpm.sh",
         ":package",
     ],
+    tags = ["requires-macos"],
     target_compatible_with = ["@platforms//os:macos"],
     visibility = ["//tests/bindings-conformance:__pkg__"],
 )

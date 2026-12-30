@@ -39,6 +39,11 @@ the native contract it relies on.
   linker, and nothing that links may be built with it. `MODULE.bazel` registers it
   before `@llvm`, which matches macOS too, and the build of the XCFramework must
   not come to need Apple's SDK.
+- **`artifacts_test` keeps its own table of slices.** The one in
+  `//bazel/apple:xcframework.bzl` decides what is built and what `Info.plist` says,
+  and no other check looks at the iOS libraries. Do not derive one from the other.
+- **The XCFramework ships the generated header**, not the committed `ferric.h`,
+  which can be stale when somebody stages the package.
 
 ## Always check
 
@@ -46,7 +51,9 @@ the native contract it relies on.
   built, since that is what users of the package get. Bazel builds the native
   libraries and runs SwiftPM.
 - **A new macOS test** takes `SWIFTPM_TEST_ATTRS`. Without the `requires-macos` tag
-  and `target_compatible_with`, it fails on Linux or never runs on a Mac.
+  and `target_compatible_with`, it fails on Linux or never runs on a Mac. Any other
+  target for macOS only that is not `manual` needs the tag too: naming it on Linux
+  is an error, so whatever selects targets there has to leave it out.
 
 - **Concurrency checking.** The package stays in Swift 6 language mode:
   `swift-tools-version: 6.0`, `swiftLanguageModes: [.v6]`, and no per-target
