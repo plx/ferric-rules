@@ -1,0 +1,19 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "adapter",
+    srcs = ["adapter.c"],
+    conlyopts = [
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    local_defines = ["FERRIC_SERDE"],
+    visibility = ["//tests/bindings-conformance:__pkg__"],
+    deps = [
+        "//crates/ferric-rules-ffi:ferric_rules_ffi_static",
+        "//crates/ferric-rules-ffi:header",
+    ],
+)
