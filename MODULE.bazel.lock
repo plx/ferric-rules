@@ -811,9 +811,6 @@
     }
   },
   "facts": {
-    "@@gazelle+//:extensions.bzl%go_deps": {
-      "required_mod_files_v1": []
-    },
     "@@rules_go+//go:extensions.bzl%go_sdk": {
       "1.25.0": {
         "aix_ppc64": [
