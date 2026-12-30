@@ -8,7 +8,7 @@
  * requires external serialization after the call returns.
  *
  * Both this harness and the Rust static library must be instrumented with
- * ThreadSanitizer. Run through `just ffi-tsan-harness`.
+ * ThreadSanitizer. `:diagnostic_concurrency_c_test` does that.
  */
 
 #include <pthread.h>

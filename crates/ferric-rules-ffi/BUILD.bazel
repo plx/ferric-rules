@@ -274,11 +274,13 @@ sh_test(
         "$(rootpath ferric.h)",
         "$(rootpaths :ferric_rules_ffi_static)",
         "$(rootpaths :ferric_rules_ffi_static_panic_injection)",
+        "$(rootpaths :ferric_rules_ffi_static_shipped)",
     ],
     data = [
         "ferric.h",
         ":ferric_rules_ffi_static",
         ":ferric_rules_ffi_static_panic_injection",
+        ":ferric_rules_ffi_static_shipped",
         "@llvm//tools:llvm-nm",
     ],
 )

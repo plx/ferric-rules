@@ -14,10 +14,9 @@
  *   3. The engine stays usable after each rejection, and valid numeric
  *      discriminants keep their existing meaning.
  *
- * Intended to run under AddressSanitizer + UndefinedBehaviorSanitizer via
- * `just ffi-c-harness` (scripts/ffi-c-harness.sh). The harness exits
- * non-zero on the first contract violation; a sanitizer abort also fails
- * the run.
+ * Intended to run under AddressSanitizer + UndefinedBehaviorSanitizer, as
+ * `:discriminant_abuse_c_test` does. The harness exits non-zero on the first
+ * contract violation; a sanitizer abort also fails the run.
  *
  * Including ferric.h also compiles its ABI static assertions, which lock
  * discriminant widths and numeric values at compile time.
