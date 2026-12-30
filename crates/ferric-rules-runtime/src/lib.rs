@@ -57,7 +57,6 @@ mod fact_initializer;
 mod fact_io;
 mod field_scanner;
 mod formatting;
-mod forward_references;
 pub mod functions;
 pub mod host;
 mod import_conflicts;

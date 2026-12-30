@@ -1,0 +1,6 @@
+
+[EXPRNPSR3] Missing function declaration for big.
+
+ERROR:
+(defmethod MAIN::size
+   ((?x INTEGER (big

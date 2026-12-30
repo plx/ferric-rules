@@ -1,0 +1,7 @@
+
+[EXPRNPSR3] Missing function declaration for square.
+
+ERROR:
+(defrule MAIN::show
+   =>
+   (printout t (square

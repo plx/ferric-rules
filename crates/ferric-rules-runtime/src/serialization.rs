@@ -271,7 +271,6 @@ impl EngineSnapshotOwned {
             host: crate::host::HostState::new(),
             reset_in_progress: false,
             source_load_depth: 0,
-            built: None,
             active_fact_initializers: 0,
             retired_facts: crate::retired_facts::RetiredFacts::default(),
             active_rules: Vec::new(),

@@ -131,55 +131,47 @@ fn a_refused_definition_of_main_changes_nothing() {
 }
 
 #[test]
-fn a_definition_that_waited_for_a_function_is_checked_again() {
-    // CLIPS has no forward references. `B::f` waits for `later`, so `A::f` comes
-    // first and `B::f` is the one refused.
+fn a_rejected_callable_leaves_its_name_free() {
+    // Only the calls of `later` are wrong.
     let mut engine = Engine::new(EngineConfig::default());
-    assert_refused(
+    let errors = errors(
         &mut engine,
         "(defmodule A (export ?ALL))
          (defmodule B (import A ?ALL))
          (deffunction B::f () (later))
          (deffunction A::f () a)
          (deffunction B::later () b)",
-        "deffunction f",
+    );
+    assert!(
+        matches!(errors.as_slice(), [error] if error.contains("[EXPRNPSR3]")),
+        "{errors:?}"
     );
     assert_eq!(print(&mut engine, "(f) (later)"), "ab");
 }
 
 #[test]
-fn a_function_that_waits_for_another_can_be_imported_by_name() {
-    // `A::f`, `A::h` and `B::g` call each other across modules, and `C` imports
-    // through `B`.
-    let mut engine = engine(
-        "(defmodule A (export ?ALL))
-         (deffunction A::f (?x) (B::g ?x))
-         (defmethod A::h ((?x INTEGER)) (B::g ?x))
-         (defmodule B (import A deffunction f) (import A defgeneric h) (export ?ALL))
-         (defmodule C (import B deffunction f))
-         (deffunction B::g (?x) (+ ?x 1))",
-    );
-    assert_eq!(print(&mut engine, "(f 1)"), "2");
-    engine
-        .load_str("(defmodule B2 (import A defgeneric h))")
-        .unwrap();
-    assert_eq!(print(&mut engine, "(h 2)"), "3");
-
-    // It has to be exported, and a rule that waits defines nothing to import.
-    for (export, import) in [("?NONE", "deffunction f"), ("?ALL", "deffunction r")] {
+fn a_rejected_callable_cannot_be_imported_by_name() {
+    for (definition, import) in [
+        ("(deffunction A::f () (later))", "deffunction f"),
+        ("(defmethod A::f () (later))", "defgeneric f"),
+    ] {
         let mut engine = Engine::new(EngineConfig::default());
-        let source = format!(
-            "(defmodule A (export {export}))
-             (deffunction A::f () (g))
-             (defrule A::r => (g))
-             (defmodule B (import A {import}))
-             (deffunction A::g () 1)"
+        let module = format!("(defmodule B (import A {import}))");
+        let errors = errors(
+            &mut engine,
+            &format!(
+                "(defmodule A (export ?ALL)) {definition} {module}
+                 (deffunction A::later () 1) {definition} {module}"
+            ),
         );
-        let errors = errors(&mut engine, &source);
+        let expected = format!("[MODULPSR1] Module A does not export the {import}.");
         assert!(
-            matches!(errors.as_slice(), [error] if error.contains("[MODULPSR1] Module A does not export")),
-            "{source}: {errors:?}"
+            matches!(errors.as_slice(), [call, refused]
+                if call.contains("[EXPRNPSR3]") && refused.contains(&expected)),
+            "{errors:?}"
         );
+        assert_eq!(engine.current_module(), "B");
+        assert_eq!(print(&mut engine, "(f)"), "1");
     }
 }
 
@@ -621,15 +613,49 @@ fn a_default_that_is_not_read_to_its_end_is_not_evaluated() {
 
 #[test]
 fn a_relation_after_an_error_does_not_conflict() {
+    for (action, expected) in [
+        ("(prinout t x)", "[EXPRNPSR3]"),
+        // CLIPS takes `?g:x` for a variable, which cannot stand for a slot.
+        ("(modify ?f ?g:x)", "g:x"),
+    ] {
+        let mut engine = Engine::new(EngineConfig::default());
+        let errors = errors(
+            &mut engine,
+            &format!(
+                "(defmodule A (export ?ALL))
+                 (defmodule B (import A ?ALL))
+                 (defrule A::r ?f <- (go) => {action} (assert (q 1)))
+                 (deftemplate B::q (slot s))
+                 (deffacts B::d (q (s 1)))
+                 (defrule B::b (declare (auto-focus TRUE)) (q (s ?x)) => (printout t ?x))"
+            ),
+        );
+        assert!(
+            matches!(errors.as_slice(), [error] if error.contains(expected)),
+            "{action}: {errors:?}"
+        );
+        assert_eq!(
+            print(&mut engine, "(get-deftemplate-list *)"),
+            "(MAIN::initial-fact A::go B::q)",
+            "{action}"
+        );
+        engine.clear_output_channel("t");
+        engine.reset().unwrap();
+        engine.run(RunLimit::Unlimited).unwrap();
+        assert_eq!(engine.get_output("t"), Some("1"), "{action}");
+    }
+}
+
+#[test]
+fn a_relation_after_a_call_to_a_later_function_does_not_conflict() {
     let mut engine = Engine::new(EngineConfig::default());
     let errors = errors(
         &mut engine,
-        "(defmodule A (export ?ALL))
-         (defmodule B (import A ?ALL))
-         (defrule A::r (go) => (prinout t x) (assert (q 1)))
+        "(defmodule A (export ?ALL)) (defmodule B (import A ?ALL))
+         (deffunction A::f () (assert (go 1)) (later) (assert (q 1))
+           (any-factp ((?x q)) TRUE))
          (deftemplate B::q (slot s))
-         (deffacts B::d (q (s 1)))
-         (defrule B::b (declare (auto-focus TRUE)) (q (s ?x)) => (printout t ?x))",
+         (deffunction A::later () 1)",
     );
     assert!(
         matches!(errors.as_slice(), [error] if error.contains("[EXPRNPSR3]")),
@@ -639,37 +665,6 @@ fn a_relation_after_an_error_does_not_conflict() {
         print(&mut engine, "(get-deftemplate-list *)"),
         "(MAIN::initial-fact A::go B::q)"
     );
-    engine.clear_output_channel("t");
-    engine.reset().unwrap();
-    engine.run(RunLimit::Unlimited).unwrap();
-    assert_eq!(engine.get_output("t"), Some("1"));
-}
-
-#[test]
-fn a_construct_that_waits_declares_relations_when_it_is_defined() {
-    // Until `later` comes, the engine is as CLIPS leaves it after rejecting `f`.
-    let modules = "(defmodule A (export ?ALL)) (defmodule B (import A ?ALL))";
-    let waiting = "(deffunction A::f () (assert (go 1)) (later) (assert (q 1))
-                     (any-factp ((?x q)) TRUE))";
-    let mut engine = engine(&format!(
-        "{modules} {waiting} (deftemplate A::t (slot s)) (deffunction A::later () 1)"
-    ));
-    assert_eq!(print(&mut engine, "(get-deftemplate-list)"), "(go t q)");
-
-    let mut engine = Engine::new(EngineConfig::default());
-    let source =
-        format!("{modules} {waiting} (deftemplate B::q (slot s)) (deffunction A::later () 1)");
-    assert_refused(&mut engine, &source, "implied deftemplate q");
-    assert_eq!(
-        print(&mut engine, "(get-deftemplate-list *)"),
-        "(MAIN::initial-fact A::go B::q)"
-    );
-
-    // Another definition of `f` replaces the one that waits.
-    let mut engine = Engine::new(EngineConfig::default());
-    let source = format!("{modules} {waiting} (deffunction A::f () 2) (deffunction A::later () 1)");
-    engine.load_str(&source).unwrap();
-    assert_eq!(print(&mut engine, "(get-deftemplate-list)"), "(go)");
 }
 
 #[cfg(feature = "serde")]

@@ -88,7 +88,7 @@ branches, and completed `while`/`loop-for-count` expressions return `FALSE`.
 Wildcard parameters flatten excess multifield arguments; fixed parameters
 preserve multifields as single arguments. Unknown calls in function and method
 bodies now fail during loading, including calls in branches that never execute.
-Forward references within a load remain supported (see
+So do calls to a function that is defined later (see
 [the source-order changes](#pre-10-source-order-loading)).
 
 Unqualified calls to a deffunction or generic from rule RHS actions, function
@@ -124,16 +124,14 @@ before it reads the next, as CLIPS does and as separate calls always did (see
 after every other construct and ran assertions last. Sources that relied on that
 need changes:
 
-- A top-level `assert` or a `deffacts` that calls a function defined later in the
-  source is a load error, and so is a top-level `assert` that reads a defglobal
-  defined later. Move the definition up. Deffacts may still read a defglobal that
-  is defined later.
-- A deffunction, defmethod or defrule may still call a function that the same
-  load defines later, but it now takes effect with that function: defglobal
-  initializers, static defaults, salience expressions and assertions before that
-  point cannot call it, nor a previous definition of it, and such a rule is
-  installed after rules that were written after it, which can change the order of
-  equal-salience activations.
+- A form that calls a function defined later in the source is a load error
+  (`[EXPRNPSR3]`), as in CLIPS. This includes rules, deffunctions and methods, which
+  Ferric used to accept. Move the function up. If two functions call each other,
+  declare one before the other, with `(deffunction name (?x))` or
+  `(defgeneric name)` (see [Source Order](compatibility.md#source-order)).
+  `ferric check` lists the forms that need this.
+- A top-level `assert` that reads a defglobal defined later is a load error as
+  well. Deffacts may still read one.
 - A rule that follows a top-level `assert` in the source is installed after that
   fact exists, so the order of its equal-salience activations can change.
 - A rule cannot precede a `deftemplate` that it uses.
@@ -141,8 +139,7 @@ need changes:
   module does not import, is rejected with `[GLOBLPSR1]` instead of failing when
   it runs. A rule condition that calls an unknown function is likewise rejected
   with `[EXPRNPSR3]`.
-- `Err` lists the load errors in source order; a caller rejected after waiting
-  for a later function is listed with that function.
+- `Err` lists the load errors in source order.
 - A construct defined with a module-qualified name, such as
   `(deffunction A::f ...)`, and `(defglobal A ...)` make module A current, so
   unqualified forms after it, in the same load or the next, belong to A, and

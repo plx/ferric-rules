@@ -17,7 +17,6 @@ use rustc_hash::FxHashSet;
 
 use crate::engine::Engine;
 use crate::evaluator::is_system_class;
-use crate::forward_references::ForwardReferences;
 use crate::loader::LoadError;
 use crate::modules::ModuleId;
 
@@ -124,20 +123,12 @@ impl Engine {
     }
 
     /// Whether `module` defines `name`, a construct of this kind, or imports it.
-    /// A function or method that waits for another function counts as defined.
-    fn finds_construct(
-        &self,
-        module: ModuleId,
-        construct: &str,
-        name: &str,
-        forward: &ForwardReferences<'_>,
-    ) -> bool {
+    fn finds_construct(&self, module: ModuleId, construct: &str, name: &str) -> bool {
         if construct == "defclass" {
             return is_system_class(name);
         }
         self.defining_modules(construct, name)
             .into_iter()
-            .chain(forward.modules_awaiting(construct, name))
             .any(|owner| {
                 self.module_registry
                     .is_construct_visible(module, owner, construct, name)
@@ -146,11 +137,7 @@ impl Engine {
 
     /// Refuse a defmodule that imports what is not there, or whose imports reach
     /// two definitions of one name.
-    pub(crate) fn check_imports(
-        &mut self,
-        module: &ModuleConstruct,
-        forward: &ForwardReferences<'_>,
-    ) -> Result<(), LoadError> {
+    pub(crate) fn check_imports(&mut self, module: &ModuleConstruct) -> Result<(), LoadError> {
         // Only MAIN can exist already. CLIPS reads its new lists into the module
         // itself, so that it can import what it has exported by then.
         let existing = self.module_registry.get_by_name(&module.name);
@@ -158,7 +145,7 @@ impl Engine {
             .and_then(|id| self.module_registry.get_mut(id))
             .map(|main| (take(&mut main.exports), take(&mut main.imports)));
         let result = self
-            .check_each_import(module, existing, forward)
+            .check_each_import(module, existing)
             .and_then(|()| self.check_import_conflicts(module, existing));
         if let (Err(_), Some(previous)) = (&result, previous) {
             if let Some(main) = existing.and_then(|id| self.module_registry.get_mut(id)) {
@@ -174,7 +161,6 @@ impl Engine {
         &mut self,
         module: &ModuleConstruct,
         existing: Option<ModuleId>,
-        forward: &ForwardReferences<'_>,
     ) -> Result<(), LoadError> {
         let mut exports = module.exports.iter().zip(&module.export_spans).peekable();
         for import in &module.imports {
@@ -189,7 +175,7 @@ impl Engine {
             }
             self.module_registry
                 .validate_import(import, |module, construct, name| {
-                    self.finds_construct(module, construct, name, forward)
+                    self.finds_construct(module, construct, name)
                 })
                 .map_err(|message| Self::compile_error_at(&import.span, &message))?;
         }

@@ -229,47 +229,6 @@ fn a_method_with_the_same_restrictions_replaces_the_first_across_loads_and_snaps
     }
 }
 
-/// CLIPS rejects the first definition of `g`, because it calls a function that
-/// is not defined yet, so it never replaces the second one.
-#[test]
-fn a_method_set_aside_for_a_later_function_does_not_replace_a_newer_one() {
-    for (first, second, expected) in [
-        ("((?x INTEGER))", "((?x INTEGER))", "newer\n"),
-        ("3 ((?x INTEGER))", "3 ((?x NUMBER))", "newer\n"),
-        ("3 ((?x INTEGER))", "((?x INTEGER))", "newer\n"),
-        // These don't collide, so the older one still joins the generic.
-        ("((?x INTEGER))", "((?x NUMBER))", "later\n"),
-        ("3 ((?x INTEGER))", "4 ((?x NUMBER))", "later\n"),
-    ] {
-        let mut engine = Engine::new(EngineConfig::default());
-        engine
-            .load_str(&format!(
-                "(defmethod g {first} (later))
-                 (defmethod g {second} newer)
-                 (deffunction later () later)"
-            ))
-            .unwrap_or_else(|errors| panic!("{first} {second}: {errors:?}"));
-        assert_eq!(call(&mut engine, &["(g 1)"]), expected, "{first} {second}");
-        engine.debug_assert_consistency();
-    }
-}
-
-#[test]
-fn methods_set_aside_together_are_defined_in_source_order() {
-    let mut engine = Engine::new(EngineConfig::default());
-    engine
-        .load_str(
-            "(defmethod g ((?x INTEGER)) (sym-cat older- (later)))
-             (defmethod g ((?x INTEGER)) (sym-cat newer- (later)))
-             (deffunction later () later)",
-        )
-        .unwrap();
-    assert_eq!(
-        call(&mut engine, &["(g 1)", "(call-specific-method g 1 1)"]),
-        "newer-later\nnewer-later\n"
-    );
-}
-
 /// Whether a method with the parameters `second` is the one with `first`, so that
 /// it is refused another index. The expected answers are those of CLIPS.
 fn is_same_method(first: &str, second: &str) -> bool {

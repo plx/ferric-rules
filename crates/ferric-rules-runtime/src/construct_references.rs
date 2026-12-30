@@ -9,9 +9,7 @@ use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::Engine;
 use crate::evaluator::RuntimeExpr;
 use crate::fact_initializer::RuntimeExpressions;
-use crate::loader::{method_queries, CallableDefinition, CallingConstruct};
 use crate::modules::ModuleId;
-use crate::template_identity::rule_lhs_expressions;
 
 impl Engine {
     /// The salience expression in the source of a rule of `module`, if it can name
@@ -296,46 +294,6 @@ impl Engine {
             }
             Err(_) => false,
         }
-    }
-
-    /// The callables other than itself that `construct` calls and that are not
-    /// declared where `module` can see them.
-    pub(crate) fn undeclared_callables(
-        &self,
-        construct: &CallingConstruct,
-        module: ModuleId,
-    ) -> Vec<String> {
-        let conditions: Vec<ActionExpr>;
-        let mut names = match construct {
-            CallingConstruct::Callable(CallableDefinition::Function(function)) => {
-                self.called_names(function.body.iter().collect(), module)
-            }
-            CallingConstruct::Callable(CallableDefinition::Method(method)) => self.called_names(
-                method.body.iter().chain(method_queries(method)).collect(),
-                module,
-            ),
-            CallingConstruct::Rule(rule) => {
-                conditions = rule_lhs_expressions(rule)
-                    .into_iter()
-                    .filter_map(|expression| self.interpret_expression(expression, module).ok())
-                    .collect();
-                rule.actions
-                    .iter()
-                    .flat_map(|action| self.names_called_by(&action.call, module))
-                    .chain(self.called_names(conditions.iter().collect(), module))
-                    .collect()
-            }
-        };
-        let calls_itself = |name| match construct {
-            CallingConstruct::Callable(callable) => {
-                self.call_reaches(name, module, module, callable.name())
-            }
-            CallingConstruct::Rule(_) => false,
-        };
-        names.retain(|name| {
-            !self.is_declared_expression_callable(name, module) && !calls_itself(name)
-        });
-        names.into_iter().map(ToOwned::to_owned).collect()
     }
 
     /// The first defglobal that `expressions`, written in `module`, reads or

@@ -336,13 +336,13 @@ fn a_global_initializer_keeps_a_rejected_function_defined() {
 }
 
 #[test]
-fn callers_remain_valid_when_a_rejected_function_is_replaced_by_a_method() {
+fn callers_see_the_method_that_replaces_a_rejected_function() {
     let mut engine = Engine::new(EngineConfig::default());
     assert!(engine
         .load_str(
-            "(deffunction top (?x) (f ?x))
-             (deffunction f (?x) (missing ?x))
+            "(deffunction f (?x) (missing ?x))
              (defmethod f ((?x INTEGER)) (+ ?x 200))
+             (deffunction top (?x) (f ?x))
              (deffunction independent () 9)"
         )
         .is_err());
@@ -408,8 +408,10 @@ fn snapshots_keep_only_surviving_callable_definitions_after_load_errors() {
     }
 }
 
+/// The deffunction `C::h` is rejected beside the generic of that name, which B does
+/// not import. So the method `B::g` is rejected and the deffunction `B::g` is not.
 #[test]
-fn selected_kind_cascades_settle_callees_before_forward_callers() {
+fn a_caller_sees_the_kind_that_was_defined_before_it() {
     let definitions = [
         "(defmethod C::h () TRUE)
          (deffunction C::h () FALSE)",
@@ -437,15 +439,21 @@ fn selected_kind_cascades_settle_callees_before_forward_callers() {
         }
         assert!(engine.load_str(&source).is_err());
         engine.eval_str("(set-current-module A)").unwrap();
-        assert_eq!(call(&mut engine, "(f)"), "TRUE\n", "order {order:?}");
+        let place = |form| order.iter().position(|&it| it == form);
+        if place(1) < place(2) {
+            assert_eq!(call(&mut engine, "(f)"), "TRUE\n", "order {order:?}");
+        } else {
+            let caller = "(deffunction caller () (f))";
+            assert_eq!(undeclared(&mut engine, caller), ["f"], "order {order:?}");
+        }
     }
 }
 
-/// B defines a method that waits for `helper` and then a deffunction of the same
-/// name. Source order decides which of them gets the name, and with it whether A,
-/// which imports deffunctions, sees `g`.
+/// B defines a method that calls `helper` and then a deffunction of the same name.
+/// Source order decides which of them gets the name, and with it whether A, which
+/// imports deffunctions, sees `g`.
 #[test]
-fn source_order_selects_the_kind_a_forward_caller_sees() {
+fn source_order_selects_the_kind_a_caller_sees() {
     let modules = "(defmodule B (export ?ALL)) (defmodule A (import B deffunction ?ALL))\n";
     let g = "(defmethod B::g () (helper)) (deffunction B::g () TRUE)\n";
     let helper = "(deffunction B::helper () FALSE)\n";
@@ -459,6 +467,6 @@ fn source_order_selects_the_kind_a_forward_caller_sees() {
 
     // The other way round, `g` is generic, which A does not import.
     let mut engine = Engine::new(EngineConfig::default());
-    assert!(engine.load_str(&[modules, f, helper, g].concat()).is_err());
+    assert!(engine.load_str(&[modules, helper, g, f].concat()).is_err());
     assert!(engine.load_str("(defrule A::probe => (f))").is_err());
 }
