@@ -26,9 +26,9 @@ filegroup(
 
 npm_link_all_packages(name = "node_modules")
 
-# Every source file belongs to exactly one js_library. Rules that name a raw
-# source file each declare a copy action for it, and those conflict when the
-# rules carry different execution tags.
+# Other rules name a source file only through a js_library. Each rule that names
+# the raw file declares a copy action for it, and those conflict when the rules
+# carry different execution tags.
 _CONFIGURATION = [
     "astro.config.mjs",
     "package.json",
@@ -69,20 +69,21 @@ js_library(
     deps = _PROGRAMS.keys(),
 )
 
+# For the checks of the whole directory, so that they see every new file.
 js_library(
-    name = "text_sources",
-    srcs = [
-        ".prettierignore",
-        "README.md",
-        "REVIEW.md",
-        "cspell.json",
-        "pnpm-workspace.yaml",
-    ],
-    deps = [
-        ":browser_test_sources",
-        ":sources",
-        ":tool_sources",
-    ],
+    name = "all_sources",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "BUILD.bazel",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            # Written by the npm scripts.
+            ".playwright-browsers/**",
+            "playwright-report/**",
+            "test-results/**",
+        ],
+    ),
 )
 
 js_binary(
@@ -131,7 +132,7 @@ prettier.prettier_test(
         ".",
     ],
     chdir = package_name(),
-    data = [":text_sources"],
+    data = [":all_sources"],
     include_transitive_types = True,
     node_toolchain = NODE24,
 )
@@ -146,7 +147,7 @@ cspell.cspell_test(
         "--exclude=*_test_/**",
     ],
     chdir = package_name(),
-    data = [":text_sources"],
+    data = [":all_sources"],
     include_transitive_types = True,
     node_toolchain = NODE24,
 )
@@ -156,10 +157,8 @@ js_test(
     size = "small",
     chdir = package_name(),
     data = [
-        ":browser_test_sources",
+        ":all_sources",
         ":node_modules",
-        ":sources",
-        ":tool_sources",
     ],
     entry_point = ":typecheck",
     env = {"ASTRO_TELEMETRY_DISABLED": "1"},
@@ -199,7 +198,7 @@ playwright.playwright_test(
         "//bazel/node:chromium_files",
     ],
     node_toolchain = NODE24,
-    # Without a network the test also has port 4321 to itself.
+    # On Linux a test without a network also has port 4321 to itself.
     tags = [
         "block-network",
         "cpu:2",

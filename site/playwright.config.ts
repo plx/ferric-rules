@@ -35,7 +35,8 @@ export default defineConfig({
     command:
       "node node_modules/vite/bin/vite.js preview --strictPort --base /ferric-rules --host 127.0.0.1 --port 4321",
     url: localSiteUrl,
-    reuseExistingServer: !process.env.CI,
+    // Bazel stores the result, so it must not come from another server's site.
+    reuseExistingServer: !process.env.CI && !browser,
     timeout: 120_000,
   },
   projects: [
