@@ -104,7 +104,7 @@ def test_oversized_report_is_posted_from_a_file_and_truncated(compose, existing)
     assert HEADLINE in body
     assert "Report truncated" in body
     assert "https://github.com/owner/repo/actions/runs/12345" in body
-    assert "`compat-diff-report` artifact" in body
+    assert "`compat-report` artifact" in body
     assert body.count("<details>") == body.count("</details>") == 1
     assert body.rstrip().endswith("compat: pass*")
 
