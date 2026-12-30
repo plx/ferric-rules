@@ -1,6 +1,6 @@
 load("@crates//ferric-rules-cli:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("//bazel/cargo:package.bzl", "cargo_package")
-load("//bazel/rust:defs.bzl", "BARE", "ferric_rust_binary", "ferric_rust_integration_tests", "ferric_rust_test", "variant_aliases", "variant_deps")
+load("//bazel/rust:defs.bzl", "BARE", "TRACING", "ferric_rust_binary", "ferric_rust_integration_tests", "ferric_rust_test", "variant_aliases", "variant_deps")
 
 cargo_package()
 
@@ -39,6 +39,23 @@ ferric_rust_binary(
     doc = False,
     visibility = ["//visibility:public"],
     deps = variant_deps(_DEPS, BARE),
+)
+
+# Every feature.
+ferric_rust_binary(
+    name = "ferric_tracing",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = variant_aliases(aliases(), TRACING),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = _FEATURES,
+    crate_name = "ferric",
+    doc = False,
+    deps = variant_deps(_DEPS, TRACING) + [
+        "@crates//tracing",
+        "@crates//tracing-chrome",
+        "@crates//tracing-subscriber",
+    ],
 )
 
 ferric_rust_test(

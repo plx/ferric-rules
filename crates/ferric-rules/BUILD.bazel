@@ -1,6 +1,6 @@
 load("@crates//ferric-rules:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("//bazel/cargo:package.bzl", "cargo_package")
-load("//bazel/rust:defs.bzl", "ferric_rust_benches", "ferric_rust_library", "ferric_rust_test")
+load("//bazel/rust:defs.bzl", "ferric_rust_benches", "ferric_rust_binary", "ferric_rust_library", "ferric_rust_test")
 load("//bazel/rust:profiles.bzl", "opt_rust_test")
 
 cargo_package()
@@ -79,6 +79,21 @@ ferric_rust_benches(
         "benches/query_bench/*.rs",
         "benches/support/*.rs",
     ]),
+    deps = _TEST_DEPS,
+)
+
+# See benches/README.md.
+ferric_rust_binary(
+    name = "allocation_probe",
+    testonly = True,
+    srcs = glob([
+        "benches/support/*.rs",
+        "examples/allocation_probe/**/*.rs",
+    ]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_name = "allocation_probe",
+    doc = False,
     deps = _TEST_DEPS,
 )
 
