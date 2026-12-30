@@ -53,7 +53,7 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         id: setup
         with:
-          disk-cache: ${{ !inputs.cold }}
+          disk-cache: false # below, if there is something to build
 
       # ── Choose the targets ─────────────────────────────────────────────────
       - name: Find the base commit
@@ -77,9 +77,7 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.sha }}
         run: |
-          find "$HOME/.cache/bazel-disk/ac" -type f 2>/dev/null | sort > "$RUNNER_TEMP/restored-actions" || true
-          touch "$RUNNER_TEMP/restored-at"
-
+          touch "$RUNNER_TEMP/started-at"
           bazel build @multitool//tools/bazel-diff
           cp -L "$(bazel cquery --output=files @multitool//tools/bazel-diff)" "$RUNNER_TEMP/bazel-diff"
           python3 tools/ci/select_targets.py select \
@@ -88,6 +86,13 @@ jobs:
             --tag requires-macos --patterns "$RUNNER_TEMP/targets"
 
       # ── Build and test ─────────────────────────────────────────────────────
+      - name: Restore the disk cache
+        if: steps.select.outputs.mode != 'none' && !inputs.cold
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/bazel-disk
+          key: ${{ steps.setup.outputs.disk-cache-key }}${{ github.sha }}
+          restore-keys: ${{ steps.setup.outputs.disk-cache-key }}
       - name: Build and test
         id: test
         if: steps.select.outputs.mode != 'none'
@@ -101,6 +106,7 @@ jobs:
           # ones that depend on something that Bazel does not know about.
           RERUN: ${{ github.event_name == 'schedule' && '--nocache_test_results' || '' }}
         run: |
+          find "$HOME/.cache/bazel-disk/ac" -type f 2>/dev/null | sort > "$RUNNER_TEMP/restored-actions"
           if [[ "$SWIFT" == true ]]; then
             printf '%s\n' //bindings/swift:stage //bindings/swift:artifacts_test >> "$RUNNER_TEMP/targets"
           fi
@@ -222,8 +228,8 @@ jobs:
           # Bazel refreshes the timestamp of every entry that it uses, so an
           # entry older than this job is one that no current target needs. A
           # download is a directory, in which only `file` is refreshed.
-          find "$HOME/.cache/bazel-disk" -type f ! -newer "$RUNNER_TEMP/restored-at" -delete
-          find "$HOME/.cache/bazel-repo" -name file ! -newer "$RUNNER_TEMP/restored-at" \
+          find "$HOME/.cache/bazel-disk" -type f ! -newer "$RUNNER_TEMP/started-at" -delete
+          find "$HOME/.cache/bazel-repo" -name file ! -newer "$RUNNER_TEMP/started-at" \
             -printf '%h\0' | xargs --null --no-run-if-empty rm -r
           new="$(find "$HOME/.cache/bazel-disk/ac" -type f | sort |
             comm -13 "$RUNNER_TEMP/restored-actions" - | wc -l)"
@@ -234,7 +240,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/bazel-disk
-          key: bazel-disk-v1-${{ runner.os }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.disk-cache-key }}${{ github.sha }}
       # After a failure some may be missing, and this key is never written again.
       - name: Save downloads
         if: >-
