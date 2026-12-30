@@ -58,9 +58,9 @@ describes the native contract it relies on.
 - **New public methods.** Each needs a row in `TestEngineMethodsAfterClose`
   (`engine_close_test.go`). The table is maintained by hand; no reflection
   checks it.
-- **New packages.** `go test ./...` finds the tests of every package; Bazel runs
-  only those with targets. A new package with tests needs a `go_test` and a
-  `go_asan_test`, like the existing two.
+- **New packages.** Bazel reports a test that no `go_test` lists, but not a
+  missing `go_asan_test`. A new package with tests needs both, like the existing
+  two, and one with cgo needs the `copts` of `internal/ffi`.
 - **New public behaviour.** It needs a case in `tests/bindings-conformance/` and
   support in `cmd/bindings-conformance`.
 - **Lifecycle changes.** CI runs the race tests only once. For changes to

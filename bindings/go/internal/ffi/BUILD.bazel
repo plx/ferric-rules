@@ -1,6 +1,7 @@
 load("@bazel_lib//lib:write_source_files.bzl", "write_source_file", "write_source_files")
 load("@rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/go:asan.bzl", "go_asan_reset", "go_asan_test")
+load("//bazel/go:module_srcs.bzl", "go_module_srcs")
 
 exports_files(
     ["lib/ferric.h"],
@@ -71,14 +72,4 @@ write_source_file(
     tags = ["manual"],
 )
 
-filegroup(
-    name = "module_srcs",
-    srcs = glob(
-        ["**"],
-        exclude = [
-            "BUILD.bazel",
-            "lib/*.a",
-        ],
-    ),
-    visibility = ["//bindings/go:__pkg__"],
-)
+go_module_srcs()

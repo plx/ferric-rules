@@ -2,11 +2,14 @@
 
 ## What CI runs
 
-Everything is a Bazel test, so the same command gives the same result locally:
+Bazel tests, so the same command gives the same result locally:
 
 ```sh
 bazel test //bindings/go/...
 ```
+
+CI also runs [the `go` command](#the-go-command) once, as a user of the module
+would, for what those tests leave out.
 
 Under `//bindings/go`:
 
@@ -19,9 +22,7 @@ Under `//bindings/go`:
 
 They run with the Go version in `go.mod`, the oldest that we support. Only the
 AddressSanitizer tests need a later one, named in `bazel/go.MODULE.bazel`. The
-version of `golangci-lint` is in `tools/multitool.lock.json`. The Go tests link
-an engine with debug assertions, not the release build that `install_native_lib`
-installs.
+version of `golangci-lint` is in `tools/multitool.lock.json`.
 
 Bazel does not repeat a test that passed on the same inputs. The property tests
 choose new random inputs on every run; `--nocache_test_results` repeats them.
@@ -35,6 +36,19 @@ to see their output:
 ```sh
 bazel test //bindings/go:go_test --test_arg=-test.run=TestEngine --test_output=all
 ```
+
+### The go command
+
+The Bazel tests link an engine with debug assertions, and rules_go ignores the
+`#cgo LDFLAGS` line of `internal/ffi/ffi.go`. Only this step covers that line and
+the release library that [README.md](README.md) tells users to install:
+
+```sh
+bazel run //bindings/go/internal/ffi:install_native_lib
+bazel run @rules_go//go -- -C "$PWD/bindings/go" test ./...
+```
+
+It uses the machine's C compiler, and Go downloads the modules of `go.mod`.
 
 ## Repeat-run stress testing (local)
 
