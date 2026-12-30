@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 // Exercise the current host's packed facade and addon from an external install.
-// Build the native addon first; this script builds TypeScript explicitly.
-import { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+// Run with `bazel test //packages/ferric:package_artifact_test`, which supplies
+// dist/ and the addon. By default the addon is the one that `napi build` made.
+import { copyFile, cp, mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -19,8 +20,10 @@ const requireFromMainPackage = createRequire(join(mainPackageDirectory, "package
 const { detectRuntimeTarget, selectDeclaredTarget } =
   requireFromMainPackage("./native/runtime-target.js");
 
-if (process.argv.length !== 2) {
-  throw new Error("usage: node scripts/test-node-package-artifact.mjs");
+const [nativeBinary = join(nativeCrateDirectory, nativeBinaryName), ...extraArguments] =
+  process.argv.slice(2);
+if (extraArguments.length > 0) {
+  throw new Error("usage: node scripts/test-node-package-artifact.mjs [addon]");
 }
 const [mainPackage, nativePackage, targets] = await Promise.all([
   readFile(join(mainPackageDirectory, "package.json"), "utf8").then(JSON.parse),
@@ -73,9 +76,16 @@ function runNpmCommand(args, options = {}) {
 
 async function packPackage(packageDirectory, artifactsDirectory) {
   await mkdir(artifactsDirectory, { recursive: true });
+  // npm pack omits symbolic links, and Bazel presents every input as one.
+  const stage = await mkdtemp(join(workDirectory, "pack-"));
+  await cp(packageDirectory, stage, {
+    recursive: true,
+    dereference: true,
+    filter: (source) => source !== join(packageDirectory, "node_modules"),
+  });
   const result = runNpmCommand(
     ["pack", "--json", "--ignore-scripts", "--pack-destination", artifactsDirectory],
-    { cwd: packageDirectory, env: { npm_config_loglevel: "silent" } },
+    { cwd: stage, env: { npm_config_loglevel: "silent" } },
   );
   const records = JSON.parse(result.stdout);
   if (!Array.isArray(records) || records.length !== 1 || typeof records[0].filename !== "string") {
@@ -95,13 +105,9 @@ try {
   if (location === "" || (!isAbsolute(location) && location !== ".." && !location.startsWith(`..${sep}`))) {
     throw new Error("Temporary consumer must be outside the checkout; choose an external TMPDIR");
   }
-  runNpmCommand(["run", "build"], { cwd: mainPackageDirectory });
   await mkdir(platformStage);
   await mkdir(consumerDirectory);
-  await copyFile(
-    join(nativeCrateDirectory, nativeBinaryName),
-    join(platformStage, nativeBinaryName),
-  );
+  await copyFile(nativeBinary, join(platformStage, nativeBinaryName));
   await writeFile(join(platformStage, "package.json"), JSON.stringify({
     name: target.packageName,
     version: mainPackage.version,
@@ -124,9 +130,15 @@ try {
   // Pack local compiler/type dependencies so the consumer's type resolution
   // has no path back into checkout node_modules and needs no registry/cache.
   const typeTools = [];
-  for (const name of ["typescript", "@types/node", "undici-types"]) {
+  // undici-types is a dependency of @types/node, not of the facade.
+  const requireFromNodeTypes = createRequire(requireFromMainPackage.resolve("@types/node/package.json"));
+  for (const [resolver, name] of [
+    [requireFromMainPackage, "typescript"],
+    [requireFromMainPackage, "@types/node"],
+    [requireFromNodeTypes, "undici-types"],
+  ]) {
     typeTools.push(await packPackage(
-      dirname(requireFromMainPackage.resolve(`${name}/package.json`)),
+      dirname(resolver.resolve(`${name}/package.json`)),
       dependencyArtifactsDirectory,
     ));
   }

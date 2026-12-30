@@ -24,6 +24,7 @@ load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_proc_macro.bzl", "rust_proc_macro")
+load("@rules_rs//rs:rust_shared_library.bzl", "rust_shared_library")
 load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_doc", "rust_doc_test", "rustfmt_test")
@@ -271,6 +272,41 @@ def ferric_rust_static_library(
         ],
         version = VERSION,
         **(_cargo_attrs(cargo, cargo_features, rust_version, rustc_env, rustc_flags) | kwargs)
+    )
+
+def ferric_rust_shared_library(
+        name,
+        cargo,
+        cargo_features,
+        crate_name = None,
+        rust_version = RUST_VERSION,
+        rustc_env = {},
+        rustc_flags = [],
+        **kwargs):
+    """A crate as a library that another program loads, such as an extension module.
+
+    Args:
+      name: target name.
+      cargo: the crate's `crate_data()`.
+      cargo_features: the features that the crate's Cargo.toml declares.
+      crate_name: names the library, `lib<crate_name>.so`; by default `name`. It
+        must be unique in the package.
+      rust_version: the crate's `rust-version`.
+      rustc_env: more compile-time environment variables.
+      rustc_flags: more compiler flags.
+      **kwargs: passed to `rust_shared_library`.
+    """
+    rust_shared_library(
+        name = name,
+        # Otherwise it needs the toolchain's libc++, libc++abi and libunwind,
+        # which nothing finds outside bazel-out.
+        cc_runtime_linkage = "static",
+        crate_name = crate_name or name,
+        edition = EDITION,
+        version = VERSION,
+        **(dict(crate_features = cargo["crate_features"]) |
+           _cargo_attrs(cargo, cargo_features, rust_version, rustc_env, rustc_flags) |
+           kwargs)
     )
 
 def ferric_rust_binary(

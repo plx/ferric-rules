@@ -84,10 +84,10 @@ refers to its sections.
   - Flag any new native-addon lookup that resolves outside the package
     directory. The one existing lookup, for a checkout build, depends on
     `development-addon.js`, which must stay out of the tarball.
-- **Node version floor.** `engines` is `>=22`, but CI runs the latest 22.x. A
-  runtime API added after Node 22.0 passes CI and still breaks the floor, unless
-  `engines`, contract §2, the README, the API doc and the CI version all change
-  together.
+- **Node version floor.** `engines` is `>=22`, but CI runs only the 22.x release
+  in `bazel/node.MODULE.bazel`. A runtime API added after Node 22.0 passes CI and
+  still breaks the floor, unless `engines`, contract §2, the README, the API doc
+  and the CI version all change together.
 - **Failed-create cause.** When `terminate()` also fails,
   `attachCreateCleanupCause` in `src/engine-handle.ts` attaches that failure as
   `cause` whenever it can define or redefine an own configurable `cause` on the
@@ -129,7 +129,7 @@ refers to its sections.
     `nativePackageVersion`;
   - `crates/ferric-rules-napi/package.json` and `packages/ferric/package.json`;
   - every `optionalDependencies` pin;
-  - both lockfiles.
+  - both `package-lock.json` files.
 - **`scripts/test-node-package-artifact.mjs`** must keep its coverage.
   - It installs offline into a consumer directory outside the checkout, with an
     empty cache.
@@ -146,13 +146,16 @@ refers to its sections.
   - Subprocess tests exit naturally, with no `process.exit()` or `unref()`.
   - Conformance adapters read results from the engine and never report
     constants.
+- **Dependency changes.** Bazel reads `pnpm-lock.yaml`, which `pnpm import`
+  derives from `package-lock.json`. `npm_lock_test` fails when they do not lock
+  the same packages; `scripts/update-dependencies.sh` has the command to run.
 - **What CI does not check.**
   - The package has no ESLint or Prettier.
   - Runtime and package test files are not type-checked: `tsx` strips types.
   - Only linux-x64-gnu loading is exercised.
 
   Review these by reading the code.
-- **Coverage gate.** CI runs `npm run test:coverage`, which needs every line,
+- **Coverage gate.** `//packages/ferric:coverage_test` needs every line,
   branch and function of the shipped JavaScript covered in one test process.
   Excluding a shipped file, lowering a threshold or adding a
   `node:coverage` ignore comment weakens it. A new test file joins it through

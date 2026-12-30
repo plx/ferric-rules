@@ -1,0 +1,3 @@
+# Read by Bazel (rules_js) and `pnpm import` only; npm ignores it.
+# No install scripts: esbuild's platform packages work without its postinstall.
+onlyBuiltDependencies: []
