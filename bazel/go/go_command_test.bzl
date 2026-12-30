@@ -14,8 +14,8 @@ def _go_command_test_impl(ctx):
     module_action(
         ctx,
         script = ctx.executable._script,
-        arguments = [ctx.file.library, ctx.attr.library_path, programs],
-        inputs = [ctx.file.library],
+        arguments = [ctx.file.library, ctx.attr.library_path, ctx.file._unwinder, programs],
+        inputs = [ctx.file.library, ctx.file._unwinder],
         outputs = [programs],
         mnemonic = "GoCommandLink",
         progress_message = "Linking the tests of %{label} with the go command",
@@ -59,6 +59,10 @@ go_command_test = go_rule(
             allow_single_file = True,
             executable = True,
             cfg = "exec",
+        ),
+        "_unwinder": attr.label(
+            default = "@llvm//runtimes/libunwind:libunwind.static",
+            allow_single_file = [".a"],
         ),
     },
 )
