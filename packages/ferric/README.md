@@ -79,7 +79,10 @@ than erased or silently migrated. Syntax/interpretation failures use
 file failures use `FerricIOError`, and action/runtime failures preserve their
 runtime diagnostics. Native error conversion retains the original cause.
 
-Repository `just node-package-smoke` creates real tarballs and verifies them in
-an offline temporary consumer, including CJS/ESM/type resolution and the shared
-launch-selection plus snapshot/resume example. Local artifacts are sufficient;
-this project does not require public npm publication for embedding validation.
+In a repository checkout, `bazel test //packages/ferric/...` builds the native
+addon and this package and runs every test. One of them,
+`//packages/ferric:package_artifact_test`, creates real tarballs and verifies
+them in an offline temporary consumer, including CJS/ESM/type resolution and the
+shared launch-selection plus snapshot/resume example. Local artifacts are
+sufficient; this project does not require public npm publication for embedding
+validation.

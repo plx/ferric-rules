@@ -122,8 +122,9 @@ test("D-005 EngineHandle.run with in-flight abort signal returns HaltRequested",
     await handle.assertString("(counter 0)");
 
     const ac = new AbortController();
-    // Abort after a short delay to let the rule loop start.
-    setTimeout(() => ac.abort(), 20);
+    // The loop never ends by itself, so the delay only has to be long enough
+    // for a rule to fire on a busy machine.
+    setTimeout(() => ac.abort(), 250);
 
     const result = await handle.run({ signal: ac.signal });
 

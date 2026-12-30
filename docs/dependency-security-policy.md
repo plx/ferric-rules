@@ -25,13 +25,20 @@ The native pylock reader audits every exported name/version, including versions
 selected only on another Python/OS marker. It does not install or execute these
 packages. Build tools locked in dependency groups (including maturin) are covered;
 unlocked PEP 517 isolated build environments are not represented as locked scans.
+Bazel installs npm packages from the `pnpm-lock.yaml` files, which are derived
+from `package-lock.json`. `//packages/ferric:npm_lock_test` and
+`//site:npm_lock_test` fail unless both files lock the same packages, versions and
+hashes, so the npm scans hold for what Bazel uses. These tests and
+`//crates/ferric-rules-napi:npm_lock_test` also fail when `package-lock.json` is
+not up to date with `package.json`. No package's install script runs. The browser
+of the site tests is pinned in `site/chromium.json`; no scanner covers it.
 The Go module and optional integrations retain their existing build/lint/lifecycle checks;
 this command does not audit their third-party dependencies. Add new Rust, npm,
 or Python dependency surfaces to the short loop
 in [`scripts/dependency-check.sh`](../scripts/dependency-check.sh) when introducing
 them; no new policy schema is needed.
 
-CI uses Rust 1.93.0, cargo-deny 0.20.2, cargo-about 0.9.0, Node 22.18.0,
+CI uses Rust 1.93.0, cargo-deny 0.20.2, cargo-about 0.9.0, Node 22.23.4,
 uv 0.11.16, and pip-audit 2.10.1. These tool versions are installation choices,
 not a separate graph-authentication protocol. Install Cargo tools with
 `cargo install --locked cargo-deny --version 0.20.2` and
@@ -44,7 +51,8 @@ release binaries); the script runs pip-audit through `uvx`.
 
 - **Monday:** it runs `just update-dependencies`, which moves every Cargo, npm,
   uv and Go lockfile to the newest versions the manifests allow (never past the
-  Rust MSRV) and regenerates `THIRD_PARTY_NOTICES.md`. The result is one pull
+  Rust MSRV) and regenerates `THIRD_PARTY_NOTICES.md`, the `pnpm-lock.yaml` files
+  and `site/chromium.json`. The result is one pull
   request from `automation/dependency-update`, with the full set of checks
   started on it.
 - **Thursday:** it scans the same commit again for new advisories and merges the

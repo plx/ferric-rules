@@ -12,6 +12,13 @@ for project in packages/ferric crates/ferric-rules-napi site; do
     npm --prefix "$project" update --package-lock-only --ignore-scripts
 done
 
+# Bazel reads the npm packages from pnpm-lock.yaml, and the browser that the
+# locked Playwright expects from site/chromium.json.
+for project in packages/ferric site; do
+    bazel run @pnpm -- --dir "$PWD/$project" import
+done
+bazel run //site:update_chromium_pin
+
 for project in crates/ferric-rules-python tools/ferric-tools; do
     uv lock --project "$project" --upgrade
 done

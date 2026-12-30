@@ -1,4 +1,10 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("@crates//ferric-rules-napi:data.bzl", "aliases", "all_crate_deps", "crate_data")
 load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/node:defs.bzl", "npm_lock_test")
+load("//bazel/rust:defs.bzl", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_shared_library", "ferric_rust_test")
+load("//bazel/rust:profiles.bzl", "opt_files", "release_files")
 
 cargo_package()
 
@@ -9,3 +15,82 @@ exports_files(
     ],
     visibility = ["//visibility:public"],
 )
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "default",
+    "serde",
+]
+
+_DEPS = all_crate_deps(normal = True) + [":build_script"]
+
+# On macOS it tells the linker that Node supplies the N-API symbols.
+ferric_rust_build_script(
+    name = "build_script",
+    cargo = crate_data(),
+    deps = all_crate_deps(build = True),
+)
+
+# Cargo makes only the shared library. This one has the docs and unit tests.
+ferric_rust_library(
+    name = "ferric-rules-napi",
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    deps = _DEPS,
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    size = "small",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate = ":ferric-rules-napi",
+)
+
+# ── Addon ────────────────────────────────────────────────────────────────────
+
+ferric_rust_shared_library(
+    name = "cdylib",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_name = "ferric_rules_napi",
+    # Used through the two profiles below only.
+    tags = ["manual"],
+    deps = _DEPS,
+)
+
+# The JavaScript tests have deadlines that an unoptimized engine misses.
+opt_files(
+    name = "opt_cdylib",
+    srcs = [":cdylib"],
+)
+
+# Named and placed as `napi build` does, which is where the package looks for it.
+copy_file(
+    name = "addon",
+    src = ":opt_cdylib",
+    out = "ferric-rules-napi.node",
+)
+
+# What the package ships.
+release_files(
+    name = "release_addon",
+    srcs = [":cdylib"],
+    visibility = ["//packages/ferric:__pkg__"],
+)
+
+js_library(
+    name = "loader",
+    srcs = [
+        "index.js",
+        "package.json",
+    ],
+    data = [":addon"],
+    visibility = ["//packages/ferric:__pkg__"],
+)
+
+# These packages are only for regenerating index.d.ts, which Bazel does not do.
+npm_lock_test(pnpm = False)

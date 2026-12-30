@@ -101,10 +101,12 @@
   "ignorePaths": [
     ".astro",
     ".playwright-browsers",
+    "BUILD.bazel",
     "dist",
     "node_modules",
     "package-lock.json",
     "playwright-report",
+    "pnpm-lock.yaml",
     "public/assets/**",
     "test-results"
   ],

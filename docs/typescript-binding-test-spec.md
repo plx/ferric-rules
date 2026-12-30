@@ -426,6 +426,10 @@ The package `MUST` provide commands equivalent to:
 5. `npm run test:package`
 6. `npm test` (runs all above)
 
+CI runs the same suites with Bazel: `typetest`, `types_test`, `sync_test`,
+`worker_test`, `pool_test`, `package_test` and `coverage_test` in
+`//packages/ferric`. A `*.test.ts` file that none of them runs is a build error.
+
 ### 7.2 Zero-Test Guard
 1. CI `MUST` fail when discovered test count is zero for any required category.
 2. Local `npm test` `MUST` report non-zero total tests.

@@ -1,7 +1,191 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library", "js_test")
+load("@npm_ferric//:defs.bzl", "npm_link_all_packages")
+load("@npm_ferric//packages/ferric:typescript/package_json.bzl", typescript = "bin")
+load("//bazel/node:defs.bzl", "npm_lock_test")
+
 exports_files(
     [
         "package.json",
         "package-lock.json",
     ],
+    visibility = ["//visibility:public"],
+)
+
+npm_link_all_packages(name = "node_modules")
+
+# Fails if there is a type error, so this is also `npm run lint`.
+typescript.tsc(
+    name = "dist",
+    srcs = glob(["src/**/*.ts"]) + [
+        "package.json",
+        "tsconfig.json",
+        ":node_modules/@types/node",
+    ],
+    args = [
+        "--project",
+        "tsconfig.json",
+    ],
+    chdir = package_name(),
+    out_dirs = ["dist"],
+)
+
+js_library(
+    name = "facade",
+    srcs = [
+        "README.md",
+        "development-addon.js",
+        "native/index.js",
+        "native/runtime-target.js",
+        "native/targets.json",
+        "package.json",
+        ":dist",
+    ],
+    deps = [":node_modules/detect-libc"],
+)
+
+# Each entry point has its own library: a test that copied the raw file would
+# conflict with this package's other copies of it when their tags differ.
+_ENTRY_POINTS = {
+    "bindings_conformance_entry": "test/bindings-conformance/adapter.ts",
+    "coverage_entry": "test/conformance/coverage-entrypoint.test.ts",
+    "suite_entry": "test/run-suite.mjs",
+}
+
+[
+    js_library(
+        name = name,
+        srcs = [src],
+    )
+    for name, src in _ENTRY_POINTS.items()
+]
+
+js_library(
+    name = "test_sources",
+    srcs = glob(
+        ["test/**"],
+        exclude = _ENTRY_POINTS.values(),
+    ) + glob(["tsconfig.*.json"]),
+    deps = _ENTRY_POINTS.keys() + [
+        ":facade",
+        ":node_modules/@types/node",
+        ":node_modules/tsx",
+        ":node_modules/typescript",
+        "//crates/ferric-rules-napi:loader",
+        "//scripts:npm_command",
+    ],
+)
+
+[
+    typescript.tsc_test(
+        name = name,
+        size = "small",
+        args = [
+            "--project",
+            config,
+        ],
+        chdir = package_name(),
+        data = [":test_sources"],
+    )
+    for name, config in {
+        "bindings_conformance_typetest": "tsconfig.bindings-conformance.json",
+        "typetest": "tsconfig.typetest.json",
+    }.items()
+]
+
+_SUITES = {
+    "package_test": "test/conformance/package",
+    "pool_test": "test/conformance/runtime/pool",
+    "sync_test": "test/conformance/runtime/sync",
+    "types_test": "test/conformance/types",
+    "worker_test": "test/conformance/runtime/worker",
+}
+
+# The documents whose examples a suite compiles.
+_DOCUMENTS = {
+    "types_test": ["//docs:typescript-binding-api.md"],
+}
+
+# Worker tests carry their own deadlines, so they reserve the cores they use.
+[
+    js_test(
+        name = name,
+        size = "medium",
+        args = [directory],
+        chdir = package_name(),
+        data = [":test_sources"] + _DOCUMENTS.get(name, []),
+        entry_point = ":suite_entry",
+        no_copy_to_bin = _DOCUMENTS.get(name, []),
+        tags = ["cpu:2"],
+    )
+    for name, directory in _SUITES.items()
+]
+
+# A test file that no target runs would go unnoticed.
+[
+    fail("{} is in no directory of _SUITES".format(src))
+    for src in glob(
+        ["test/**/*.test.ts"],
+        allow_empty = True,
+        exclude = [directory + "/**" for directory in _SUITES.values()] + [
+            _ENTRY_POINTS["coverage_entry"],
+        ],
+    )
+]
+
+js_test(
+    name = "coverage_test",
+    size = "medium",
+    chdir = package_name(),
+    data = [":test_sources"],
+    entry_point = ":coverage_entry",
+    node_options = [
+        "--import=tsx",
+        "--test",
+        "--experimental-test-coverage",
+        "--test-coverage-exclude=test/**",
+        # Loaded into every process by rules_js.
+        "--test-coverage-exclude=**/js/private/node-bootstrap/**",
+        "--test-coverage-lines=100",
+        "--test-coverage-branches=100",
+        "--test-coverage-functions=100",
+    ],
+    tags = ["cpu:2"],
+)
+
+_PACKAGE_ARTIFACT_SOURCES = [
+    "//crates/ferric-rules-napi:package.json",
+    "//examples/embedding:launch-selection.clp",
+]
+
+# Packs the package and the addon as npm would publish them, and installs both
+# outside the source tree.
+js_test(
+    name = "package_artifact_test",
+    size = "medium",
+    args = ["$(rootpath //crates/ferric-rules-napi:release_addon)"],
+    data = [
+        ":facade",
+        ":node_modules/@types/node",
+        ":node_modules/typescript",
+        "//crates/ferric-rules-napi:release_addon",
+        "//scripts:node_package_artifact",
+    ] + _PACKAGE_ARTIFACT_SOURCES,
+    entry_point = "//scripts:node_package_artifact",
+    include_npm = True,
+    no_copy_to_bin = _PACKAGE_ARTIFACT_SOURCES,
+    tags = ["block-network"],
+)
+
+npm_lock_test()
+
+js_binary(
+    name = "bindings_conformance_adapter",
+    testonly = True,
+    chdir = package_name(),
+    data = [":test_sources"],
+    entry_point = ":bindings_conformance_entry",
+    # The launcher wants it when another test starts this program.
+    env = {"BAZEL_BINDIR": "."},
+    node_options = ["--import=tsx"],
     visibility = ["//visibility:public"],
 )

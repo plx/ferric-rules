@@ -1,4 +1,22 @@
-exports_files([
-    "bench-audit.py",
-    "compose-pr-comment.sh",
-], visibility = ["//visibility:public"])
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+exports_files(
+    [
+        "bench-audit.py",
+        "compose-pr-comment.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+js_library(
+    name = "npm_command",
+    srcs = ["npm-command.mjs"],
+    visibility = ["//packages/ferric:__pkg__"],
+)
+
+js_library(
+    name = "node_package_artifact",
+    srcs = ["test-node-package-artifact.mjs"],
+    visibility = ["//packages/ferric:__pkg__"],
+    deps = [":npm_command"],
+)
