@@ -12,12 +12,12 @@ Please always run `just preflight-pr` before opening a PR or pushing code to upd
 
 ## Benchmarking
 
-**Performance numbers in commit messages and PR descriptions must come from `cargo bench` (release profile) output.** Never report timings from `cargo test`, `cargo test --bench`, or debug-mode runs—these compile without optimizations and produce numbers 10–25x slower than release, which is what CI measures and what users experience.
+**Performance numbers in commit messages and PR descriptions must come from release-profile Criterion runs: `just bench <name>` or `cargo bench`.** Never report timings from tests, smoke tests or other builds—these compile without all optimizations, and debug builds produce numbers 10–25x slower than release, which is what CI measures and what users experience.
 
-Use the `just bench-*` targets (e.g. `just bench-join`, `just bench-waltz`) or `cargo bench -p ferric-rules` directly. These always compile in release mode with LTO.
+`just bench join` runs `bazel run --config=release //crates/ferric-rules:join_bench -- --bench`. `cargo bench -p ferric-rules --bench join_bench` uses the same optimizations, including LTO. Without `--config=release`, Bazel does not.
 
 When claiming performance improvements:
-- Run `cargo bench` **before and after** the change, on the same machine, in the same profile.
+- Run the benchmark **before and after** the change, with the same command on the same machine.
 - Quote the actual Criterion median values from the output, not theoretical estimates.
 - Note the machine/environment if relevant (CI numbers may differ from local Apple Silicon results).
 
