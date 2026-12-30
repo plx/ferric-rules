@@ -1,4 +1,4 @@
-"""Go: the SDK, the modules of go.mod, and what golangci-lint needs."""
+"""Go: the SDKs, the modules of go.mod, and what golangci-lint needs."""
 
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 
@@ -6,6 +6,16 @@ go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(
     name = "go_sdk",
     go_mod = "//bindings/go:go.mod",
+)
+
+# For AddressSanitizer only. Go before 1.25.10 leaves stale LeakSanitizer root
+# regions behind, on which the leak check can crash (golang/go#74476). The patch
+# is explained in bazel/go/asan.bzl.
+go_sdk.download(
+    name = "go_sdk_asan",
+    patch_strip = 1,
+    patches = ["//bazel/go:go_asan_runtime.patch"],
+    version = "1.25.14",
 )
 use_repo(go_sdk, "go_sdk")
 

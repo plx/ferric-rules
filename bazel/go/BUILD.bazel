@@ -1,1 +1,5 @@
+load("@with_cfg.bzl", "original_settings")
+
+original_settings(name = "go_asan_original_settings")
+
 exports_files(["golangci_lint.sh"])

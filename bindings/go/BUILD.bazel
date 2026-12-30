@@ -1,4 +1,5 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/go:asan.bzl", "go_asan_test")
 load("//bazel/go:golangci_lint.bzl", "golangci_lint_test")
 
 go_library(
@@ -12,19 +13,25 @@ go_library(
     deps = ["//bindings/go/internal/ffi"],
 )
 
-go_test(
-    name = "go_test",
-    size = "small",
-    timeout = "moderate",
-    srcs = glob(["*_test.go"]),
-    embed = [":go"],
-    env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
-    deps = [
-        "//bindings/go/internal/ffi",
-        "@com_github_stretchr_testify//require",
-        "@net_pgregory_rapid//:rapid",
-    ],
-)
+[
+    test(
+        name = name,
+        size = "small",
+        timeout = "moderate",
+        srcs = glob(["*_test.go"]),
+        embed = [":go"],
+        env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
+        deps = [
+            "//bindings/go/internal/ffi",
+            "@com_github_stretchr_testify//require",
+            "@net_pgregory_rapid//:rapid",
+        ],
+    )
+    for name, test in [
+        ("go_test", go_test),
+        ("go_asan_test", go_asan_test),
+    ]
+]
 
 golangci_lint_test(
     name = "golangci_lint_test",

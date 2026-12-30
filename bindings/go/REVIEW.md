@@ -58,14 +58,14 @@ describes the native contract it relies on.
 - **New public methods.** Each needs a row in `TestEngineMethodsAfterClose`
   (`engine_close_test.go`). The table is maintained by hand; no reflection
   checks it.
-- **ASan test names.** Renaming or removing a test named in the `-run` regex of
-  `scripts/ffi-go-asan-harness.sh` silently drops ASan coverage.
-
+- **New packages.** `go test ./...` finds the tests of every package; Bazel runs
+  only those with targets. A new package with tests needs a `go_test` and a
+  `go_asan_test`, like the existing two.
 - **New public behaviour.** It needs a case in `tests/bindings-conformance/` and
   support in `cmd/bindings-conformance`.
-- **Lifecycle changes.** CI runs `just test-go-race` only once. For changes to
-  `leaseHandle`, `closeWith` or the run loop, ask for `just test-go-stress 30`
-  output, which CI does not run.
+- **Lifecycle changes.** CI runs the race tests only once. For changes to
+  `leaseHandle`, `closeWith` or the run loop, ask for the output of the
+  `--runs_per_test=30` command in `CI_POLICY.md`, which CI does not run.
 - **Error-returning forms.** A new fallible public method returns an `error`.
   The error-dropping non-`E` forms (`GetOutput`, `Rules`, `IsHalted` and
   similar) exist only for backward compatibility, so a new one is added only

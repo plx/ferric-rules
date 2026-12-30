@@ -1,0 +1,25 @@
+--- a/src/runtime/asan/asan.go
++++ b/src/runtime/asan/asan.go
+@@ -7,13 +7,17 @@
+ package asan
+ 
+ /*
+-#cgo CFLAGS: -fsanitize=address
+-#cgo LDFLAGS: -fsanitize=address
+-
+ #include <stdbool.h>
++#include <stddef.h>
+ #include <stdint.h>
+-#include <sanitizer/asan_interface.h>
+-#include <sanitizer/lsan_interface.h>
++
++void *__asan_region_is_poisoned(void *beg, size_t size);
++void __asan_report_error(void *pc, void *bp, void *sp, void *addr, int is_write, size_t access_size);
++void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
++void __asan_poison_memory_region(void const volatile *addr, size_t size);
++void __lsan_register_root_region(const void *p, size_t size);
++void __lsan_unregister_root_region(const void *p, size_t size);
++void __lsan_do_leak_check(void);
+ 
+ void __asan_read_go(void *addr, uintptr_t sz, void *sp, void *pc) {
+ 	if (__asan_region_is_poisoned(addr, sz)) {

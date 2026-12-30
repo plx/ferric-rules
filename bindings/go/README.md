@@ -28,8 +28,8 @@ The static library must match the source/header revision and target; rebuild it
 after an update of the checkout. Cross platform bundled Go distribution is
 deferred.
 
-`bazel test //bindings/go/...` tests the binding with neither step nor
-an installed Go.
+`bazel test //bindings/go/...` tests and lints the binding with neither step nor
+an installed Go. See [CI_POLICY.md](CI_POLICY.md).
 
 ## API
 

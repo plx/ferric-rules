@@ -1,5 +1,6 @@
 load("@bazel_lib//lib:write_source_files.bzl", "write_source_file", "write_source_files")
 load("@rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/go:asan.bzl", "go_asan_reset", "go_asan_test")
 
 exports_files(
     ["lib/ferric.h"],
@@ -13,25 +14,40 @@ go_library(
         exclude = ["*_test.go"],
     ) + ["lib/ferric.h"],
     # rules_go ignores the #cgo LDFLAGS line of ffi.go, which is for the go command.
-    cdeps = [
-        "//crates/ferric-rules-ffi:ferric_rules_ffi_static",
-        "//crates/ferric-rules-ffi:header",
-    ],
+    cdeps = ["//crates/ferric-rules-ffi:header"] + select({
+        "//bazel/sanitizers:asan_enabled": [
+            ":ferric_rules_ffi_asan",
+            "@rust_std_gnuasan//:runtime",
+        ],
+        "//conditions:default": ["//crates/ferric-rules-ffi:ferric_rules_ffi_static"],
+    }),
     cgo = True,
     importpath = "github.com/plx/ferric-rules/bindings/go/internal/ffi",
     visibility = ["//bindings/go:__subpackages__"],
 )
 
-go_test(
-    name = "ffi_test",
-    size = "small",
-    srcs = glob(["*_test.go"]),
-    # TestCStringConversionIsCentralized parses the package.
-    data = glob(["*.go"]),
-    embed = [":ffi"],
-    env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
-    deps = ["@net_pgregory_rapid//:rapid"],
+# Without the Go settings of go_asan_test, so that no second archive is built.
+go_asan_reset(
+    name = "ferric_rules_ffi_asan",
+    exports = "//crates/ferric-rules-ffi:ferric_rules_ffi_asan",
 )
+
+[
+    test(
+        name = name,
+        size = "small",
+        srcs = glob(["*_test.go"]),
+        # TestCStringConversionIsCentralized parses the package.
+        data = glob(["*.go"]),
+        embed = [":ffi"],
+        env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
+        deps = ["@net_pgregory_rapid//:rapid"],
+    )
+    for name, test in [
+        ("ffi_test", go_test),
+        ("ffi_asan_test", go_asan_test),
+    ]
+]
 
 write_source_files(
     name = "update_header",
