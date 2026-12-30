@@ -495,12 +495,14 @@ feature CI does not enable, or a workflow trigger that skips the job.
   must the site's getting-started and landing-page code.
 - **`examples/embedding/launch-selection.clp`** is consumed by:
   - the Swift tests, as a byte-identical copy in
-    `bindings/swift/Tests/FerricTests/Fixtures/launch.clp`;
+    `bindings/swift/Tests/FerricTests/Fixtures/launch.clp`, and
+    `//bindings/swift:consumer_test`;
   - `scripts/build-swift.sh` and `scripts/swift-consumer-smoke.sh`;
   - `scripts/test-node-package-artifact.mjs`;
   - the Python embedding-contract tests.
 
-  `swift.yml` does not trigger on it, so check the Swift copy by hand.
+  `swift.yml` does not trigger on it. `//bindings/swift:launch_fixture_test`
+  compares the Swift copy, on every system.
 
 - **`launch-selection.clp` is also `RH-CORE-035`.** It is a byte-identical copy
   of `tests/examples/ferric-semantic/rh-core-035.clp`, whose CLIPS evidence is

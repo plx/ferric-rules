@@ -1,0 +1,3 @@
+"""The toolchain for Rust static libraries on Apple platforms."""
+
+register_toolchains("//bazel/apple:all")

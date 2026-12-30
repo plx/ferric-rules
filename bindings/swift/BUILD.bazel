@@ -1,0 +1,140 @@
+load("@bazel_lib//lib:write_source_files.bzl", "write_source_files")
+load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/apple:xcframework.bzl", "static_xcframework")
+load(":swiftpm.bzl", "swiftpm_test")
+
+# Package.swift is the build definition that users of the package see, so Bazel
+# does not repeat it. Bazel builds the native libraries and runs SwiftPM on a
+# copy of the package.
+
+# ── Native libraries ─────────────────────────────────────────────────────────
+
+static_xcframework(
+    name = "built_artifacts",
+    headers = [
+        "Support/CFerric.h",
+        "Support/module.modulemap",
+        # Not the committed copy, which can be stale until its test runs.
+        "//crates/ferric-rules-ffi:generated_header",
+    ],
+    library = "//crates/ferric-rules-ffi:ferric_rules_ffi_static",
+    notices = [
+        "//:LICENSE-APACHE",
+        "//:LICENSE-MIT",
+        "//:THIRD_PARTY_NOTICES.md",
+    ],
+    path = "Artifacts/CFerric.xcframework",
+    # Three release builds of the engine, so only for those who ask.
+    tags = ["manual"],
+)
+
+# What `:stage` wrote, or CI unpacked, into the checkout.
+filegroup(
+    name = "staged_artifacts",
+    srcs = glob(
+        ["Artifacts/**"],
+        allow_empty = True,
+    ),
+)
+
+# --config=staged-swift-artifacts selects :staged_artifacts.
+label_flag(
+    name = "artifacts",
+    build_setting_default = ":built_artifacts",
+    # `//...` would build the default value.
+    tags = ["manual"],
+)
+
+# `bazel run` it, on Linux too, to use the package from SwiftPM or Xcode.
+sh_binary(
+    name = "stage",
+    srcs = ["stage.sh"],
+    data = [":built_artifacts"],
+    tags = ["manual"],
+)
+
+# Runs on Linux too, but builds all of :built_artifacts, so only when asked.
+py_test(
+    name = "artifacts_test",
+    size = "small",
+    srcs = ["artifacts_test.py"],
+    args = [
+        "$(rootpath //crates/ferric-rules-ffi:tests/exports_test.sh)",
+        "$(rootpath @llvm//tools:llvm-nm)",
+        "$(rootpath @llvm//tools:llvm-readobj)",
+        "$(rootpath @llvm//tools:ld64.lld)",
+        package_name() + "/Artifacts/CFerric.xcframework",
+    ],
+    data = [
+        ":artifacts",
+        "//crates/ferric-rules-ffi:tests/exports_test.sh",
+        "@llvm//tools:ld64.lld",
+        "@llvm//tools:llvm-nm",
+        "@llvm//tools:llvm-readobj",
+    ],
+    tags = ["manual"],
+)
+
+# ── SwiftPM ──────────────────────────────────────────────────────────────────
+
+filegroup(
+    name = "package",
+    srcs = [
+        "Package.swift",
+        ":artifacts",
+    ] + glob([
+        "Sources/**",
+        "Support/**",
+        "Tests/**",
+    ]),
+    tags = ["manual"],
+)
+
+swiftpm_test(
+    name = "swift_test",
+    args = ["test"],
+)
+
+swiftpm_test(
+    name = "ios_device_build_test",
+    args = ["build-ios"],
+)
+
+swiftpm_test(
+    name = "ios_simulator_build_test",
+    args = ["build-ios-simulator"],
+)
+
+swiftpm_test(
+    name = "consumer_test",
+    args = [
+        "consumer",
+        "tests/swift-consumer",
+        "$(rootpath //examples/embedding:launch-selection.clp)",
+    ],
+    data = [
+        "//examples/embedding:launch-selection.clp",
+        "//tests/swift-consumer",
+    ],
+)
+
+# The adapter for bindings_conformance_tests in //tests/bindings-conformance.
+sh_binary(
+    name = "conformance_adapter",
+    srcs = ["conformance_adapter.sh"],
+    data = [
+        "swiftpm.sh",
+        ":package",
+    ],
+    tags = ["requires-macos"],
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//tests/bindings-conformance:__pkg__"],
+)
+
+# SwiftPM needs its test resources inside the package. `bazel run` it to update
+# the copy.
+write_source_files(
+    name = "launch_fixture",
+    files = {"Tests/FerricTests/Fixtures/launch.clp": "//examples/embedding:launch-selection.clp"},
+)

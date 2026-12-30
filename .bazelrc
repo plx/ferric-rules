@@ -21,6 +21,8 @@ common --experimental_disk_cache_gc_max_age=30d
 common --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
 common --@rules_rust//rust/settings:clippy_flag=-Dwarnings
 common --@rules_rust//rust/settings:extra_rustc_flag=-Dwarnings
+# Nothing on Linux links for macOS, so do not download Apple's SDK.
+common:linux --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false
 
 # `--config=lint` adds clippy and rustfmt to whatever is being built or tested.
 common:lint --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
@@ -65,5 +67,10 @@ common:remote --remote_timeout=10m
 common:remote --noremote_upload_local_results
 common:remote-write --config=remote
 common:remote-write --remote_upload_local_results
+
+# ── Swift ────────────────────────────────────────────────────────────────────
+# Tests the native libraries in bindings/swift/Artifacts, which
+# `bazel run //bindings/swift:stage` put there, instead of building them.
+common:staged-swift-artifacts --//bindings/swift:artifacts=//bindings/swift:staged_artifacts
 
 try-import %workspace%/.bazelrc.user

@@ -16,6 +16,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["tests/exports_test.sh"],
+    visibility = ["//bindings/swift:__pkg__"],
+)
+
 # Declared in Cargo.toml.
 _FEATURES = [
     "serde",
@@ -101,9 +106,12 @@ ferric_rust_benches(
 genrule(
     name = "generated_header",
     srcs = [":build_script"],
-    outs = ["ferric.generated.h"],
+    outs = ["generated/ferric.h"],
     cmd = "cp $(execpath :build_script)/ferric.h $@",
-    visibility = ["//bindings/go/internal/ffi:__pkg__"],
+    visibility = [
+        "//bindings/go/internal/ffi:__pkg__",
+        "//bindings/swift:__pkg__",
+    ],
 )
 
 # Tests that the committed header is current. `bazel run` it to update this copy

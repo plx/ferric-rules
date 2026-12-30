@@ -1,0 +1,5 @@
+filegroup(
+    name = "swift-consumer",
+    srcs = ["Package.swift"] + glob(["Sources/**"]),
+    visibility = ["//bindings/swift:__pkg__"],
+)

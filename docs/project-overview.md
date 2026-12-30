@@ -71,7 +71,7 @@ optimization must never restart it to handle a type mismatch.
 | --- | --- | --- |
 | TypeScript / Node | `crates/ferric-rules-napi` + `packages/ferric` (`@ferric-rules/node`) | Synchronous `Engine`, worker-backed `EngineHandle`, and `EnginePool`. See [`packages/ferric/README.md`](../packages/ferric/README.md) and the [normative contract](typescript-binding-normative-contract.md). |
 | Python | `crates/ferric-rules-python` | Local source builds and host abi3 wheels; see [the binding README](../crates/ferric-rules-python/README.md#building-from-source). |
-| Swift | `bindings/swift` | Local Swift 6 package over the C ABI (macOS 15 / iOS 18); built with `scripts/build-swift.sh`. |
+| Swift | `bindings/swift` | Local Swift 6 package over the C ABI (macOS 15 / iOS 18); its native libraries come from `bazel run //bindings/swift:stage`. |
 | Go | `bindings/go` | cgo over the C ABI; kept building and tested, without broader distribution. |
 | C | `crates/ferric-rules-ffi` | Static/dynamic library plus `ferric.h`. |
 
