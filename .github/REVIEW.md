@@ -40,8 +40,11 @@ targets run is in `tools/ci/` and `.bazelrc`; see `tools/REVIEW.md` and
     run.
   - `Scan for new advisories` is the one check that may fail without failing the
     job: advisories appear without a change here. A pull request that changes a
-    lockfile has the same tests among its selected targets, and so has every full
-    run. There they block.
+    lockfile or a manifest (`DEPENDENCIES` in `tools/ci/select_targets.py`) runs the
+    same tests in `Build and test`, where they block.
+  - A dispatched run reports the required check for the tip of its branch. An input
+    that leaves out a test, or tests something else, would let a pull request merge
+    untested.
 - **Bazel's setup.** `.github/actions/setup-bazel` is the only place that
   configures Bazel for CI, and every job that starts Bazel uses it.
   - The `sysctl` allows user namespaces, and `unshare ... true` fails the job when
@@ -49,8 +52,7 @@ targets run is in `tools/ci/` and `.bazelrc`; see `tools/REVIEW.md` and
     neither the network nor undeclared files.
   - `common --config=ci` has `--lockfile_mode=error`. Without it, a job resolves
     other versions than the ones in `MODULE.bazel.lock` and says nothing.
-- **Caches.** `ci.yml` writes them only in runs on `main` and in a dispatch with
-  `save_caches`. A pull request's own caches serve no other pull request and push
+- **Caches.** `ci.yml` writes them only in runs on `main`. A pull request's own caches serve no other pull request and push
   main's out of the repository's 10 GB. A new `actions/cache/save` keeps that
   condition. `actions/cache` and `Swatinem/rust-cache` save too, so no workflow that
   runs on pull requests uses them.

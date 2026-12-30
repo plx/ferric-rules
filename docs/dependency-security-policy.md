@@ -4,11 +4,10 @@
 dependencies and verifies Rust licenses and notices. `just advisories` runs only the
 scans, whose answers can change while the repository does not.
 
-In CI, a pull request that changes a lockfile, a manifest or the policy has to pass
-the checks of that file. Every other pull request scans for new advisories too, but
-they fail it only if its run covers all targets, as after a change to `bazel/` or
-`.bazelrc`. All checks run on pushes to `main`, and `dependency-policy.yml` repeats
-them every week. A scanner that cannot run fails like one that finds something.
+In CI, a pull request that changes a lockfile or a manifest has to pass all checks.
+Every other run of `ci.yml` scans for new advisories too and shows the result, but
+they do not fail it. `dependency-policy.yml` repeats all checks every week and fails
+on a new advisory. A scanner that cannot run fails like one that finds something.
 
 The scanners own report parsing and advisory matching. There is no separate
 exception evaluator, workspace graph hash, SBOM reconciliation service, or

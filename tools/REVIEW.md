@@ -24,7 +24,8 @@ rules for `tools/bindings-conformance-adapter/` are in the root file. As in
 - **`compare_compat.sh`** fails when the base has no complete evidence. It accepts
   only one base without evidence, a commit without `tests/compat/BUILD.bazel`.
 - **Advisory tests are never cached.** They keep the tag `external`; without it Bazel
-  reuses the answer of an earlier day. The checks of licenses, bans, sources and
+  reuses the answer of an earlier day. By the tag `advisories`, `ci.yml` keeps them
+  from blocking a pull request that changes no dependency. The checks of licenses, bans, sources and
   notices depend only on the lockfile and do not need it.
 - **The scanners' strictness.** Flag a loosened `npm audit --audit-level=info`
   (with `dev`, `optional` and `peer` dependencies), `pip-audit --strict`, or

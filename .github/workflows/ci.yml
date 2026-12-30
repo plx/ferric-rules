@@ -19,26 +19,17 @@ on:
   schedule:
     - cron: '23 6 * * 0'
   # dependency-update.yml dispatches this, because pull requests opened with
-  # GITHUB_TOKEN do not start workflows.
+  # GITHUB_TOKEN do not start workflows. A dispatched run reports the required
+  # check for its commit, so it has no input that leaves out a test.
   workflow_dispatch:
     inputs:
-      base_sha:
-        description: "Test only what changed since this commit (default: everything)"
-        type: string
       cold:
         description: "Ignore the Bazel disk cache, to measure a build without it"
         type: boolean
         default: false
-      save_caches:
-        description: "Save this branch's caches, to measure the next run on it"
-        type: boolean
-        default: false
-      patch:
-        description: "Apply this patch and test it as a pull request would, to measure"
-        type: string
 
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'weekly' || github.event.pull_request.number || (inputs.patch && github.run_id) || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'weekly' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -64,37 +55,15 @@ jobs:
         with:
           disk-cache: ${{ !inputs.cold }}
 
-      - name: Apply the patch
-        if: inputs.patch
-        env:
-          PATCH: ${{ inputs.patch }}
-        run: |
-          printf '%s\n' "$PATCH" | git apply --index
-          git -c user.name=ci -c user.email=ci@invalid commit --quiet --message "Measure"
-
       # ── Choose the targets ─────────────────────────────────────────────────
       - name: Find the base commit
         id: base
-        env:
-          REQUESTED: ${{ inputs.base_sha }}
-          PATCHED: ${{ inputs.patch && 'true' || '' }}
+        # The checkout of a pull request is a merge commit, whose first parent is
+        # main's tip. github.event.pull_request.base.sha can be older than that.
         run: |
-          base=""
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # The checkout is a merge commit; its first parent is main's tip.
-            # github.event.pull_request.base.sha can be older than that.
-            base="$(git rev-parse HEAD^1)"
-          elif [[ -n "$PATCHED" ]]; then
-            base="$(git rev-parse HEAD^)"
-          elif [[ -n "$REQUESTED" ]]; then
-            if ! [[ "$REQUESTED" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::base_sha is not a commit SHA."
-              exit 1
-            fi
-            git fetch --quiet --depth=1 origin "$REQUESTED"
-            base="$REQUESTED"
+            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
           fi
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
       # A pull request needs exactly its base's hashes. main has none for its
       # own commit yet and derives them from its previous ones.
       - name: Restore target hashes
@@ -236,7 +205,7 @@ jobs:
           bazel run //bindings/go/internal/ffi:install_native_lib
           bazel run @rules_go//go -- -C "$PWD/bindings/go" test ./...
 
-      # ── For later runs: written only by main, unless someone asks ──────────
+      # ── For later runs: written only by main ───────────────────────────────
       # A pull request's own caches could serve no other pull request and would
       # push main's out of the repository's 10 GB.
       - name: Drop unused cache entries
@@ -244,7 +213,7 @@ jobs:
         # Not after the weekly run: with --nocache_test_results, Bazel does not
         # touch the entries of test results, and this would delete them.
         if: >-
-          !cancelled() && (github.ref == 'refs/heads/main' || inputs.save_caches) &&
+          !cancelled() && github.ref == 'refs/heads/main' &&
           github.event_name != 'schedule' && steps.select.outputs.mode == 'all'
         run: |
           # Bazel refreshes the timestamp of every entry that it uses, so an
