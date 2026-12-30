@@ -32,33 +32,19 @@ doing its job is Important.**
   - head bench sources overlaid on both trees;
   - identical workload key sets.
 - **Python `subprocess` calls** use `check=True` or `check_output`, or test
-  `returncode` explicitly (as `ffi-header.py` does for `cargo check`). Only
-  cleanup may ignore failures.
-- **`dependency-check.sh`.**
-  - It accumulates `status` so that every scanner runs, and any scanner or
-    export failure must still produce a non-zero exit.
-  - `npm audit --audit-level=info` and `pip-audit --strict` must not be
-    loosened.
-- **`license-notices.sh`.** It keeps the exact cargo-about version check,
-  `--locked --offline --fail`, and the `diff` in `check` mode.
+  `returncode` explicitly. Only cleanup may ignore failures.
 - **`compose-pr-comment.sh`.** It posts the comment body from a file and stays
   under its byte cap, which is below GitHub's comment size limit.
-- **`ffi-header.py`.** `check` compares without writing. Only `generate` writes,
-  and it updates the canonical header and the Go copy together.
-- **Sanitizer and panic harnesses** (`ffi-*-harness.sh`). They keep failing on
-  any sanitizer report and keep their test selection; the panic harness keeps
-  building both `ffi-dev` and `ffi-release`. A test missing from a harness's
-  list silently loses coverage.
-- **Sanitizers actually applied.** `ffi-c-harness.sh` falls back to an
-  unsanitized build unless `FERRIC_REQUIRE_SANITIZERS=1`, which `ci.yml` sets.
-  The TSan and Go ASan harnesses exit 1 unless `nm -u` finds `__tsan_` or
-  `__asan_` symbols in the Rust static library. Removing any of these guards
-  lets a harness pass without sanitizing anything.
-- **`build-swift.sh` drift guards.** It runs `ffi-header.py check` before it
-  consumes the header, and `cmp`s `examples/embedding/launch-selection.clp`
-  against `bindings/swift/Tests/FerricTests/Fixtures/launch.clp`. Removing
-  either lets the Swift build use a stale header or fixture. These rules live
-  here because `bindings/swift/REVIEW.md` does not apply to script changes.
+- **`update-dependencies.sh`** runs unattended every week.
+  - `cargo update` keeps the fallback for incompatible Rust versions, or a
+    dependency raises the MSRV.
+  - A Go module that needs a newer Go fails the script. It must not raise the `go`
+    directive, which is the oldest Go that we support.
+  - Every Bazel command passes `--lockfile_mode=update`. CI's default, `error`, would
+    stop at the first changed lockfile, and the last command has to leave a complete
+    `MODULE.bazel.lock`.
+  - Each file that it can change is in the list of allowed files in
+    `dependency-update.yml`.
 
 ## Always check
 
@@ -71,12 +57,14 @@ doing its job is Important.**
 - **Verification tool pins.** Bumping `KANI_VERSION`, `VERUS_RELEASE` or
   `VERUS_RUST_TOOLCHAIN` in `install-verification-tools.sh` updates the
   trusted-base wording in `docs/verification.md` ("Kani 0.68", the Verus
-  release) and any tool version named in harness or model headers.
+  release) and any tool version named in harness or model headers. The Verus
+  release and its Rust version are also in `bazel/checks.MODULE.bazel`.
 - **Tests.** `bench-audit.py` and `compose-pr-comment.sh` have pytest coverage in
   `tools/ferric-tools/tests/`, and a behaviour change updates those tests.
-- **Script inputs and CI.** Path-filtered workflows must list the scripts their
-  jobs call. A new script dependency may need a trigger update in
-  `.github/workflows/`.
+- **Script inputs and Bazel.** Bazel tests use `npm-command.mjs`,
+  `test-node-package-artifact.mjs`, `bench-audit.py` and `compose-pr-comment.sh`. A
+  file that one of them starts to read is added to the target in `BUILD.bazel`.
+  Nothing tests the other scripts.
 
 ## Evidence required
 

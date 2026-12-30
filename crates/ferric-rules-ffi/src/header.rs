@@ -5,9 +5,9 @@
 //! `cbindgen.toml` at the crate root.
 //!
 //! The header is committed to version control so that consumers of the library
-//! can use it without re-running the build script. When `ferric-rules-ffi` is rebuilt,
-//! `build.rs` regenerates `ferric.h` in place. CI can detect drift by checking
-//! `git diff --exit-code crates/ferric-rules-ffi/ferric.h` after a build.
+//! can use it without re-running the build script, which writes only to Cargo's
+//! `OUT_DIR`. `:update_header_test` fails when the committed header differs, and
+//! `bazel run //crates/ferric-rules-ffi:update_header` replaces it.
 //!
 //! ## Header structure
 //!

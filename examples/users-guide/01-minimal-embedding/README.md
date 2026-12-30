@@ -5,7 +5,7 @@ Companion code for [`docs/users-guide.md` §2](../../../docs/users-guide.md#2-a-
 Run from this directory:
 
 ```sh
-just check-example
+cargo run
 ```
 
 What it shows:

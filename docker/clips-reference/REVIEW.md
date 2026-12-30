@@ -62,4 +62,4 @@ under "Observation boundary".
   plan and holds its size limits.
 - **Test run.** For a change to the image, the PR should show
   `bazel test //tools/ferric-tools:test_clips_reference_container` passing with a
-  Docker daemon. All other tests of this directory run in CI.
+  Docker daemon. It is `manual`, and no workflow runs it.

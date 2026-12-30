@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Install the pinned formal-verification toolchain used by `just verify`.
+# Install the pinned formal-verification tools.
 #
-#   - Kani (bounded model checker for the production Rust code)
+#   - Kani (bounded model checker for the production Rust code), which
+#     `just verify-kani` needs
 #   - Verus (SMT-based deductive verifier for the algorithm models under
-#     verification/verus/)
+#     verification/verus/), to run it by hand; `just verify-verus` fetches its own
 #
 # Both tools pin their own Rust toolchains, independent of rust-toolchain.toml.
 # Set VERUS_HOME to choose where Verus is unpacked (default: ~/.verus).
@@ -43,4 +44,4 @@ rustup toolchain install "$VERUS_RUST_TOOLCHAIN" --profile minimal
 
 echo "Kani:  $(cargo kani --version)"
 echo "Verus: $VERUS_HOME/verus-$verus_platform/verus ($VERUS_RELEASE)"
-echo "Add $VERUS_HOME/verus-$verus_platform to PATH, or set VERUS=<path to verus>."
+echo "Add $VERUS_HOME/verus-$verus_platform to PATH."

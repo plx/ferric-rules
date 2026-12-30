@@ -25,7 +25,7 @@ what those checks miss.
   each with its issue URL and family, in a `## Known Differential Gaps` table.
   The policy has no divergent cases today, so the section is absent; a PR that
   adds one must add the section. The test that enforces this lives in
-  `tools/ferric-tools` and runs only in `ci.yml`, which skips site-only PRs.
+  `tools/ferric-tools` (`:test_compat_documentation`).
 
 ## Always check
 

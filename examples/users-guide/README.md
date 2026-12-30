@@ -27,24 +27,21 @@ The `00-` folders hold the programs published on the documentation site:
 
 ## Running
 
-From any example folder:
+`cargo run` in an example folder builds and runs that example. So does Bazel, from
+anywhere in the repository and without an installed Rust toolchain:
 
 ```sh
-just build-example     # cargo build the example
-just check-example     # cargo build + run the example
+bazel run //examples/users-guide/01-minimal-embedding
 ```
 
-From the workspace root:
+These are the checks that CI runs on every pull request that can affect them:
 
 ```sh
-just build-examples       # build every example
-just check-examples       # build + run every example
-just check-examples-sync  # verify guide and site snippets are in sync
+bazel test //examples/users-guide/...                        # run every example
+bazel test //tools/users-guide-sync:published_examples_test  # compare the published snippets
 ```
 
-CI runs `check-examples` and `check-examples-sync` on every PR — see
-`.github/workflows/ci.yml`. A PR that changes only `site/` runs just the sync
-check, in `.github/workflows/site-check.yml`.
+An example fails its test by exiting with an error, so it asserts its own results.
 
 ## Layout
 
@@ -53,8 +50,8 @@ Each example folder follows the same shape:
 ```
 NN-slug/
 ├── Cargo.toml         # binary crate that depends on the `ferric-rules` facade
+├── BUILD.bazel        # `users_guide_example()`: the program and its test
 ├── README.md          # links back to the matching guide section
-├── justfile           # `build-example` / `check-example` recipes
 ├── rules/             # `.clp` rule sources, loaded via include_str!
 │   └── *.clp
 └── src/main.rs        # Rust driver for the rules
@@ -64,6 +61,9 @@ Trivial "hello world" examples inline the rule source as a string literal
 in `main.rs`; everything else lives in `rules/` so the rule logic stays
 readable and re-usable. The `00-` examples keep `rules.clp` in `src/`, where the
 published pages tell readers to save it.
+
+A new example also goes into `CARGO_MEMBERS` in `bazel/cargo/package.bzl` and into
+`sources` in this folder's `BUILD.bazel`.
 
 ## Keeping the guide and the site in sync
 

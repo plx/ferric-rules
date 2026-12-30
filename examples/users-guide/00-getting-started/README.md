@@ -6,7 +6,7 @@ The program from the site's
 Run from this directory:
 
 ```sh
-just check-example
+cargo run
 ```
 
 The page tells readers to save `src/rules.clp` and `src/main.rs` as shown, so

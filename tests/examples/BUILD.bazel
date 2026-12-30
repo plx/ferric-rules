@@ -9,7 +9,7 @@ exports_files(
 
 filegroup(
     name = "examples",
-    # `just compat-scan` writes the excluded file, which git ignores as well.
+    # The program compat-scan writes the excluded file, which git ignores as well.
     srcs = glob(
         ["**"],
         exclude = [

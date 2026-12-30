@@ -103,7 +103,7 @@ contract" is normative.
 - **PyO3 bumps** keep `rust-version = "1.83"`, `_RUST_VERSION` in `BUILD.bazel`,
   `python_msrv_1_83_test` in `bazel/cargo/BUILD.bazel`, the
   README's Rust requirement and `THIRD_PARTY_NOTICES.md` (regenerated with
-  `just license-notices`) consistent.
+  `just update-generated`) consistent.
 - **Python dependency changes** update `uv.lock`, from which Bazel takes pytest
   and Maturin. `//tools/dependency-policy` checks that it matches
   `pyproject.toml` and runs `pip-audit` against it.

@@ -64,6 +64,13 @@ Important**, even if every test still passes.
 - **Evidence is not a verdict** (`compat/evidence.py`).
   - The commands that run engines record every exit code and never turn a failure into a
     missing field. `verify` rejects failed, missing and unfinished steps alike.
+  - Flag a change that drops one of these steps or options, or makes it conditional:
+    - `plan-examples` runs the harness generator again with `--check`, which compares
+      the written harnesses with the plan;
+    - `collect-examples` runs `compat.run` with `--all --require-selected`, for which
+      an empty selection is an error;
+    - it then runs `compat.ci_gate` with `--expected-commit-sha`, also after a failed
+      run.
   - An action must fail, not record, when the result says something about the
     machine instead of an engine: Bazel would cache it.
   - Evidence from Bazel holds the all-zero commit. Only `bind` replaces it, after
@@ -112,7 +119,12 @@ Important**, even if every test still passes.
 
   Scenario size limits must also stay identical across the three.
 
-- **Lockfile.** `uv.lock` stays current; CI uses `--locked`.
+- **Lockfile.** `uv.lock` stays current; `//tools/dependency-policy:ferric_tools_lock_test`
+  fails when it is not.
+- **New modules and programs.** A new package below `src/ferric_tools/` needs its
+  `py_library`, and a new program its `py_binary`, in `BUILD.bazel`; tests in a
+  subdirectory of `tests/` have no target, and only the ones directly in `tests/` are
+  reported when they lack one.
 - **What ran.** `gate_test` prints how many cases and outcomes it accepted. They
   equal the cases of the corpus manifest and of the policies.
 

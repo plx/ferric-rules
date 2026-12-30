@@ -6,9 +6,9 @@
  * copy API must report its exact size and any truncation, and repeated engine
  * destruction must release engine-scoped borrowed storage.
  *
- * Run through `just ffi-c-harness`; the pre-fix process-wide channel cache
- * triggers an AddressSanitizer use-after-free when `first_output` is read
- * after the second engine replaces the shared cache entry.
+ * `:output_lifetime_c_test` runs it under AddressSanitizer; the pre-fix
+ * process-wide channel cache triggers a use-after-free when `first_output` is
+ * read after the second engine replaces the shared cache entry.
  */
 
 #include <stdint.h>

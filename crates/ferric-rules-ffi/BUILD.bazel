@@ -274,11 +274,13 @@ sh_test(
         "$(rootpath ferric.h)",
         "$(rootpaths :ferric_rules_ffi_static)",
         "$(rootpaths :ferric_rules_ffi_static_panic_injection)",
+        "$(rootpaths :ferric_rules_ffi_static_shipped)",
     ],
     data = [
         "ferric.h",
         ":ferric_rules_ffi_static",
         ":ferric_rules_ffi_static_panic_injection",
+        ":ferric_rules_ffi_static_shipped",
         "@llvm//tools:llvm-nm",
     ],
 )
@@ -357,6 +359,13 @@ c_asan_ubsan_test(
 )
 
 c_asan_ubsan_test(
+    name = "canary_overflow",
+    srcs = ["tests/c/canary_overflow.c"],
+    conlyopts = _C_OPTS,
+    tags = ["manual"],
+)
+
+c_asan_ubsan_test(
     name = "canary_use_after_free",
     srcs = ["tests/c/canary_use_after_free.c"],
     conlyopts = _C_OPTS,
@@ -407,6 +416,7 @@ c_tsan_test(
     )
     for canary, report in [
         ("canary_leak", "LeakSanitizer: detected memory leaks"),
+        ("canary_overflow", "runtime error: signed integer overflow"),
         ("canary_race", "ThreadSanitizer: data race"),
         ("canary_rust_use_after_free", "AddressSanitizer: heap-use-after-free"),
         ("canary_use_after_free", "AddressSanitizer: heap-use-after-free"),

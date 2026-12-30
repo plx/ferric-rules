@@ -2,7 +2,7 @@
 
 # `[workspace] members` in the root Cargo.toml, with its globs expanded. A glob
 # cannot cross Bazel packages, so the members are listed; Cargo refuses a graph
-# in which one is missing.
+# in which one is missing that Cargo.toml names.
 CARGO_MEMBERS = [
     "//crates/ferric-rules",
     "//crates/ferric-rules-bench-gen",

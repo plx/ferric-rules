@@ -95,7 +95,7 @@ def main() -> int:
             current.splitlines(keepends=True), notices.splitlines(keepends=True), NOTICES, "generated"
         )
     )
-    print(f"{NOTICES} is stale. Run: just license-notices", file=sys.stderr)
+    print(f"{NOTICES} is stale. Run: just update-generated", file=sys.stderr)
     return 1
 
 
