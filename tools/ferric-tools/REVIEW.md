@@ -64,6 +64,13 @@ Important**, even if every test still passes.
 - **Evidence is not a verdict** (`compat/evidence.py`).
   - The commands that run engines record every exit code and never turn a failure into a
     missing field. `verify` rejects failed, missing and unfinished steps alike.
+  - Flag a change that drops one of these steps or options, or makes it conditional:
+    - `plan-examples` runs the harness generator again with `--check`, which compares
+      the written harnesses with the plan;
+    - `collect-examples` runs `compat.run` with `--all --require-selected`, for which
+      an empty selection is an error;
+    - it then runs `compat.ci_gate` with `--expected-commit-sha`, also after a failed
+      run.
   - An action must fail, not record, when the result says something about the
     machine instead of an engine: Bazel would cache it.
   - Evidence from Bazel holds the all-zero commit. Only `bind` replaces it, after
