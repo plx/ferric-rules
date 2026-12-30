@@ -244,17 +244,21 @@ engine is destroyed. A single interpreter is a target of its own, such as
 `//crates/ferric-rules-python:bindings_py3.15_test`.
 
 The same command checks installation. It builds one `cp312-abi3` wheel for the
-host with Maturin, then an sdist and a second wheel from that sdist alone, for
-which it needs the machine's C compiler as linker. It installs each wheel into a
-fresh virtual environment of every supported CPython and runs Python in isolated
-mode. Each consumer verifies its import location, rule execution, facts, output,
-and snapshot restoration. To run only these checks, or to build the packages with
+host with Maturin and the oldest supported CPython, then an sdist, and a second
+wheel from that sdist alone with the newest CPython. These builds need the
+machine's C compiler as linker. It installs each wheel into a fresh virtual
+environment of every supported CPython and runs Python in isolated mode. Each
+consumer verifies its import location, rule execution, facts, output, and
+snapshot restoration. To run only these checks, or to build the packages with
 optimization:
 
 ```sh
 bazel test //crates/ferric-rules-python:consumer_tests
 bazel build -c opt //crates/ferric-rules-python:maturin_dist
 ```
+
+The sdist that Bazel builds leaves out the crate's tests. Use `maturin sdist`, as
+above, for one that has them.
 
 ## License
 

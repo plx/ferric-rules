@@ -1,8 +1,9 @@
 """Package a crate with maturin and Cargo, as someone without Bazel does.
 
 Works offline on a copy of the Cargo workspace. Writes three directories with one
-file each: `wheel`, built from the workspace and its Cargo.lock; `sdist`; and
-`sdist-wheel`, built from that sdist alone through its PEP 517 backend.
+file each: `wheel`, built from the workspace and its Cargo.lock for the given
+interpreter; `sdist`; and `sdist-wheel`, built from that sdist alone through its
+PEP 517 backend, which this program's interpreter runs.
 """
 
 import argparse
@@ -23,7 +24,17 @@ UNOPTIMIZED = {
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    for option in ("cargo", "rustc", "sysroot", "maturin", "vendor", "package", "sources", "out"):
+    for option in (
+        "cargo",
+        "rustc",
+        "sysroot",
+        "maturin",
+        "interpreter",
+        "vendor",
+        "package",
+        "sources",
+        "out",
+    ):
         parser.add_argument(f"--{option}", required=True)
     parser.add_argument("--optimize", action="store_true")
     options = parser.parse_args()
@@ -56,17 +67,16 @@ def main() -> None:
             "HOME": directory,
             # The linker is the machine's `cc`, as in every source install.
             "PATH": f"{tools}:/usr/bin:/bin",
-            "PYTHONPATH": os.pathsep.join(path for path in sys.path if path),
             "RUSTC": str(Path(options.rustc).absolute()),
             "RUSTFLAGS": f"--sysroot={Path(options.sysroot).absolute()}",
         } | ({} if options.optimize else UNOPTIMIZED)
 
-        def run(*command: str) -> None:
+        def run(*command: str, **extra_env: str) -> None:
             result = subprocess.run(
                 command,
                 check=False,
                 cwd=scratch,
-                env=env,
+                env=env | extra_env,
                 stderr=subprocess.STDOUT,
                 stdout=subprocess.PIPE,
             )
@@ -84,7 +94,7 @@ def main() -> None:
             "--manifest-path",
             manifest,
             "--interpreter",
-            sys.executable,
+            str(Path(options.interpreter).absolute()),
             "--out",
             str(out / "wheel"),
         )
@@ -102,6 +112,8 @@ def main() -> None:
             "--wheel-dir",
             str(out / "sdist-wheel"),
             str(sdist),
+            # Where pip and the backend are, for this interpreter only.
+            PYTHONPATH=os.pathsep.join(path for path in sys.path if path),
         )
 
 

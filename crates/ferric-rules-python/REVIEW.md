@@ -115,6 +115,11 @@ contract" is normative.
   `bazel/python/defs.bzl` keeps the extension out of the tests' per-interpreter
   configurations. A rule that builds Rust below a `python_version` test and does
   not use it compiles the engine once per interpreter.
+- **Interpreters that build.** `maturin_dist` builds the wheel with the oldest
+  supported interpreter and the sdist with the newest. Those between only install
+  the results, because Maturin gives PyO3 the same `abi3-py312` configuration
+  under all of them. If the build starts to depend on the interpreter, for example
+  without the stable ABI, build with each one.
 - **Files that a test reads** are in its `data`. `Path(__file__).resolve()` leads
   into the source tree, where an undeclared file is found and the cached result
   survives its next change; use `absolute()`.

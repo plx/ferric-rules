@@ -4,8 +4,8 @@ load("@rules_python//python:defs.bzl", "PyInfo")
 load("@rules_python//python:pytest_test.bzl", "pytest_test")
 
 # Every supported CPython minor, as in `requires-python` of the binding's
-# pyproject.toml. The first is the oldest, whose stable ABI the binding uses,
-# and must be the default toolchain in //bazel:tools.MODULE.bazel.
+# pyproject.toml, from oldest to newest. The binding uses the stable ABI of the
+# first, which must be the default toolchain in //bazel:tools.MODULE.bazel.
 PYTHON_VERSIONS = [
     "3.12",
     "3.13",
@@ -67,6 +67,7 @@ def _maturin_dist_impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
     rust = ctx.toolchains["@rules_rust//rust:toolchain_type"]
     (maturin,) = [f for f in ctx.files._maturin if f.basename == "maturin"]
+    python = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
 
     sources = ctx.actions.declare_file(ctx.label.name + "_sources.txt")
     lines = ctx.actions.args()
@@ -79,6 +80,7 @@ def _maturin_dist_impl(ctx):
     args.add("--rustc", rust.make_variables.variables["RUSTC"])
     args.add("--sysroot", rust.make_variables.variables["RUST_SYSROOT"])
     args.add("--maturin", maturin)
+    args.add("--interpreter", python.interpreter)
     args.add("--vendor", ctx.file.vendor)
     args.add("--package", ctx.label.package)
     args.add("--sources", sources)
@@ -92,7 +94,7 @@ def _maturin_dist_impl(ctx):
         arguments = [args],
         inputs = depset(
             ctx.files.srcs + [ctx.file._cargo, ctx.file.vendor, maturin, sources],
-            transitive = [rust.all_files],
+            transitive = [rust.all_files, python.files],
         ),
         outputs = [out],
         resource_set = _two_cpus,
@@ -104,8 +106,12 @@ maturin_dist = rule(
     doc = """The package's wheel and sdist, made by maturin and Cargo.
 
 The output has the directories `wheel`, `sdist` and `sdist-wheel` with one file
-each; the last wheel is built from the sdist alone. With `-c opt` they are what a
-user gets; otherwise Cargo does not optimize, because the build takes minutes.""",
+each; the last wheel is built from the sdist alone. The oldest supported
+interpreter builds the first wheel and the newest one the last.
+
+With `-c opt` the wheels are what a user gets; otherwise Cargo does not optimize,
+because the build takes minutes. The sdist has only the files that `cargo_package`
+exports, so it lacks the tests that `maturin sdist` includes in a checkout.""",
     cfg = _any_interpreter,
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The Cargo workspace."),
@@ -118,7 +124,10 @@ user gets; otherwise Cargo does not optimize, because the build takes minutes.""
         "_maturin": attr.label(default = "@ferric_python_pip//maturin:data", cfg = "exec"),
         "_tool": attr.label(default = "//bazel/python:maturin_dist", cfg = "exec", executable = True),
     },
-    toolchains = ["@rules_rust//rust:toolchain_type"],
+    toolchains = [
+        "@rules_python//python:toolchain_type",
+        "@rules_rust//rust:toolchain_type",
+    ],
 )
 
 def binding_pytest(name, **kwargs):
