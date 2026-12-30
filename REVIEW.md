@@ -103,8 +103,7 @@ code) over style.
   `site/`.
 - Lints: clippy with `-D warnings` on every Rust target (the workspace denies
   `clippy::all` and warns on `clippy::pedantic`, so pedantic findings are errors
-  too), also without optional features and, for the engine and C ABI crates, with
-  `tracing`; ruff check for `tools/ferric-tools`, golangci-lint for `bindings/go`,
+  too), also without optional features and with `tracing`; ruff check for `tools/ferric-tools`, golangci-lint for `bindings/go`,
   `tsc --strict` for `packages/ferric`, and cspell, `astro check` and `tsgo` for
   `site/`. Rustdoc warnings are errors.
 - Tests: the Rust tests, including the scaling tests, the Python binding tests on
@@ -120,9 +119,7 @@ code) over style.
 - `THIRD_PARTY_NOTICES.md` freshness, cargo-deny (advisories, bans, licenses,
   sources), npm audit and pip-audit.
 
-Nothing lints Python outside `tools/ferric-tools`, shell scripts or Starlark. The
-`tracing` feature of the CLI, and `crates/ferric-rules/examples/`, are not linted
-either.
+Nothing lints Python outside `tools/ferric-tools`, shell scripts or Starlark.
 
 Report a CI-enforced issue only if CI cannot see it: for example code behind a
 feature that no target enables, or a test that no target runs (see
@@ -425,6 +422,7 @@ unnoticed, also in CI, which makes it **Important** in the PR that adds it.
 
 The build itself reports these, so they are not findings:
 
+- a Rust file of a crate, or a C file in a crate's `tests/c/`, that is in no target;
 - a `_test.go` file that no `go_test` lists, a `.test.ts` file of `packages/ferric`
   outside the directories of `_SUITES`, and a `tools/ferric-tools/tests/test_*.py`
   without a `ferric_pytest`;
@@ -438,13 +436,9 @@ Globs find new files in `src/` and `benches/` of a crate, in
 
 Nothing reports the rest:
 
-- **Files listed by name.** Every test in `crates/ferric-rules/tests/`,
-  `crates/ferric-rules-ffi/tests/c/`, `tools/ci/` and `docker/clips-reference/` is
-  named in the `BUILD.bazel` there. So is every test that is a directory
-  (`tests/NAME/main.rs`), in all crates.
-- **First of its kind.** A new crate needs its `unit_tests`, and a crate without
-  integration tests, such as `ferric-rules-core`, has no target for its first file
-  in `tests/`. The same goes for `examples/` in a crate. A new folder in
+- **Files listed by name.** Every test in `tools/ci/` and `docker/clips-reference/`
+  is named in the `BUILD.bazel` there.
+- **First of its kind.** A new crate needs its `unit_tests`. A new folder in
   `examples/users-guide/` needs a `BUILD.bazel`; `Cargo.toml` names these members by
   a glob, so nothing misses it.
 - **Features.** A Rust test is built with the features that `cargo test --workspace`

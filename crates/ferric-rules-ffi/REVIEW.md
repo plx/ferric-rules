@@ -143,8 +143,8 @@ than elsewhere.
   other and must not promise more than the code does. Overclaims have been
   caught here before.
 - **C harness wiring.** A new `tests/c/*.c` file must be named in `BUILD.bazel`, in
-  the list of `c_asan_ubsan_test` or in a `c_tsan_test`. Otherwise it never runs,
-  and nothing says so.
+  the list of `c_asan_ubsan_test` or in a `c_tsan_test`. In a plain `cc_test`, no
+  sanitizer sees it.
 - **New exported `unsafe fn`.** It needs a `# Safety` section.
 
 ## Evidence required

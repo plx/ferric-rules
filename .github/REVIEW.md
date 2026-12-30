@@ -69,9 +69,7 @@ targets run is in `tools/ci/` and `.bazelrc`; see `tools/REVIEW.md` and
   - Checkouts in jobs that build a pull request keep `persist-credentials: false`.
   - Flag PR-controlled strings interpolated directly into `run:` (titles,
     bodies, branch names, `head_ref`). They go through `env:`, and SHA inputs
-    are validated with a regex, as in `ci.yml`. `perf-compare.yml`
-    (dispatch-only) still interpolates its SHA inputs into `run:` directly; flag
-    new copies of that pattern.
+    are validated with a regex, as in `ci.yml`.
 - **Permissions.**
   - Workflows default to `contents: read`.
   - A job-level `permissions:` block replaces the workflow-level block instead
@@ -101,7 +99,7 @@ targets run is in `tools/ci/` and `.bazelrc`; see `tools/REVIEW.md` and
 - **Removed fixes.** Dropping `rm -rf target/criterion` between the base and
   head runs in `perf-compare.yml` brings back stale base estimates reported as
   head results.
-- **Base-revision steps.** `Benchmark base branch` in `perf-compare.yml` runs on
+- **Base-revision steps.** `Benchmark base` in `perf-compare.yml` runs on
   the base commit with only `tools/ferric-tools/` overlaid from the head. A crate
   name, CLI flag or file that exists only at head fails that step.
 

@@ -49,10 +49,8 @@ including `tests/`. The CLI's user-facing contract is `docs/compatibility.md`
 - **Features and tests.** The Bazel tests run the program with `serde`, so they cover
   the `snapshot` subcommand and `repl --snapshot`. `tests/snapshots.rs` has zero
   tests without it, as in a plain `cargo test`. No test runs `ferric_bare`, which
-  ships, except the compatibility gate on `main`. The `trace-chrome` feature is only
-  compiled, by the MSRV test, and never linted; ask for
-  `cargo clippy -p ferric-rules-cli --all-targets --features tracing -- -D warnings`
-  when a PR changes that code.
+  ships, except the compatibility gate on `main`. `ferric_tracing`, with every
+  feature, is only compiled and linted.
 - **`compat-observe` JSON.** It carries `SCHEMA_VERSION` and
   `DIAGNOSTIC_TAXONOMY_VERSION`. It is parsed by `projection.py`, which checks
   the taxonomy version defined in `diagnostics.py` (both in
