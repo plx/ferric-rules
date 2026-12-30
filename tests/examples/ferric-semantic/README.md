@@ -8,7 +8,7 @@ additional digest-bound sources loaded by that fixture's canonical scenario;
 they are not standalone corpus entries.
 
 The lane always executes the same scenario against Ferric and the repository's
-pinned CLIPS reference image. `../compat-semantic-policy.json` requires all 57
+pinned CLIPS reference. `../compat-semantic-policy.json` requires all 57
 scenario IDs, verifies the measured reference binary and
 library digests, and
 allows a known divergence only when its classification, reason, mismatch
@@ -19,9 +19,7 @@ until the policy is removed.
 Run the complete lane from the repository root:
 
 ```sh
-docker build -t ferric-rules/clips-reference:latest docker/clips-reference/
-cargo build --release -p ferric-rules-cli
-just compat-semantic-lane
+bazel test //tests/compat:gate_test
 ```
 
 The ordinary Ferric-only regression suite is intentionally separate:

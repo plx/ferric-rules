@@ -59,16 +59,6 @@ doing its job is Important.**
   against `bindings/swift/Tests/FerricTests/Fixtures/launch.clp`. Removing
   either lets the Swift build use a stale header or fixture. These rules live
   here because `bindings/swift/REVIEW.md` does not apply to script changes.
-- **`clips-reference.sh` sandbox.**
-  - The repository bind mount stays `:ro`.
-  - `--file` / `--scenario` inputs must resolve inside the repository and must
-    not be symlinks.
-  - The `FERRIC-CLIPS-PROVENANCE` parse stays strict, and in step with
-    `docker/clips-reference/` and the pinned constants in
-    `tools/ferric-tools/src/ferric_tools/compat/`.
-
-  Fixture code runs inside this container, so loosening any of these widens what
-  an untrusted fixture can reach or forge.
 
 ## Always check
 
@@ -82,9 +72,8 @@ doing its job is Important.**
   `VERUS_RUST_TOOLCHAIN` in `install-verification-tools.sh` updates the
   trusted-base wording in `docs/verification.md` ("Kani 0.68", the Verus
   release) and any tool version named in harness or model headers.
-- **Tests.** `bench-audit.py`, `compose-pr-comment.sh` and `corpus-evidence.sh`
-  have pytest coverage in `tools/ferric-tools/tests/`, and a behaviour change
-  updates those tests.
+- **Tests.** `bench-audit.py` and `compose-pr-comment.sh` have pytest coverage in
+  `tools/ferric-tools/tests/`, and a behaviour change updates those tests.
 - **Script inputs and CI.** Path-filtered workflows must list the scripts their
   jobs call. A new script dependency may need a trigger update in
   `.github/workflows/`.
