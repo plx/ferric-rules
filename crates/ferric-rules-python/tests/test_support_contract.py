@@ -4,9 +4,12 @@ import pathlib
 import re
 
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+# Not resolve(): under Bazel this file is a link into the source tree, where the
+# test would find files that it does not declare.
+REPO_ROOT = pathlib.Path(__file__).absolute().parents[3]
 PYPROJECT = REPO_ROOT / "crates" / "ferric-rules-python" / "pyproject.toml"
 JUSTFILE = REPO_ROOT / "justfile"
+BAZEL_CONFIGURATION = REPO_ROOT / "bazel" / "python.MODULE.bazel"
 UV_LOCK = REPO_ROOT / "crates" / "ferric-rules-python" / "uv.lock"
 WORKSPACE_CARGO = REPO_ROOT / "Cargo.toml"
 
@@ -89,6 +92,6 @@ def test_stable_abi_floor_matches_the_oldest_supported_minor():
 
 
 def test_supported_builds_do_not_use_pyo3_forward_compatibility_escape_hatch():
-    justfile = JUSTFILE.read_text(encoding="utf-8")
-
-    assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in justfile
+    for file in (JUSTFILE, BAZEL_CONFIGURATION):
+        text = file.read_text(encoding="utf-8")
+        assert "PYO3_USE_ABI3_FORWARD_COMPATIBILITY" not in text, file

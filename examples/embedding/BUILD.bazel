@@ -1,0 +1,4 @@
+exports_files(
+    ["launch-selection.clp"],
+    visibility = ["//visibility:public"],
+)

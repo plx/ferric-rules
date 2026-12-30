@@ -1,7 +1,14 @@
 """Shared fixtures for ferric Python binding tests."""
 
+import os
+
 import pytest
 import ferric
+
+# Tests that need the `testing` feature are skipped without it. Where the
+# feature is meant to be on, that would hide that they no longer run.
+if os.environ.get("FERRIC_REQUIRE_TESTING"):
+    assert hasattr(ferric, "engine_instance_count"), "built without `testing`"
 
 
 @pytest.fixture

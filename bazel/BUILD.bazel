@@ -1,0 +1,4 @@
+exports_files(
+    ["python.MODULE.bazel"],
+    visibility = ["//crates/ferric-rules-python:__pkg__"],
+)
