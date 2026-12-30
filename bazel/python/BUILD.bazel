@@ -1,0 +1,9 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+
+py_binary(
+    name = "maturin_dist",
+    srcs = ["maturin_dist.py"],
+    visibility = ["//crates/ferric-rules-python:__pkg__"],
+    # The PEP 517 backend. The program is an input of the action.
+    deps = ["@ferric_python_pip//maturin"],
+)

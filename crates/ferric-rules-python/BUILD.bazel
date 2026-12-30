@@ -1,11 +1,16 @@
 load("@crates//ferric-rules-python:data.bzl", "aliases", "all_crate_deps", "crate_data")
-load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//bazel/cargo:package.bzl", "cargo_package")
-load("//bazel/python:defs.bzl", "PYTHON_VERSIONS", "abi3_extension", "binding_pytest")
+load("//bazel/python:defs.bzl", "PYTHON_VERSIONS", "abi3_extension", "binding_pytest", "maturin_dist")
 load("//bazel/rust:defs.bzl", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_shared_library", "ferric_rust_test")
 load("//bazel/rust:profiles.bzl", "opt_files")
 
-cargo_package()
+# Without these, editing a test does not package the crate again.
+cargo_package(exclude = [
+    "REVIEW.md",
+    "packaging/**",
+    "tests/**",
+])
 
 exports_files(
     [
@@ -163,4 +168,42 @@ py_binary(
     srcs = ["tests/bindings_conformance_adapter.py"],
     visibility = ["//visibility:public"],
     deps = [":ferric"],
+)
+
+# ── Packages ─────────────────────────────────────────────────────────────────
+
+maturin_dist(
+    name = "maturin_dist",
+    srcs = ["//bazel/cargo:workspace"],
+    vendor = "@cargo_vendor//:vendor",
+)
+
+_CONSUMERS = {
+    "{}_consumer_py{}_test".format(
+        kind.replace("-", "_"),
+        version,
+    ): (kind, version)
+    for kind in [
+        "wheel",
+        "sdist-wheel",
+    ]
+    for version in PYTHON_VERSIONS
+}
+
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = ["packaging/consumer_test.py"],
+        args = ["$(rootpath :maturin_dist)/" + kind],
+        data = [":maturin_dist"],
+        main = "packaging/consumer_test.py",
+        python_version = version,
+    )
+    for name, (kind, version) in _CONSUMERS.items()
+]
+
+test_suite(
+    name = "consumer_tests",
+    tests = _CONSUMERS.keys(),
 )

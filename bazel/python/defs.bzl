@@ -60,6 +60,67 @@ abi3_extension = rule(
     },
 )
 
+def _two_cpus(_os, _inputs):
+    return {"cpu": 2}
+
+def _maturin_dist_impl(ctx):
+    out = ctx.actions.declare_directory(ctx.label.name)
+    rust = ctx.toolchains["@rules_rust//rust:toolchain_type"]
+    (maturin,) = [f for f in ctx.files._maturin if f.basename == "maturin"]
+
+    sources = ctx.actions.declare_file(ctx.label.name + "_sources.txt")
+    lines = ctx.actions.args()
+    lines.set_param_file_format("multiline")
+    lines.add_all(ctx.files.srcs)
+    ctx.actions.write(sources, lines)
+
+    args = ctx.actions.args()
+    args.add("--cargo", ctx.file._cargo)
+    args.add("--rustc", rust.make_variables.variables["RUSTC"])
+    args.add("--sysroot", rust.make_variables.variables["RUST_SYSROOT"])
+    args.add("--maturin", maturin)
+    args.add("--vendor", ctx.file.vendor)
+    args.add("--package", ctx.label.package)
+    args.add("--sources", sources)
+    args.add("--out", out.path)
+    if ctx.var["COMPILATION_MODE"] == "opt":
+        args.add("--optimize")
+    ctx.actions.run(
+        mnemonic = "MaturinDist",
+        progress_message = "Packaging %{label} with maturin",
+        executable = ctx.executable._tool,
+        arguments = [args],
+        inputs = depset(
+            ctx.files.srcs + [ctx.file._cargo, ctx.file.vendor, maturin, sources],
+            transitive = [rust.all_files],
+        ),
+        outputs = [out],
+        resource_set = _two_cpus,
+    )
+    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
+
+maturin_dist = rule(
+    implementation = _maturin_dist_impl,
+    doc = """The package's wheel and sdist, made by maturin and Cargo.
+
+The output has the directories `wheel`, `sdist` and `sdist-wheel` with one file
+each; the last wheel is built from the sdist alone. With `-c opt` they are what a
+user gets; otherwise Cargo does not optimize, because the build takes minutes.""",
+    cfg = _any_interpreter,
+    attrs = {
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The Cargo workspace."),
+        "vendor": attr.label(allow_single_file = True, mandatory = True, doc = "A `cargo_vendor` directory."),
+        "_cargo": attr.label(
+            default = "@rules_rust//cargo:current_cargo_toolchain",
+            allow_single_file = True,
+            cfg = "exec",
+        ),
+        "_maturin": attr.label(default = "@ferric_python_pip//maturin:data", cfg = "exec"),
+        "_tool": attr.label(default = "//bazel/python:maturin_dist", cfg = "exec", executable = True),
+    },
+    toolchains = ["@rules_rust//rust:toolchain_type"],
+)
+
 def binding_pytest(name, **kwargs):
     """A `pytest_test` with the pytest of the binding's uv.lock."""
     pytest_test(

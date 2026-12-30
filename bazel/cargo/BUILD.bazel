@@ -22,7 +22,10 @@ filegroup(
         "//:Cargo.toml",
         "//:README.md",
     ] + [member + ":cargo_files" for member in CARGO_MEMBERS],
-    visibility = ["//crates/ferric-rules:__pkg__"],
+    visibility = [
+        "//crates/ferric-rules:__pkg__",
+        "//crates/ferric-rules-python:__pkg__",
+    ],
 )
 
 # Keep the versions in step with `rust-version` in Cargo.toml.
