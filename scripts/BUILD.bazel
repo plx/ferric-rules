@@ -1,4 +1,5 @@
 load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 exports_files(
     [
@@ -19,4 +20,12 @@ js_library(
     srcs = ["test-node-package-artifact.mjs"],
     visibility = ["//packages/ferric:__pkg__"],
     deps = [":npm_command"],
+)
+
+sh_test(
+    name = "small_disk_test",
+    size = "small",
+    srcs = ["small_disk_test.sh"],
+    args = ["$(rootpath small-disk.sh)"],
+    data = ["small-disk.sh"],
 )

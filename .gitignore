@@ -44,3 +44,4 @@ tests/harnesses/
 # Bazel
 /bazel-*
 /.bazelrc.user
+/small-disk.bazelrc

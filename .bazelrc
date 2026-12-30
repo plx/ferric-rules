@@ -78,4 +78,7 @@ common:remote-write --remote_upload_local_results
 # `bazel run //bindings/swift:stage` put there, instead of building them.
 common:staged-swift-artifacts --//bindings/swift:staged
 
+# ── This machine ─────────────────────────────────────────────────────────────
+# Written by `just setup` when the disk is small; see scripts/small-disk.sh.
+try-import %workspace%/small-disk.bazelrc
 try-import %workspace%/.bazelrc.user

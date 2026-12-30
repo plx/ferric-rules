@@ -14,7 +14,7 @@ default:
 
 # ── Set up ───────────────────────────────────────────────────────────────────
 
-# Install Bazelisk, which fetches the Bazel in .bazelversion; Bazel fetches everything else
+# Install Bazelisk, which fetches the Bazel in .bazelversion, and set up this checkout; Bazel fetches everything else
 setup:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -38,7 +38,12 @@ setup:
             echo "Installed ~/.local/bin/bazel; make sure that ~/.local/bin is on your PATH."
         fi
     fi
+    scripts/small-disk.sh
     bazel version
+
+# Lower the limits of Bazel's caches if the disk is small, or remove them again (part of `just setup`)
+small-disk:
+    scripts/small-disk.sh
 
 # ── Every day ────────────────────────────────────────────────────────────────
 

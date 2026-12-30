@@ -259,7 +259,12 @@ just test   # build and test everything
 ```
 
 The first run downloads all toolchains and compiles everything; later ones repeat
-only what a change affects. The recipes in the [`justfile`](justfile) are short, so
+only what a change affects. Full caches take about 40 GB, so on a disk of less than
+100 GB, `just setup` also writes lower limits to `small-disk.bazelrc`, for this
+checkout. Bazel keeps another 9 GB of outputs for each worktree: run
+`bazel clean --expunge` in one before you delete it.
+
+The recipes in the [`justfile`](justfile) are short, so
 it also shows which `bazel` commands to use directly:
 
 ```sh
