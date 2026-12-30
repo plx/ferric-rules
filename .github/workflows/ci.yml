@@ -31,12 +31,12 @@ on:
         description: "Save this branch's caches, to measure the next run on it"
         type: boolean
         default: false
-      touch:
-        description: "Add a line to this file and test that as a pull request would"
+      patch:
+        description: "Apply this patch and test it as a pull request would, to measure"
         type: string
 
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'weekly' || github.event.pull_request.number || (inputs.touch && github.run_id) || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'weekly' || github.event.pull_request.number || (inputs.patch && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -61,32 +61,27 @@ jobs:
         with:
           disk-cache: ${{ !inputs.cold }}
 
-      - name: Change a file, to measure
-        if: inputs.touch
+      - name: Apply the patch
+        if: inputs.patch
         env:
-          FILE: ${{ inputs.touch }}
+          PATCH: ${{ inputs.patch }}
         run: |
-          case "$FILE" in
-            *.rs) printf '\n#[doc(hidden)]\npub const MEASURED: &str = "%s";\n' "$GITHUB_RUN_ID" ;;
-            *.md) printf '\n<!-- %s -->\n' "$GITHUB_RUN_ID" ;;
-            *.ts) printf '\n// %s\n' "$GITHUB_RUN_ID" ;;
-            *) printf '\n# %s\n' "$GITHUB_RUN_ID" ;;
-          esac >> "$FILE"
-          git -c user.name=ci -c user.email=ci@invalid commit --quiet --all --message "Measure"
+          printf '%s\n' "$PATCH" | git apply --index
+          git -c user.name=ci -c user.email=ci@invalid commit --quiet --message "Measure"
 
       # ── Choose the targets ─────────────────────────────────────────────────
       - name: Find the base commit
         id: base
         env:
           REQUESTED: ${{ inputs.base_sha }}
-          TOUCHED: ${{ inputs.touch }}
+          PATCHED: ${{ inputs.patch && 'true' || '' }}
         run: |
           base=""
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # The checkout is a merge commit; its first parent is main's tip.
             # github.event.pull_request.base.sha can be older than that.
             base="$(git rev-parse HEAD^1)"
-          elif [[ -n "$TOUCHED" ]]; then
+          elif [[ -n "$PATCHED" ]]; then
             base="$(git rev-parse HEAD^)"
           elif [[ -n "$REQUESTED" ]]; then
             if ! [[ "$REQUESTED" =~ ^[0-9a-f]{40}$ ]]; then

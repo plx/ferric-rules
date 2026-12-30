@@ -1,7 +1,7 @@
 load(":cargo_check_test.bzl", "cargo_check_test")
 load(":package.bzl", "CARGO_MEMBERS")
 
-exports_files(["cargo_check_test.sh"])
+exports_files(["cargo_check.sh"])
 
 # The manifests and the lockfile: what Cargo needs to resolve the workspace.
 filegroup(

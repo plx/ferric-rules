@@ -11,8 +11,8 @@ makes many targets build or test something other than their names say.
     declared `cfg`s and its features. A test without the features of its package
     loses the tests behind them and still passes.
   - `go/module_srcs.bzl` finds Go tests that no `go_test` lists, and `cargo_package`
-    in `cargo/package.bzl` finds packages missing from `CARGO_MEMBERS`. Keep both
-    failures.
+    in `cargo/package.bzl` finds packages missing from `CARGO_MEMBERS` and sources
+    that are in no target. Keep these failures.
   - `cc/header_compile_test.bzl` expects a certain error message, so that a header
     that fails for another reason does not count.
 - **Sanitizers that see nothing.** `sanitizers/defs.bzl` and `go/asan.bzl` instrument
@@ -23,11 +23,12 @@ makes many targets build or test something other than their names say.
   `rust/profiles.bzl`, so that the same test can run on the release build. With a
   plain `opt_*` rule, no run ever tests what users get. A `release_*` rule below a
   target of `//...` puts the slow build into every PR.
-- **The oldest supported Rust.** `cargo/cargo_check_test.sh` runs the Cargo and rustc
+- **The oldest supported Rust.** `cargo/cargo_check.sh` runs the Cargo and rustc
   of the release that the target names, whatever `rust-toolchain.toml` says.
   `msrv_1_75_test` (the workspace without the Python crate) and
   `python_msrv_1_83_test` keep `--locked`, and each checks the default features and
-  `--all-features`.
+  `--all-features`. The archive that each starts from has only results for
+  packages of crates.io, never for this workspace.
 - **Fixtures without a network.** The evidence actions in `compat/defs.bzl` keep
   `block-network`: the examples are programs from the internet.
 - **Downloads** have a SHA-256 or integrity value, and `MODULE.bazel.lock` is what
@@ -42,7 +43,6 @@ makes many targets build or test something other than their names say.
 - **Facts that are here a second time.** Nothing compares most of them:
   - `EDITION`, `RUST_VERSION` and `VERSION` in `rust/defs.bzl` with
     `[workspace.package]` in `Cargo.toml`;
-  - the Rust version in `rust.MODULE.bazel` with `rust-toolchain.toml`;
   - the releases in `checks.MODULE.bazel` with `rust-version` in the root and Python
     `Cargo.toml`, and its Verus release with `VERUS_RELEASE` in
     `scripts/install-verification-tools.sh`;
