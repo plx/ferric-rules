@@ -6,7 +6,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/cargo:package.bzl", "cargo_package")
 load("//bazel/cc:header_compile_test.bzl", "header_compile_test")
 load("//bazel/rust:defs.bzl", "BARE", "ferric_rust_benches", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_static_library", "ferric_rust_test", "variant_aliases", "variant_deps")
-load("//bazel/rust:profiles.bzl", "release_cc_library")
+load("//bazel/rust:profiles.bzl", "release_cc_library", "release_files")
 load("//bazel/sanitizers:defs.bzl", "c_asan_ubsan_test", "c_tsan_test", "rust_asan_cc_library", "rust_tsan_cc_library")
 
 cargo_package()
@@ -204,6 +204,14 @@ ferric_rust_static_library(
     deps = _DEPS,
 )
 
+# As shipped. `manual` keeps fat LTO out of `bazel build //...`.
+release_files(
+    name = "ferric_rules_ffi_static_release",
+    srcs = [":ferric_rules_ffi_static"],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
 ferric_rust_static_library(
     name = "ferric_rules_ffi_static_bare",
     srcs = glob(["src/**/*.rs"]),
@@ -344,6 +352,18 @@ c_asan_ubsan_test(
     ],
 )
 
+# The archive that the Go tests link must be instrumented itself.
+c_asan_ubsan_test(
+    name = "canary_rust_use_after_free",
+    srcs = ["tests/c/canary_rust_use_after_free.c"],
+    conlyopts = _C_OPTS,
+    tags = ["manual"],
+    deps = [
+        ":ferric_rules_ffi_asan",
+        ":header",
+    ],
+)
+
 c_tsan_test(
     name = "canary_race",
     srcs = ["tests/c/canary_race.c"],
@@ -373,6 +393,7 @@ c_tsan_test(
     for canary, report in [
         ("canary_leak", "LeakSanitizer: detected memory leaks"),
         ("canary_race", "ThreadSanitizer: data race"),
+        ("canary_rust_use_after_free", "AddressSanitizer: heap-use-after-free"),
         ("canary_use_after_free", "AddressSanitizer: heap-use-after-free"),
     ]
 ]
