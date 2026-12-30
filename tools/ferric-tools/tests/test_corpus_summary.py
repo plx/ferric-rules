@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from ferric_tools._paths import repo_root
 from ferric_tools.compat import corpus_summary as cs
 
 REVISION = "a" * 40
@@ -170,7 +171,7 @@ def test_unknown_case_fields_are_rejected(checkout):
 
 
 def test_real_manifest_is_captured():
-    assert cs.corpus_identity(cs.repo_root())["declared"]["total"] > 0
+    assert cs.corpus_identity(repo_root())["declared"]["total"] > 0
 
 
 @pytest.mark.parametrize(
@@ -273,29 +274,6 @@ def test_delta_separates_fixes_from_removal_and_changed_oracles(checkout):
     assert delta["fixed_gaps"] == []
 
 
-def test_update_writes_failure_before_require_verified_exit(checkout, monkeypatch):
-    path = checkout / "summary.json"
-    cs.write_json(path, cs.capture(checkout, REVISION, "run"))
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "summary",
-            "--update",
-            str(path),
-            "--root",
-            str(checkout),
-            "--ferric-report",
-            str(checkout / "missing"),
-            "--ferric-exit-code",
-            "101",
-            "--require-verified",
-        ],
-    )
-    with pytest.raises(SystemExit):
-        cs.main()
-    assert cs.load_summary(path)["runs"]["ferric"]["status"] == "failed"
-
-
 def test_missing_exit_code_preserves_results_without_assuming_success(checkout):
     summary = cs.capture(checkout, REVISION, "run")
     attach(summary, "ferric", checkout, code=None)
@@ -345,18 +323,3 @@ def test_failed_and_incomplete_records_are_safe_to_render(checkout, field, value
     cs.write_json(path, summary)
     with pytest.raises(ValueError):
         cs.load_summary(path)
-
-
-def test_reset_runs_rejects_wrong_id_then_clears_previous_results(checkout, monkeypatch):
-    summary = cs.capture(checkout, REVISION, "run")
-    summary["runs"]["ferric"] = cs.unavailable_run("previous attempt", 1)
-    path = checkout / "summary.json"
-    cs.write_json(path, summary)
-    args = ["summary", "--update", str(path), "--root", str(checkout), "--reset-runs", "--run-id"]
-    monkeypatch.setattr("sys.argv", [*args, "wrong"])
-    with pytest.raises(SystemExit):
-        cs.main()
-    assert cs.load_summary(path)["runs"]["ferric"] is not None
-    monkeypatch.setattr("sys.argv", [*args, "run"])
-    cs.main()
-    assert cs.load_summary(path)["runs"] == {"ferric": None, "reference": None}

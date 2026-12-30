@@ -48,11 +48,9 @@ def target_dir() -> Path:
 
 
 def ferric_bin(release: bool = True) -> Path:
-    """Return the path to the ferric CLI binary."""
+    """Return the path to the ferric CLI binary: the one that Bazel supplies, or else Cargo's."""
+    if binary := os.environ.get("FERRIC_BIN"):
+        # Bazel presents its outputs as symlinks, which the assessment rejects.
+        return Path(binary).resolve()
     profile = "release" if release else "debug"
     return target_dir() / profile / "ferric"
-
-
-def harness_script() -> Path:
-    """Return the path to the clips-reference.sh script."""
-    return repo_root() / "scripts" / "clips-reference.sh"

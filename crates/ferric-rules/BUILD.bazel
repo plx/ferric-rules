@@ -55,6 +55,7 @@ ferric_rust_test(
         "Cargo.toml",
         "//tests/clips_compat:corpus",
     ],
+    visibility = ["//tests/compat:__pkg__"],
     deps = _TEST_DEPS,
 )
 

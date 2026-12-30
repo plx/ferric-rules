@@ -15,6 +15,7 @@ from ferric_tools.compat.corpus import (
     extract_runs,
     run_reference,
 )
+from ferric_tools.compat.reference import DockerRuntime
 
 
 def test_preserves_exact_output_including_significant_whitespace():
@@ -313,7 +314,7 @@ def test_reference_container_is_isolated_and_selects_strategy_before_load(
     monkeypatch.setattr(corpus.subprocess, "run", run)
 
     case = {"path": "facts/basic.clp", "strategy": strategy}
-    assert run_reference(tmp_path, case, "clips-image", 1) == ""
+    assert run_reference(tmp_path, case, DockerRuntime("clips-image"), 1) == ""
     command = commands[0]
     assert command[:4] == ["docker", "run", "--rm", "-i"]
     assert command[command.index("--network") : command.index("--network") + 2] == [
