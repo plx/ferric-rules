@@ -8,15 +8,13 @@ Bazel tests, so the same command gives the same result locally:
 bazel test //bindings/go/...
 ```
 
-CI also runs [the `go` command](#the-go-command) once, as a user of the module
-would, for what those tests leave out.
-
 Under `//bindings/go`:
 
 | Target | Checks |
 | --- | --- |
 | `:go_test`, `internal/ffi:ffi_test` | all tests, with the race detector |
 | `:go_asan_test`, `internal/ffi:ffi_asan_test` | all tests, with AddressSanitizer and LeakSanitizer (Linux x86-64) |
+| `:go_command_test` | all tests, linked by the `go` command with the release library |
 | `:golangci_lint_test` | `golangci-lint` with `.golangci.yml`, on the whole module |
 | `internal/ffi:update_header_test` | the committed `ferric.h` is the generated one |
 
@@ -39,16 +37,14 @@ bazel test //bindings/go:go_test --test_arg=-test.run=TestEngine --test_output=a
 
 ### The go command
 
-The Bazel tests link an engine with debug assertions, and rules_go ignores the
-`#cgo LDFLAGS` line of `internal/ffi/ffi.go`. Only this step covers that line and
-the release library that [README.md](README.md) tells users to install:
+rules_go ignores the `#cgo LDFLAGS` line of `internal/ffi/ffi.go`, and the other
+tests link an engine with debug assertions. `:go_command_test` covers that line
+and the release library, with Bazel's C compiler. To do the same with your own:
 
 ```sh
 bazel run //bindings/go/internal/ffi:install_native_lib
 bazel run @rules_go//go -- -C "$PWD/bindings/go" test ./...
 ```
-
-It uses the machine's C compiler, and Go downloads the modules of `go.mod`.
 
 ## Repeat-run stress testing (local)
 

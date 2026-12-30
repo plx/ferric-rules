@@ -1,5 +1,6 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
 load("//bazel/go:asan.bzl", "go_asan_test")
+load("//bazel/go:go_command_test.bzl", "go_command_test")
 load("//bazel/go:golangci_lint.bzl", "golangci_lint_test")
 load("//bazel/go:module_srcs.bzl", "go_module_srcs")
 
@@ -40,4 +41,14 @@ golangci_lint_test(
     name = "golangci_lint_test",
     size = "small",
     srcs = [":module_srcs"],
+)
+
+# As a user of the module builds it, against the release library.
+go_command_test(
+    name = "go_command_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = [":module_srcs"],
+    library = "//crates/ferric-rules-ffi:ferric_rules_ffi_static_release",
+    library_path = "internal/ffi/lib/libferric_rules_ffi.a",
 )

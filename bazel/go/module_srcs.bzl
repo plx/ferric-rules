@@ -1,4 +1,4 @@
-"""The files of the Go module, collected package by package for golangci_lint_test."""
+"""The files of the Go module, collected package by package for tests of the whole module."""
 
 def go_module_srcs():
     """Declares `module_srcs`: the files of this package and of those below it.
