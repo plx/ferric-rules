@@ -130,8 +130,8 @@ def build_probe_operations(
     """Build post-load operations for one native-gated observation.
 
     The nonce and identity are validated here but deliberately do not appear in
-    these CLIPS expressions.  They reach the native observer through a
-    consumed-before-exec descriptor established by ``clips-reference.sh``.
+    these CLIPS expressions.  They reach the native observer on its standard
+    input, which it consumes before CLIPS exists.
     """
     _require_token(fixture_id, label="fixture id")
     _require_nonce(nonce)

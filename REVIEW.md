@@ -72,8 +72,8 @@ code) over style.
 ## Evidence required before a finding posts
 
 - **Claims about CLIPS behaviour** need pinned CLIPS 6.30 evidence: an existing
-  corpus golden, `just compat-corpus-reference`, or a run through
-  `scripts/clips-reference.sh`. CLIPS documentation, memory and CLIPS 6.4x
+  corpus golden, `//tests/compat:goldens`, or a run through
+  `bazel run //tools/ferric-tools:clips-reference`. CLIPS documentation, memory and CLIPS 6.4x
   behaviour don't count. The finding must also show that the PR introduced the
   divergence.
 - **Performance claims** need release `cargo bench` Criterion medians, before
@@ -315,8 +315,10 @@ feature CI does not enable, or a workflow trigger that skips the job.
   on the comment lookup in `compose-pr-comment.sh`, plus the `--limit` caps in
   the issue-listing scripts.
 - **Compatibility tooling.**
-  - The CLIPS reference integration test is skipped unless
-    `FERRIC_CLIPS_REFERENCE_TESTS=1`.
+  - The evidence targets of `//tests/compat` succeed when an engine fails; the
+    verdict is `gate_test`.
+  - `test_clips_reference_container` is `manual`: it needs a Docker daemon.
+  - `tools/ci/compare_compat.sh` accepts a base without `//tests/compat`.
   - Generated verifier firings are filtered out by `origin == "fixture"`.
   - `ferric-oracle/empty-output-state.clp` deliberately has no committed
     harness.
@@ -414,8 +416,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
 ### `tests/clips_compat/` (granular compatibility corpus)
 
 - **Goldens are CLIPS 6.30 output** and are never regenerated from Ferric. An
-  `.out` edit that lands with an engine change, without
-  `just compat-corpus-reference` evidence, is Important.
+  `.out` edit that lands with an engine change, while `//tests/compat:gate_test`
+  does not pass, is Important.
 - **Hiding a failure.** Making a failing case pass in any of these ways hides a
   regression:
   - adding a `gap` entry;

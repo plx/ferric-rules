@@ -1,7 +1,7 @@
 """Execution runner for CLIPS compatibility assessment.
 
 Runs files classified as testable/pending through both the ferric CLI and
-Docker-based reference CLIPS, compares normalized outputs, and updates
+the pinned reference CLIPS, compares normalized outputs, and updates
 the manifest with classification results.
 """
 
@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -40,9 +41,6 @@ from ferric_tools._paths import (
 )
 from ferric_tools._paths import (
     ferric_bin as default_ferric_bin,
-)
-from ferric_tools._paths import (
-    harness_script as default_harness_script,
 )
 from ferric_tools._paths import (
     repo_root,
@@ -79,6 +77,13 @@ from ferric_tools.compat.projection import (
     project_ferric_observation,
     project_observation_diagnostic,
 )
+from ferric_tools.compat.reference import (
+    RUNTIME_VARIABLE,
+    ReferenceProvenanceError,
+    Runtime,
+    reference_provenance,
+    select_runtime,
+)
 from ferric_tools.compat.scan import (
     MANIFEST_VERSION,
     STRUCTURED_ORACLE_MANIFEST_VERSIONS,
@@ -110,35 +115,12 @@ _EMPTY_INTERRUPTION_PROTOCOL_ISSUES = frozenset(
         "truncated-native-record",
     }
 )
-_REFERENCE_SCHEMA = "ferric.clips-reference-provenance"
-_REFERENCE_FIELDS = frozenset(
-    {
-        "schema",
-        "version",
-        "engine",
-        "engine_version",
-        "package",
-        "package_version",
-        "platform",
-        "binary_sha256",
-        "library_sha256",
-        "base_image",
-        "image_id",
-    }
-)
-_REFERENCE_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
-_REFERENCE_BASE_IMAGE_RE = re.compile(r"debian:bookworm-slim@sha256:[0-9a-f]{64}")
-_REFERENCE_IMAGE_ID_RE = re.compile(r"sha256:[0-9a-f]{64}")
 _CANDIDATE_SCHEMA = "ferric.compat-candidate-provenance"
 _COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
 class CompatibilityWorkspaceError(RuntimeError):
     """Raised when composed compatibility inputs cannot be staged safely."""
-
-
-class ReferenceProvenanceError(RuntimeError):
-    """Raised when the CLIPS reference identity is unavailable or malformed."""
 
 
 class CandidateProvenanceError(RuntimeError):
@@ -582,81 +564,6 @@ def _display_output(value: bytes) -> str:
     return value.decode("utf-8", errors="replace")
 
 
-def load_reference_provenance(
-    script: str,
-    *,
-    root: str,
-    timeout_secs: int = 30,
-) -> dict[str, object]:
-    """Invoke and strictly validate the reference wrapper's measured identity."""
-    try:
-        process = subprocess.run(
-            [script, "provenance"],
-            capture_output=True,
-            text=False,
-            timeout=timeout_secs,
-            cwd=root,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ReferenceProvenanceError(
-            f"cannot obtain CLIPS reference provenance: {error}"
-        ) from error
-    stdout = _output_bytes(process.stdout)
-    stderr = _output_bytes(process.stderr)
-    if process.returncode != 0:
-        detail = _display_output(stderr).strip() or f"status {process.returncode}"
-        raise ReferenceProvenanceError(f"CLIPS reference provenance failed: {detail}")
-    if stderr:
-        raise ReferenceProvenanceError("CLIPS reference provenance emitted stderr")
-    if stdout.count(b"\n") != 1 or not stdout.endswith(b"\n"):
-        raise ReferenceProvenanceError(
-            "CLIPS reference provenance must be one LF-terminated JSON object"
-        )
-
-    def reject_duplicate_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        result: dict[str, object] = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError(f"duplicate field: {key}")
-            result[key] = value
-        return result
-
-    try:
-        decoded = stdout.decode("utf-8", errors="strict")
-        raw = json.loads(decoded, object_pairs_hook=reject_duplicate_fields)
-    except (UnicodeError, json.JSONDecodeError, ValueError) as error:
-        raise ReferenceProvenanceError(
-            f"CLIPS reference provenance is malformed: {error}"
-        ) from error
-    if type(raw) is not dict or set(raw) != _REFERENCE_FIELDS:
-        raise ReferenceProvenanceError("CLIPS reference provenance has an unexpected field set")
-    constants = {
-        "schema": _REFERENCE_SCHEMA,
-        "version": 1,
-        "engine": "clips",
-        "engine_version": "6.30",
-        "package": "clips",
-        "package_version": "6.30-4.1",
-    }
-    for field, expected in constants.items():
-        if type(raw[field]) is not type(expected) or raw[field] != expected:
-            raise ReferenceProvenanceError(f"CLIPS reference provenance field {field!r} is invalid")
-    platform = raw["platform"]
-    if type(platform) is not str or platform not in {"linux/amd64", "linux/arm64"}:
-        raise ReferenceProvenanceError("CLIPS reference provenance platform is invalid")
-    for field in ("binary_sha256", "library_sha256"):
-        value = raw[field]
-        if type(value) is not str or _REFERENCE_DIGEST_RE.fullmatch(value) is None:
-            raise ReferenceProvenanceError(f"CLIPS reference provenance field {field!r} is invalid")
-    base_image = raw["base_image"]
-    if type(base_image) is not str or _REFERENCE_BASE_IMAGE_RE.fullmatch(base_image) is None:
-        raise ReferenceProvenanceError("CLIPS reference provenance base_image is invalid")
-    image_id = raw["image_id"]
-    if type(image_id) is not str or _REFERENCE_IMAGE_ID_RE.fullmatch(image_id) is None:
-        raise ReferenceProvenanceError("CLIPS reference provenance image_id is invalid")
-    return raw
-
-
 def _attach_raw_output(result: dict, *, stdout: bytes, stderr: bytes) -> dict:
     """Persist exact process bytes alongside their human-readable views."""
     result["raw_output"] = {
@@ -679,9 +586,9 @@ def _with_termination(result: dict, *, spawn_error: bool = False) -> dict:
     return result
 
 
-def _clips_wrapper_termination(exit_code: int) -> dict[str, object]:
-    """Normalize Docker's documented 128+signal transport status."""
-    # The observer runs in a Linux container even when the compatibility tool
+def _clips_observer_termination(exit_code: int) -> dict[str, object]:
+    """Normalize the 128+signal status that Docker and `_run_clips_process` report."""
+    # The observer can run in a Linux container while the compatibility tool
     # runs on another host. Linux signal numbers occupy 1..64, including the
     # realtime range that is absent from some host-side Python enums.
     if 129 <= exit_code <= 192:
@@ -690,7 +597,7 @@ def _clips_wrapper_termination(exit_code: int) -> dict[str, object]:
 
 
 def _terminate_process_tree(process: subprocess.Popen) -> None:
-    """Terminate the isolated CLIPS wrapper and all local pipeline children."""
+    """Terminate the observer and everything it started on this host."""
     if IS_WINDOWS:
         try:
             subprocess.run(
@@ -706,34 +613,23 @@ def _terminate_process_tree(process: subprocess.Popen) -> None:
         os.killpg(process.pid, signal.SIGKILL)
 
 
-def _remove_clips_container(container_name: str) -> None:
-    """Force-remove the uniquely named observer container after interruption."""
-    if re.fullmatch(r"ferric-compat-[0-9a-f]{32}", container_name) is None:
-        raise ValueError("refusing to remove an unrecognized CLIPS container name")
-    # The local process group is already dead. A missing daemon/container is
-    # expected when startup lost the race with the timeout.
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
-            ["docker", "rm", "--force", container_name],
-            capture_output=True,
-            check=False,
-            timeout=5,
-        )
-
-
 def _run_clips_process(
     command: list[str],
     *,
     timeout_secs: int,
     root: str,
-    container_name: str | None = None,
+    stdin: bytes = b"",
+    environment: dict[str, str] | None = None,
+    remove: Callable[[], None] = lambda: None,
 ) -> subprocess.CompletedProcess:
-    """Run the shell/Docker observer with a wall-clock process-tree timeout."""
+    """Run the observer with a wall-clock process-tree timeout, then `remove` its container."""
     popen_options: dict[str, object] = {
+        "stdin": subprocess.PIPE,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
         "text": False,
         "cwd": root,
+        "env": environment,
     }
     if IS_WINDOWS:
         popen_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -741,11 +637,10 @@ def _run_clips_process(
         popen_options["start_new_session"] = True
     process = subprocess.Popen(command, **popen_options)
     try:
-        stdout, stderr = process.communicate(timeout=timeout_secs)
+        stdout, stderr = process.communicate(stdin, timeout=timeout_secs)
     except subprocess.TimeoutExpired as error:
         _terminate_process_tree(process)
-        if container_name is not None:
-            _remove_clips_container(container_name)
+        remove()
         try:
             stdout, stderr = process.communicate(timeout=5)
         except subprocess.TimeoutExpired:
@@ -756,7 +651,10 @@ def _run_clips_process(
             output=stdout,
             stderr=stderr,
         ) from error
-    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    # A program that a signal ended has a negative status here, and 128 + the
+    # signal from Docker or a shell.
+    code = process.returncode
+    return subprocess.CompletedProcess(command, 128 - code if code < 0 else code, stdout, stderr)
 
 
 def run_ferric_observer(
@@ -868,7 +766,7 @@ def run_ferric_observer(
 def run_clips_observer(
     file_path: str,
     root: str,
-    script: str,
+    runtime: Runtime,
     timeout_secs: int,
     *,
     fixture_id: str,
@@ -904,30 +802,19 @@ def run_clips_observer(
     )
     auth_key = secrets.token_hex(32)
     container_name = f"ferric-compat-{auth_key[:32]}"
-    command = [
-        script,
-        "run",
-        "--quiet",
-        "--observer-nonce",
-        nonce,
-        "--observer-fixture-id",
-        fixture_id,
-        "--observer-source-sha256",
-        source_sha256,
-        "--observer-composed-sha256",
-        composed_sha256,
-        "--observer-auth-key",
-        auth_key,
-        "--observer-container-name",
-        container_name,
-    ]
-    if resolved_scenario is None:
-        assert resolved_path is not None
-        command.extend(["--file", str(resolved_path)])
-    else:
-        command.extend(["--scenario", str(resolved_scenario)])
-    for operation in operations:
-        command.extend(["--op", operation])
+    source = resolved_path if resolved_scenario is None else resolved_scenario
+    assert source is not None
+    workspace = Path(root).resolve(strict=True)
+    command = runtime.observer(
+        "--source" if resolved_scenario is None else "--scenario",
+        runtime.path(source, root=workspace),
+        root=workspace,
+        name=container_name,
+    )
+    # The bindings travel on stdin only: a fixture can read the argument list of
+    # any process that it shares a PID namespace with.
+    bindings = "|".join((nonce, fixture_id, source_sha256, composed_sha256, auth_key))
+    stdin = "".join(f"{line}\n" for line in (bindings, *operations)).encode()
 
     start = time.monotonic()
     raw_stdout = b""
@@ -937,7 +824,9 @@ def run_clips_observer(
             command,
             timeout_secs=timeout_secs,
             root=root,
-            container_name=container_name,
+            stdin=stdin,
+            environment=runtime.environment,
+            remove=lambda: runtime.remove(container_name),
         )
         raw_stdout = _output_bytes(proc.stdout)
         raw_stderr = _output_bytes(proc.stderr)
@@ -955,7 +844,7 @@ def run_clips_observer(
             stdout=raw_stdout,
             stderr=raw_stderr,
         )
-        result["termination"] = _clips_wrapper_termination(proc.returncode)
+        result["termination"] = _clips_observer_termination(proc.returncode)
         if proc.returncode in {125, 126, 127}:
             result["harness_error"] = True
             result["observation_error"] = (
@@ -987,7 +876,7 @@ def run_clips_observer(
                 {
                     "exit_code": None,
                     "stdout": "",
-                    "stderr": f"cannot start reference observer {script}: {error}",
+                    "stderr": f"cannot start reference observer {command[0]}: {error}",
                     "duration_ms": 0,
                     "timed_out": False,
                     "observation_error": "reference observer executable could not be started",
@@ -1384,7 +1273,7 @@ def process_file(args: tuple) -> tuple:
         abs_path,
         ferric,
         root,
-        script,
+        runtime,
         timeout,
         skip_clips,
         harness,
@@ -1608,7 +1497,7 @@ def process_file(args: tuple) -> tuple:
             clips_result = run_clips_observer(
                 run_path,
                 root,
-                script,
+                runtime,
                 timeout,
                 fixture_id=fixture_id,
                 nonce=nonce,
@@ -1814,7 +1703,14 @@ def main(
         bool,
         typer.Option(help="Fail when no structured-oracle fixture is selected"),
     ] = False,
-    skip_clips: Annotated[bool, typer.Option(help="Skip Docker CLIPS (ferric-only)")] = False,
+    skip_clips: Annotated[bool, typer.Option(help="Skip reference CLIPS (ferric-only)")] = False,
+    clips_runtime: Annotated[
+        str | None,
+        typer.Option(
+            envvar=RUNTIME_VARIABLE,
+            help="Description of the native CLIPS runtime; empty for the container",
+        ),
+    ] = None,
     dry_run: Annotated[bool, typer.Option(help="Show files without running")] = False,
 ) -> None:
     """Run CLIPS compatibility assessment."""
@@ -1822,7 +1718,6 @@ def main(
     ed = default_examples_dir()
     manifest_path = Path(manifest) if manifest else ed / "compat-manifest.json"
     ferric = ferric_bin_path or str(default_ferric_bin())
-    script = str(default_harness_script())
 
     if require_selected and candidate_sha is None:
         console.print("[red]error:[/] --require-selected also requires --candidate-sha")
@@ -2034,7 +1929,6 @@ def main(
         ferric = str(resolved_ferric)
     except (OSError, CandidateProvenanceError) as error:
         console.print(f"[red]error:[/] {error}")
-        console.print("Run: cargo build --release -p ferric-rules-cli")
         raise typer.Exit(1) from error
     persisted_candidate = mdata.get("candidate")
     if persisted_candidate is not None and candidate is None:
@@ -2068,22 +1962,9 @@ def main(
         )
         raise typer.Exit(1)
     try:
-        docker_result = subprocess.run(
-            ["docker", "image", "inspect", "ferric-rules/clips-reference:latest"],
-            capture_output=True,
-            timeout=10,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
-        console.print(f"[red]error:[/] Docker CLIPS is unavailable: {error}")
-        raise typer.Exit(1) from error
-    if docker_result.returncode != 0:
-        console.print(
-            "[red]error:[/] Docker CLIPS image not found: ferric-rules/clips-reference:latest"
-        )
-        raise typer.Exit(1)
-    try:
-        reference = load_reference_provenance(script, root=str(root))
-    except ReferenceProvenanceError as error:
+        runtime = select_runtime(clips_runtime)
+        reference = reference_provenance(runtime)
+    except (OSError, KeyError, ValueError, ReferenceProvenanceError) as error:
         console.print(f"[red]error:[/] {error}")
         raise typer.Exit(1) from error
     mdata["reference"] = reference
@@ -2101,7 +1982,7 @@ def main(
                     abs_p,
                     ferric,
                     str(root),
-                    script,
+                    runtime,
                     timeout,
                     skip_clips,
                     resolved_harnesses[rel],

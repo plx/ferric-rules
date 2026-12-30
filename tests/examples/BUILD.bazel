@@ -2,6 +2,7 @@ exports_files(
     [
         "compat-ci-policy.json",
         "compat-semantic-policy.json",
+        "ferric-oracle/empty-output-state.clp",
     ],
     visibility = ["//visibility:public"],
 )
@@ -12,6 +13,7 @@ filegroup(
     srcs = glob(
         ["**"],
         exclude = [
+            "**/*.md",
             "BUILD.bazel",
             "compat-manifest.json",
         ],

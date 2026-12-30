@@ -1,0 +1,13 @@
+schemaVersion: 2.0.0
+metadataTest:
+  entrypoint: ["/usr/local/bin/ferric-clips-launcher"]
+  workdir: /workspace
+  labels:
+    - {key: org.ferric-rules.clips.engine-version, value: "6.30"}
+    - {key: org.ferric-rules.clips.package-version, value: "6.30-4.1"}
+fileExistenceTests:
+  - {name: clips, path: /usr/bin/clips, shouldExist: true, permissions: "-rwxr-xr-x", uid: 0, gid: 0, isExecutableBy: any}
+  - {name: library, path: /usr/lib/libclips.so.6.30, shouldExist: true, permissions: "-rw-r--r--", uid: 0, gid: 0}
+  - {name: soname, path: /usr/lib/libclips.so.6, shouldExist: true}
+  - {name: provenance, path: /usr/local/share/ferric-clips-reference/provenance, shouldExist: true, permissions: "-r--r--r--", uid: 0, gid: 0}
+  - {name: observer, path: /usr/local/bin/ferric-clips-observer, shouldExist: true, isExecutableBy: any}

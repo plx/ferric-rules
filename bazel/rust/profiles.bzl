@@ -16,9 +16,13 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@with_cfg.bzl", "with_cfg")
 
-# The first three settings of `release_*`, for a rule with a transition of its own.
-# All of `lto` and `codegen_units` reach proc macros and build scripts, so release
-# builds that agree on them share those.
+# The same for a rule with a transition of its own. A transition that uses all of a
+# profile shares its output with every other one that does; `lto` and
+# `codegen_units` reach proc macros and build scripts, so that includes those.
+OPTIMIZED_SETTINGS = {
+    "//command_line_option:compilation_mode": "opt",
+}
+
 RELEASE_SETTINGS = {
     "//command_line_option:compilation_mode": "opt",
     str(Label("@rules_rust//rust/settings:codegen_units")): 1,

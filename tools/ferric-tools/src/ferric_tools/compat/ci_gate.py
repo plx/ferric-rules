@@ -22,6 +22,7 @@ from ferric_tools._harness import (
     sha256_bytes,
 )
 from ferric_tools._paths import examples_dir as default_examples_dir
+from ferric_tools._paths import ferric_bin as default_ferric_bin
 from ferric_tools._paths import repo_root
 from ferric_tools.compat.oracle import (
     EvidenceStatus,
@@ -914,7 +915,7 @@ def main(
     examples_dir = default_examples_dir().resolve()
     policy_file = policy_path or examples_dir / "compat-ci-policy.json"
     manifest_file = manifest_path or examples_dir / "compat-manifest.json"
-    candidate_binary = ferric_bin or root / "target" / "release" / "ferric"
+    candidate_binary = ferric_bin or default_ferric_bin()
     report_dir = root / ".ferric-compat"
     json_report_file = report_json or report_dir / "compat-ci-gate.json"
     markdown_report_file = report_markdown or report_dir / "compat-ci-gate.md"

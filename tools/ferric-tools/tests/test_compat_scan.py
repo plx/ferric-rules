@@ -33,6 +33,7 @@ from ferric_tools.bat import harness as harness_module
 from ferric_tools.compat import run as run_module
 from ferric_tools.compat import scan as scan_module
 from ferric_tools.compat.oracle import canonical_scenario_plan
+from ferric_tools.compat.reference import DockerRuntime
 from ferric_tools.compat.scan import (
     OracleRegistryError,
     build_summary,
@@ -1023,7 +1024,7 @@ def test_process_file_records_harness_executed_by_both_engines(tmp_path, monkeyp
                 str(source),
                 "ferric",
                 str(root),
-                "clips-reference",
+                DockerRuntime(),
                 5,
                 False,
                 resolved,
@@ -1136,7 +1137,7 @@ def test_process_file_composes_harness_inside_clips_mounted_root(tmp_path, monke
                 str(source),
                 "ferric",
                 str(root),
-                "clips-reference",
+                DockerRuntime(),
                 5,
                 False,
                 resolved,

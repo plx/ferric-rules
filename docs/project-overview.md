@@ -103,15 +103,14 @@ to `ferric-rules`; its import name can remain `ferric`.
   CLIPS programs with exact CLIPS 6.30 output goldens, run by
   `crates/ferric-rules/tests/compat_corpus/` (`just compat-corpus`).
   Known differences are active characterizations; `GAPS.md` links the issues.
-  `just compat-corpus-reference` rechecks the goldens against the pinned CLIPS
-  Docker image. `just compat-corpus-evidence OUTPUT` captures revision-bound
+  `//tests/compat:goldens` rechecks the goldens against the pinned CLIPS.
+  `bazel run //tests/compat:bind -- OUTPUT` writes revision-bound
   Ferric/reference results; reports lead with declared counts and verification
   status rather than inferring success from corpus size.
 - `tests/examples/` — third-party CLIPS projects (provenance in `SOURCES.md`)
   and the semantic differential lane: `ferric-semantic/`, `ferric-oracle/`,
   and the reviewed policies `compat-semantic-policy.json` and
-  `compat-ci-policy.json` (`just compat-semantic-lane`,
-  `just assess-compatibility`). The schema-v4 inventory retains 1,264 physical
+  `compat-ci-policy.json` (`bazel test //tests/compat:gate_test`). The schema-v4 inventory retains 1,264 physical
   source paths as 642 canonical rows with 622 aliases and 58 separate oracle
   identities. Static findings and no-oracle files remain unassessed; imported
   bundle paths are preserved. Selected version-1 oracle library harnesses are
@@ -145,14 +144,20 @@ that touch Rust crates or Cargo manifests (`scaling.yml`).
 - `justfile` — the command surface. `just preflight-pr` must pass before a PR
   is opened or updated; `just check` is the non-fixing equivalent.
 - `scripts/` — shell/Python helpers behind the `just` recipes (FFI header and
-  sanitizer harnesses, host package consumer checks, dependency checks, CLIPS
-  reference driver, Swift build, issue-triage helpers).
+  sanitizer harnesses, host package consumer checks, dependency checks, Swift
+  build, issue-triage helpers).
 - `tools/ferric-tools/` — `uv`-managed Python package: `compat/`
-  (scan/run/report/diff and CI gates against the CLIPS reference container),
+  (scan/run/report/diff and CI gates against the CLIPS reference, and
+  `reference.py`, which starts it),
   `bat/` (CLIPS `.bat` batch processing), `perf/` (Criterion result
   collection and diffs), and the bindings-conformance runner.
-- `docker/clips-reference/` — CLIPS 6.30 reference image with observer and
-  launcher programs; `docker/bench-runner/` — container for bench runs.
+- `docker/clips-reference/` — the CLIPS 6.30 reference with its observer: as the
+  files that `//tests/compat` runs on Linux, and as an image of the same bytes;
+  `docker/bench-runner/` — image for bench runs. `bazel/containers.MODULE.bazel`
+  pins the base image and the Debian packages; `bazel run
+  //docker/clips-reference:load` loads an image into Docker.
+- `tests/compat/` — the compatibility gate as Bazel targets;
+  `tools/ci/compare_compat.sh` compares two commits.
 - `.github/workflows/` — CI:
   - every pull request to `main`: `ci.yml` (Rust format/clippy/tests plus the
     tracing checks, rustdoc and users-guide examples, Rust MSRV 1.75 for the workspace

@@ -41,8 +41,8 @@ JSON one, unless it holds a non-finite float). When its deffacts precede its
 rules, it must also print the same lines with the rules loaded after `reset`,
 in any order, since CLIPS orders those activations differently. A program that
 CLIPS rejects must fail in Ferric at the same stage (load or run).
-`just compat-corpus-reference` rechecks every golden against the pinned CLIPS
-6.30 Docker image. The standalone and PR comparison reports lead with the
+`bazel test //tests/compat:gate_test` rechecks every golden against the pinned
+CLIPS 6.30. The comparison reports of pull requests lead with the
 manifest's declared case, conformance (including expected-error), and known-gap
 counts. They separately show whether matching Ferric and reference runs
 verified that revision; a manifest declaration or historical verification

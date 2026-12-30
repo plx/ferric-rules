@@ -6,15 +6,12 @@ own their verdicts; this module checks identity, selection and completion.
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import re
 import subprocess
 import uuid
 from pathlib import Path, PurePosixPath
-
-from ferric_tools._paths import repo_root
 
 SCHEMA = "ferric.compat-corpus-summary"
 MANIFEST = "tests/clips_compat/corpus/manifest.json"
@@ -36,6 +33,11 @@ NOTICE_FLAGS = tuple(
 CASE_FIELDS = frozenset(
     {"path", "level", "covers", "commands", "error", "gap", "resets", "strategy", *NOTICE_FLAGS}
 )
+
+
+# Evidence that Bazel caches names no commit: it is a function of its inputs, and
+# `bind` ties it to a checkout whose files have the recorded digests.
+UNBOUND_REVISION = "0" * 40
 
 
 def digest(data: bytes) -> str:
@@ -66,6 +68,8 @@ def checkout_identity(root: Path, revision: str | None = None) -> dict:
             timeout=30,
         ).stdout.strip()
 
+    if revision == UNBOUND_REVISION:
+        return {"revision": revision, "requested_revision": revision, "dirty": False}
     actual = git("rev-parse", "HEAD")
     if revision is not None and revision != actual:
         raise ValueError(f"requested revision {revision} differs from checkout {actual}")
@@ -504,73 +508,3 @@ def corpus_delta(base: dict, head: dict) -> dict:
             key = "fixed_gaps" if hcase["expectation"] == "conformance" else "regressions"
             result[key].append({"path": path, "verified": verified})
     return result
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--output", type=Path)
-    mode.add_argument("--update", type=Path)
-    parser.add_argument("--revision")
-    parser.add_argument("--run-id")
-    parser.add_argument("--root", type=Path)
-    parser.add_argument("--require-verified", action="store_true")
-    parser.add_argument(
-        "--reset-runs", action="store_true", help="Clear runs before a fresh verification"
-    )
-    for kind in ("ferric", "reference"):
-        parser.add_argument(f"--{kind}-report", type=Path)
-        parser.add_argument(f"--{kind}-exit-code", type=int)
-    parser.add_argument("--ferric-status", type=Path)
-    args = parser.parse_args()
-    if args.output and (args.require_verified or args.reset_runs):
-        parser.error("--require-verified and --reset-runs require --update")
-    root = args.root or repo_root()
-    if args.output:
-        try:
-            summary = capture(root, args.revision, args.run_id)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-            write_json(
-                args.output,
-                {
-                    "schema": SCHEMA,
-                    "version": 1,
-                    "run_id": args.run_id,
-                    "corpus": None,
-                    "error": {"stage": "capture", "message": str(error)},
-                },
-            )
-            raise SystemExit(str(error)) from error
-        write_json(args.output, summary)
-        return
-    summary = load_summary(args.update)
-    try:
-        if args.revision is not None and args.revision != summary["checkout"]["revision"]:
-            raise ValueError("requested revision differs from captured revision")
-        if args.run_id is not None and args.run_id != summary["run_id"]:
-            raise ValueError("requested run ID differs from captured run ID")
-        current = capture(root, summary["checkout"]["revision"], summary["run_id"])
-        if current["corpus"] != summary["corpus"]:
-            raise ValueError("corpus changed after capture")
-        if args.reset_runs:
-            summary["runs"] = {"ferric": None, "reference": None}
-        for kind in ("ferric", "reference"):
-            report = getattr(args, f"{kind}_report")
-            code = getattr(args, f"{kind}_exit_code")
-            if report is not None:
-                attach_run(summary, kind, report, code, args.ferric_status)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        for kind in ("ferric", "reference"):
-            if getattr(args, f"{kind}_report") is not None:
-                summary["runs"][kind] = unavailable_run(
-                    str(error), getattr(args, f"{kind}_exit_code")
-                )
-        write_json(args.update, summary)
-        raise SystemExit(str(error)) from error
-    write_json(args.update, summary)
-    if args.require_verified and corpus_verification(summary)["status"] != "verified":
-        raise SystemExit("full Ferric and pinned reference verification is required")
-
-
-if __name__ == "__main__":
-    main()

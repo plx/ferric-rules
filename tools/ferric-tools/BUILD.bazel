@@ -22,6 +22,7 @@ py_library(
     name = "compat",
     srcs = glob(["src/ferric_tools/compat/*.py"]),
     imports = ["src"],
+    visibility = ["//tests/compat:__pkg__"],
     deps = [":core"] + _CLI,
 )
 
@@ -59,10 +60,8 @@ py_library(
         "bat-analyze": "bat.analyze",
         "bat-convert": "bat.convert",
         "bat-extract": "bat.extract",
-        "compat-ci-gate": "compat.ci_gate",
         "compat-diff": "compat.diff",
         "compat-report": "compat.report",
-        "compat-run": "compat.run",
         "compat-scan": "compat.scan",
         "compat-semantic-gate": "compat.semantic_gate",
         "harness-gen": "bat.harness",
@@ -73,6 +72,65 @@ py_library(
     }.items()
 ]
 
+# The pinned CLIPS for a program that `bazel run` starts. Elsewhere than on
+# Linux, the programs start it in its container, which
+# `bazel run //docker/clips-reference:load` provides.
+_CLIPS_RUNTIME = "//docker/clips-reference:runtime"
+
+_CLIPS_DATA = select({
+    "@platforms//os:linux": [_CLIPS_RUNTIME],
+    "//conditions:default": [],
+})
+
+_CLIPS_ENV = select({
+    "@platforms//os:linux": {"FERRIC_CLIPS_RUNTIME": "$(rootpath %s)" % _CLIPS_RUNTIME},
+    "//conditions:default": {},
+})
+
+# bazel run //tools/ferric-tools:clips-reference -- run --file FILE
+py_binary(
+    name = "clips-reference",
+    data = _CLIPS_DATA,
+    env = _CLIPS_ENV,
+    main_module = "ferric_tools.compat.reference",
+    visibility = ["//visibility:public"],
+    deps = [":compat"],
+)
+
+# Checks goldens of the corpus, also a few of them: -- --filter queries/
+py_binary(
+    name = "compat-corpus-reference",
+    data = _CLIPS_DATA,
+    env = _CLIPS_ENV,
+    main_module = "ferric_tools.compat.corpus",
+    deps = [":compat"],
+)
+
+[
+    py_binary(
+        name = name,
+        data = ["//tests/compat:ferric"] + _CLIPS_DATA,
+        env = {"FERRIC_BIN": "$(rootpath //tests/compat:ferric)"} | _CLIPS_ENV,
+        main_module = "ferric_tools." + module,
+        deps = [":compat"],
+    )
+    for name, module in {
+        "compat-ci-gate": "compat.ci_gate",
+        "compat-run": "compat.run",
+    }.items()
+]
+
+# The steps behind //tests/compat, and the comparison of two commits.
+py_binary(
+    name = "compat-evidence",
+    main_module = "ferric_tools.compat.evidence",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":bat",
+        ":compat",
+    ],
+)
+
 [
     ferric_pytest(name = name, deps = deps)
     for name, deps in {
@@ -82,9 +140,12 @@ py_library(
         "test_compat_corpus": [":compat"],
         "test_compat_corpus_reporting": [":compat"],
         "test_compat_diff": [":compat"],
+        "test_compat_evidence": [":compat"],
         "test_compat_oracle": [":compat"],
         "test_compat_projection": [":compat"],
+        "test_compat_reference": [":compat"],
         "test_compat_report": [":compat"],
+        "test_compat_run": [":compat"],
         "test_compat_semantic_gate": [":compat"],
         "test_corpus_reference_reports": [":compat"],
         "test_formatting": [":core"],
@@ -106,10 +167,8 @@ py_library(
             "//site:src/content/docs/docs/compatibility.md",
             "//tests/examples:compat-semantic-policy.json",
         ]),
-        ("test_compat_run", [":compat"], ["//scripts:clips-reference.sh"]),
         ("test_compat_scan", [":bat", ":compat"], []),
         ("test_compose_pr_comment", [":core"], ["//scripts:compose-pr-comment.sh"]),
-        ("test_corpus_evidence_wrapper", [":compat"], ["//scripts:corpus-evidence.sh"]),
         ("test_corpus_summary", [":compat"], ["//tests/clips_compat:corpus"]),
         ("test_paths", [":core"], ["//:Cargo.toml"]),
         ("test_segment_check", [":bat"], ["//tests/generated:test_suite_segments"]),
@@ -151,12 +210,31 @@ ferric_pytest(
     deps = [":core"],
 )
 
-# Replaced by a test of the native reference once the containers are here.
 ferric_pytest(
     name = "test_clips_reference_integration",
-    data = ["//scripts:clips-reference.sh"],
-    env = {"FERRIC_CLIPS_REFERENCE_TESTS": "1"},
+    data = [_CLIPS_RUNTIME],
+    env = {"FERRIC_CLIPS_RUNTIME": "$(rootpath %s)" % _CLIPS_RUNTIME},
+    deps = [":compat"],
+)
+
+# Loads the image into the Docker daemon, whose answers are no declared input.
+ferric_pytest(
+    name = "test_clips_reference_container",
+    size = "medium",
+    data = [
+        "//docker/clips-reference:docker_archive",
+        "//tests/clips_compat:corpus",
+        "//tests/examples:ferric-oracle/empty-output-state.clp",
+        _CLIPS_RUNTIME,
+    ],
+    env = {
+        "FERRIC_CLIPS_IMAGE_ARCHIVE": "$(rootpath //docker/clips-reference:docker_archive)",
+        "FERRIC_CLIPS_RUNTIME": "$(rootpath %s)" % _CLIPS_RUNTIME,
+    },
+    env_inherit = ["DOCKER_HOST"],
     tags = [
+        "external",
+        "local",
         "manual",
         "requires-docker",
     ],

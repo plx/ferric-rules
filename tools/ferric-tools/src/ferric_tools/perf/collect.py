@@ -654,7 +654,7 @@ def _resolve_clips_runner(mode: str, clips_bin: str, image: str) -> dict:
                 f"[red]error:[/] CLIPS executable not found ({clips_bin}), "
                 f"and Docker image not found locally: {image}"
             )
-        console.print("hint: build the image first with ./scripts/clips-reference.sh build")
+        console.print("hint: load the image first with bazel run //docker/clips-reference:load")
         raise typer.Exit(1)
 
     return {"mode": "docker", "image": image}

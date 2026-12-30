@@ -20,7 +20,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 WORKLOAD_DIR="${REPO_ROOT}/target/bench-workloads"
 RESULTS_DIR="${REPO_ROOT}/target/bench-compare"
-FERRIC_BIN="${REPO_ROOT}/target/release/ferric"
+# --docker sets it: the programs of the container are not those of the host.
+BIN_DIR="${FERRIC_BENCH_BIN_DIR:-${REPO_ROOT}/target/release}"
+FERRIC_BIN="${BIN_DIR}/ferric"
 CLIPS_BIN="clips"
 
 HYPERFINE_WARMUP=3
@@ -34,7 +36,7 @@ SKIP_BUILD=0
 SKIP_GENERATE=0
 QUICK=0
 DOCKER=0
-BENCH_RUNNER_IMAGE="ferric-bench-runner"
+BENCH_RUNNER_IMAGE="ferric-rules/bench-runner"
 
 ORIGINAL_ARGS=("$@")
 
@@ -61,7 +63,7 @@ Prerequisites:
   hyperfine           https://github.com/sharkdp/hyperfine
   clips               apt-get install clips  (Ubuntu)
   jq                  apt-get install jq
-  docker              https://docs.docker.com/get-docker/  (only with --docker)
+  docker, bazel       https://docs.docker.com/get-docker/  (only with --docker)
 EOF
 }
 
@@ -205,9 +207,36 @@ fi
 
 if [[ "$DOCKER" -eq 1 ]]; then
     require_cmd docker "https://docs.docker.com/get-docker/"
+    require_cmd bazel "https://bazel.build/install/bazelisk"
+    cd "$REPO_ROOT"
 
-    echo "==> Docker mode: building bench-runner image..."
-    docker build -q -t "$BENCH_RUNNER_IMAGE" "${REPO_ROOT}/docker/bench-runner"
+    echo "==> Docker mode: loading bench-runner image..."
+    bazel run //docker/bench-runner:load
+
+    # The container is Linux on this host's CPU and has no compiler, so Bazel
+    # cross-compiles the programs, with [profile.release] of Cargo.toml.
+    case "$(uname -m)" in
+        arm64|aarch64) cpu=aarch64 ;;
+        *) cpu=x86_64 ;;
+    esac
+    release=(
+        --platforms="@llvm//platforms:linux_${cpu}"
+        --compilation_mode=opt
+        --@rules_rust//rust/settings:lto=fat
+        --@rules_rust//rust/settings:codegen_units=1
+    )
+    programs=(//crates/ferric-rules-cli:ferric_bare //crates/ferric-rules-bench-gen)
+    if [[ "$SKIP_BUILD" -eq 0 ]]; then
+        echo "==> Building ferric for the container (release)..."
+        bazel build "${release[@]}" "${programs[@]}"
+        built="$(bazel cquery "${release[@]}" "set(${programs[*]})" --output=files)"
+        mkdir -p "${REPO_ROOT}/target/bench-runner"
+        while IFS= read -r program; do
+            name="$(basename "$program")"
+            # Bazel's outputs are outside the directory that the container sees.
+            cp -fL "$program" "${REPO_ROOT}/target/bench-runner/${name%_bare}"
+        done <<< "$built"
+    fi
 
     # Strip --docker and --skip-build from forwarded args.
     FORWARDED_ARGS=()
@@ -221,11 +250,10 @@ if [[ "$DOCKER" -eq 1 ]]; then
     echo "==> Launching benchmarks inside container..."
     docker run --rm \
         -v "${REPO_ROOT}:/workspace" \
-        -v cargo-registry:/usr/local/cargo/registry \
-        -v cargo-git:/usr/local/cargo/git \
         -w /workspace \
+        -e FERRIC_BENCH_BIN_DIR=/workspace/target/bench-runner \
         "$BENCH_RUNNER_IMAGE" \
-        bash -c "./scripts/bench-compare.sh ${FORWARDED_ARGS[*]}"
+        ./scripts/bench-compare.sh --skip-build ${FORWARDED_ARGS[@]+"${FORWARDED_ARGS[@]}"}
 
     echo "==> Docker benchmarks complete. Results in target/bench-compare/"
     exit 0
@@ -259,7 +287,7 @@ fi
 
 if [[ "$SKIP_GENERATE" -eq 0 ]]; then
     echo "==> Generating workloads..."
-    "${REPO_ROOT}/target/release/ferric-rules-bench-gen" --output-dir "$WORKLOAD_DIR"
+    "${BIN_DIR}/ferric-rules-bench-gen" --output-dir "$WORKLOAD_DIR"
 fi
 
 # ── Step 3: Run hyperfine benchmarks ────────────────────────────────────────

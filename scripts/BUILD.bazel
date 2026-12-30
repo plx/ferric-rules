@@ -1,6 +1,4 @@
 exports_files([
     "bench-audit.py",
-    "clips-reference.sh",
     "compose-pr-comment.sh",
-    "corpus-evidence.sh",
 ], visibility = ["//visibility:public"])
