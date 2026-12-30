@@ -21,7 +21,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORKLOAD_DIR="${REPO_ROOT}/target/bench-workloads"
 RESULTS_DIR="${REPO_ROOT}/target/bench-compare"
 # --docker sets it: the programs of the container are not those of the host.
-BIN_DIR="${FERRIC_BENCH_BIN_DIR:-${REPO_ROOT}/target/release}"
+BIN_DIR="${FERRIC_BENCH_BIN_DIR:-${REPO_ROOT}/target/bench-programs}"
 FERRIC_BIN="${BIN_DIR}/ferric"
 CLIPS_BIN="clips"
 
@@ -53,7 +53,7 @@ Options:
   --runs <N>          hyperfine min-runs (default: 10)
   --warmup <N>        hyperfine warmup iterations (default: 3)
   --workloads <list>  Comma-separated workload names (default: all)
-  --skip-build        Skip cargo build (reuse existing binaries)
+  --skip-build        Skip the build (reuse existing binaries)
   --skip-generate     Skip workload generation (reuse existing .clp files)
   --output-dir <dir>  Results directory (default: target/bench-compare)
   --docker            Run inside a Docker container (macOS: avoids per-invocation overhead)
@@ -63,7 +63,8 @@ Prerequisites:
   hyperfine           https://github.com/sharkdp/hyperfine
   clips               apt-get install clips  (Ubuntu)
   jq                  apt-get install jq
-  docker, bazel       https://docs.docker.com/get-docker/  (only with --docker)
+  bazel               https://bazel.build/install/bazelisk
+  docker              https://docs.docker.com/get-docker/  (only with --docker)
 EOF
 }
 
@@ -145,6 +146,23 @@ measure_peak_rss_kb() {
     rm -f "$tmp"
 }
 
+# Build ferric and the workload generator in the release profile, with any extra
+# Bazel flags, and copy them to a directory.
+build_programs() {
+    local directory="$1"
+    shift
+    local release=(--config=release "$@")
+    local programs=(//crates/ferric-rules-cli:ferric_bare //crates/ferric-rules-bench-gen)
+    local built program name
+    bazel build "${release[@]}" "${programs[@]}"
+    built="$(bazel cquery "${release[@]}" "set(${programs[*]})" --output=files)"
+    mkdir -p "$directory"
+    while IFS= read -r program; do
+        name="$(basename "$program")"
+        cp -fL "$program" "${directory}/${name%_bare}"
+    done <<< "$built"
+}
+
 # ── Argument Parsing ─────────────────────────────────────────────────────────
 
 while [[ $# -gt 0 ]]; do
@@ -214,28 +232,15 @@ if [[ "$DOCKER" -eq 1 ]]; then
     bazel run //docker/bench-runner:load
 
     # The container is Linux on this host's CPU and has no compiler, so Bazel
-    # cross-compiles the programs, with [profile.release] of Cargo.toml.
+    # cross-compiles the programs. They go to a directory that the container sees.
     case "$(uname -m)" in
         arm64|aarch64) cpu=aarch64 ;;
         *) cpu=x86_64 ;;
     esac
-    release=(
-        --platforms="@llvm//platforms:linux_${cpu}"
-        --compilation_mode=opt
-        --@rules_rust//rust/settings:lto=fat
-        --@rules_rust//rust/settings:codegen_units=1
-    )
-    programs=(//crates/ferric-rules-cli:ferric_bare //crates/ferric-rules-bench-gen)
     if [[ "$SKIP_BUILD" -eq 0 ]]; then
         echo "==> Building ferric for the container (release)..."
-        bazel build "${release[@]}" "${programs[@]}"
-        built="$(bazel cquery "${release[@]}" "set(${programs[*]})" --output=files)"
-        mkdir -p "${REPO_ROOT}/target/bench-runner"
-        while IFS= read -r program; do
-            name="$(basename "$program")"
-            # Bazel's outputs are outside the directory that the container sees.
-            cp -fL "$program" "${REPO_ROOT}/target/bench-runner/${name%_bare}"
-        done <<< "$built"
+        build_programs "${REPO_ROOT}/target/bench-runner" \
+            --platforms="@llvm//platforms:linux_${cpu}"
     fi
 
     # Strip --docker and --skip-build from forwarded args.
@@ -273,13 +278,14 @@ echo "    runs: $HYPERFINE_RUNS, warmup: $HYPERFINE_WARMUP"
 # ── Step 1: Build ────────────────────────────────────────────────────────────
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
+    require_cmd bazel "https://bazel.build/install/bazelisk"
     echo "==> Building ferric (release)..."
-    cargo build --release -p ferric-rules-cli -p ferric-rules-bench-gen 2>&1 | tail -1
+    (cd "$REPO_ROOT" && build_programs "$BIN_DIR")
 fi
 
 if [[ ! -x "$FERRIC_BIN" ]]; then
     echo "error: ferric binary not found at $FERRIC_BIN" >&2
-    echo "  hint: run without --skip-build, or cargo build --release -p ferric-rules-cli" >&2
+    echo "  hint: run without --skip-build" >&2
     exit 1
 fi
 

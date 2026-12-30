@@ -14,6 +14,7 @@ line says:
 `--config=release` in .bazelrc applies the same settings to a whole command.
 """
 
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@with_cfg.bzl", "with_cfg")
@@ -45,6 +46,7 @@ def _release(kind):
 
 opt_files, _opt_files = _opt(native.filegroup).build()
 opt_cc_library, _opt_cc_library = _opt(cc_library).build()
+opt_native_test, _opt_native_test = _opt(native_test).build()
 opt_rust_test, _opt_rust = _opt(rust_test).build()
 release_files, _release_files = _release(native.filegroup).build()
 release_cc_library, _release_cc_library = _release(cc_library).build()

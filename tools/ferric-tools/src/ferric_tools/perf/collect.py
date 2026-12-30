@@ -468,7 +468,7 @@ SUITES = [
     ("query_bench", r"[0-9]+c$"),
     ("compile_bench", None),
     ("module_bench", r"[0-9]+i$"),
-    ("serialization_bench", None, ["serde"]),
+    ("serialization_bench", None),
     ("constraint_bench", None),
 ]
 
@@ -552,25 +552,20 @@ def run_benchmarks(sample_size: int, warm_up_time: int, measurement_time: int) -
 
     root = repo_root()
     package, bench_dir = _benchmark_crate(root)
-    for entry in SUITES:
-        suite, filter_regex = entry[0], entry[1]
-        features = entry[2] if len(entry) > 2 else None
-
+    environment = os.environ | {"CRITERION_HOME": str(root / "target" / "criterion")}
+    for suite, filter_regex in SUITES:
         bench_source = bench_dir / f"{suite}.rs"
         if not bench_source.exists():
             print(f"==> Skipping {suite} (not present at current checkout)", flush=True)
             continue
 
-        cmd = ["cargo", "bench", "-p", package]
-        if features:
-            cmd.extend(["--features", ",".join(features)])
-        cmd.extend(["--bench", suite, "--"])
-        cmd.extend(base_flags)
+        label = f"//crates/{package}:{suite}"
+        cmd = ["bazel", "run", "--config=release", label, "--", "--bench", *base_flags]
         if filter_regex:
             cmd.append(filter_regex)
 
         print(f"==> Running {suite}...", flush=True)
-        result = subprocess.run(cmd, capture_output=False)
+        result = subprocess.run(cmd, cwd=root, env=environment)
         if result.returncode != 0:
             console.print(f"[red]error:[/] {suite} exited with code {result.returncode}")
             raise typer.Exit(1)
@@ -723,11 +718,10 @@ def _time_clips_sample(runner: dict, root: str, workload_path: str, timeout: int
 def generate_workloads(root: str, workload_dir: str) -> None:
     print("==> Generating CLIPS workload files...", flush=True)
     cmd = [
-        "cargo",
+        "bazel",
         "run",
-        "--release",
-        "-p",
-        "ferric-rules-bench-gen",
+        "--config=release",
+        "//crates/ferric-rules-bench-gen",
         "--",
         "--output-dir",
         workload_dir,

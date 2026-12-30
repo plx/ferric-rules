@@ -28,6 +28,7 @@ load("@rules_rs//rs:rust_shared_library.bzl", "rust_shared_library")
 load("@rules_rs//rs:rust_static_library.bzl", "rust_static_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 load("@rules_rust//rust:defs.bzl", "rust_clippy_test", "rust_doc", "rust_doc_test", "rustfmt_test")
+load(":profiles.bzl", "opt_native_test")
 
 # [workspace.package] in Cargo.toml.
 EDITION = "2021"
@@ -417,6 +418,8 @@ def ferric_rust_benches(name, srcs, deps, shared_srcs = [], **kwargs):
 
     Measure with `bazel run --config=release <label> -- --bench`. Other builds
     only compile and lint them, as `cargo clippy --all-targets` does.
+    `<bench>_smoke_test` runs each benchmark once, which checks its results. These
+    tests are `manual`, with the tag `bench-smoke` for finding them.
 
     Args:
       name: name of the filegroup with all of them.
@@ -437,6 +440,17 @@ def ferric_rust_benches(name, srcs, deps, shared_srcs = [], **kwargs):
             doc = False,
             deps = deps,
             **kwargs
+        )
+
+        # Without `--bench`, Criterion runs in its test mode.
+        opt_native_test(
+            name = stem + "_smoke_test",
+            size = "medium",
+            src = stem,
+            tags = [
+                "bench-smoke",
+                "manual",
+            ],
         )
         benches.append(stem)
     native.filegroup(name = name, testonly = True, srcs = benches)

@@ -33,70 +33,51 @@ jobs:
     if: ${{ !startsWith(inputs.workload_set, 'audit-') }}
     name: Perf Comparison Report
     runs-on: ubuntu-latest
+    env:
+      BASE: ${{ inputs.base_sha }}
+      HEAD: ${{ inputs.head_sha }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-
-      - uses: Swatinem/rust-cache@v2
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - uses: astral-sh/setup-uv@v7
-
+      - uses: ./.github/actions/setup-bazel
       - name: Install native CLIPS
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clips
 
-      # ── Base branch benchmarks ─────────────────────────────────────────
-      - name: Benchmark base branch
+      # Both commits need a Bazel build. The base is measured with head's tools,
+      # whose lockfile the base's MODULE.bazel.lock may not know.
+      - name: Benchmark base
         run: |
-          git checkout ${{ inputs.base_sha }}
-          git checkout ${{ inputs.head_sha }} -- tools/ferric-tools/
-          uv sync --project tools/ferric-tools
+          echo 'common --lockfile_mode=update' >> "$HOME/.bazelrc"
+          git checkout "$BASE"
+          git checkout "$HEAD" -- tools/ferric-tools/
           rm -rf target/criterion
-          uv run --project tools/ferric-tools ferric-perf-collect \
-            --commit-sha "${{ inputs.base_sha }}" \
-            --output /tmp/base-perf-manifest.json
-
-      # ── Head benchmarks (with CLIPS reference) ─────────────────────────
+          bazel run --run_in_cwd //tools/ferric-tools:perf-collect -- \
+            --commit-sha "$BASE" --output "$RUNNER_TEMP/base-perf-manifest.json"
+          git reset --hard
       - name: Benchmark head
         run: |
-          git checkout ${{ inputs.head_sha }}
-          uv sync --project tools/ferric-tools
+          git checkout "$HEAD"
           rm -rf target/criterion
-          uv run --project tools/ferric-tools ferric-perf-collect \
-            --commit-sha "${{ inputs.head_sha }}" \
-            --output /tmp/head-perf-manifest.json \
+          bazel run --run_in_cwd //tools/ferric-tools:perf-collect -- \
+            --commit-sha "$HEAD" --output "$RUNNER_TEMP/head-perf-manifest.json" \
             --clips-reference
-
-      # ── Comparison report ──────────────────────────────────────────────
       - name: Generate comparison report
         run: |
-          uv run --project tools/ferric-tools ferric-perf-diff \
-            /tmp/base-perf-manifest.json /tmp/head-perf-manifest.json \
-            --report /tmp/perf-diff-report.md \
-            --repo "${{ github.repository }}" \
-            --base-sha "${{ inputs.base_sha }}" \
-            --head-sha "${{ inputs.head_sha }}" \
-            >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v6
+          bazel run --run_in_cwd //tools/ferric-tools:perf-diff -- \
+            "$RUNNER_TEMP/base-perf-manifest.json" "$RUNNER_TEMP/head-perf-manifest.json" \
+            --report "$RUNNER_TEMP/perf-diff-report.md" --repo "$GITHUB_REPOSITORY" \
+            --base-sha "$BASE" --head-sha "$HEAD" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
         with:
           name: perf-diff-report
           retention-days: 30
           path: |
-            /tmp/perf-diff-report.md
-            /tmp/base-perf-manifest.json
-            /tmp/head-perf-manifest.json
+            ${{ runner.temp }}/perf-diff-report.md
+            ${{ runner.temp }}/base-perf-manifest.json
+            ${{ runner.temp }}/head-perf-manifest.json
 
   audit-compare:
     if: startsWith(inputs.workload_set, 'audit-')

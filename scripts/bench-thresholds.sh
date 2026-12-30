@@ -7,16 +7,16 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export CRITERION_HOME="${PWD}/target/criterion"
+
 # Keep CI/runtime cost bounded while still producing Criterion estimates.
 CRITERION_FLAGS=(--noplot --sample-size 20 --warm-up-time 1 --measurement-time 1)
 
 echo "==> Running benchmark suites for threshold evaluation"
-cargo bench -p ferric-rules --bench engine_bench -- "${CRITERION_FLAGS[@]}"
-cargo bench -p ferric-rules --bench waltz_bench -- "${CRITERION_FLAGS[@]}"
-cargo bench -p ferric-rules --bench manners_bench -- "${CRITERION_FLAGS[@]}"
-cargo bench -p ferric-rules --bench join_bench -- "${CRITERION_FLAGS[@]}"
-cargo bench -p ferric-rules --bench churn_bench -- "${CRITERION_FLAGS[@]}"
-cargo bench -p ferric-rules --bench negation_bench -- "${CRITERION_FLAGS[@]}"
+for suite in engine waltz manners join churn negation; do
+    bazel run --config=release "//crates/ferric-rules:${suite}_bench" -- --bench "${CRITERION_FLAGS[@]}"
+done
 
 report_dir="target"
 report_json="${report_dir}/bench-threshold-report.json"
