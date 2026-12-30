@@ -4,24 +4,32 @@ The module path is `github.com/plx/ferric-rules/bindings/go`. Earlier source
 snapshots used the nonexistent `github.com/prb/ferric-rules/bindings/go` path;
 update imports and local `replace` directives when upgrading.
 
-Build from a checkout of the same Ferric revision with Rust, Go (the version
-in `go.mod`), a C compiler, and `just` installed:
+The `go` command needs a C compiler and the native static library, which is not
+in the repository. From a checkout of the same Ferric revision, one of these
+builds it for the current host and puts it beside the committed C header:
 
 ```sh
-just build-go-ffi
-just test-go-race
+# With Bazel, which brings its own compilers:
+bazel run //bindings/go/internal/ffi:install_native_lib
+
+# With an installed Rust toolchain:
+cargo build -p ferric-rules-ffi --release --features serde
+cp target/release/libferric_rules_ffi.a bindings/go/internal/ffi/lib/
 ```
 
-This builds the native static library for the current host and copies it beside
-the checked C header. A Go consumer can then use a local module replacement:
+A Go consumer can then use a local module replacement:
 
 ```sh
 go mod edit -replace github.com/plx/ferric-rules/bindings/go=/absolute/path/to/ferric-rules/bindings/go
 go get github.com/plx/ferric-rules/bindings/go
 ```
 
-The static library must match the source/header revision and target. Cross
-platform bundled Go distribution is deferred.
+The static library must match the source/header revision and target; rebuild it
+after an update of the checkout. Cross platform bundled Go distribution is
+deferred.
+
+`bazel test //bindings/go/...` tests the binding with neither step nor
+an installed Go.
 
 ## API
 

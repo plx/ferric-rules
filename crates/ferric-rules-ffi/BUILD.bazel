@@ -6,7 +6,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/cargo:package.bzl", "cargo_package")
 load("//bazel/cc:header_compile_test.bzl", "header_compile_test")
 load("//bazel/rust:defs.bzl", "BARE", "ferric_rust_benches", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_static_library", "ferric_rust_test", "variant_aliases", "variant_deps")
-load("//bazel/rust:profiles.bzl", "release_cc_library")
+load("//bazel/rust:profiles.bzl", "release_cc_library", "release_files")
 load("//bazel/sanitizers:defs.bzl", "c_asan_ubsan_test", "c_tsan_test", "rust_asan_cc_library", "rust_tsan_cc_library")
 
 cargo_package()
@@ -202,6 +202,14 @@ ferric_rust_static_library(
     rustc_flags = _CHECK_CFG,
     visibility = ["//visibility:public"],
     deps = _DEPS,
+)
+
+# As shipped. `manual` keeps fat LTO out of `bazel build //...`.
+release_files(
+    name = "ferric_rules_ffi_static_release",
+    srcs = [":ferric_rules_ffi_static"],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
 )
 
 ferric_rust_static_library(

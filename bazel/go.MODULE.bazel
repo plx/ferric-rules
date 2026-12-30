@@ -1,0 +1,18 @@
+"""Go: the SDK and the modules of go.mod."""
+
+go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
+
+# The version of the go directive: the oldest one that users may have.
+go_sdk.from_file(
+    name = "go_sdk",
+    go_mod = "//bindings/go:go.mod",
+)
+use_repo(go_sdk, "go_sdk")
+
+go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
+
+# The default mode runs `go list -m`, which refuses the go.mod files of Bazel
+# modules (rules_go's own, for one) that ask for a newer Go than ours.
+go_deps.config(version_selection = "fast_imprecise")
+go_deps.from_file(go_mod = "//bindings/go:go.mod")
+use_repo(go_deps, "com_github_stretchr_testify", "net_pgregory_rapid")

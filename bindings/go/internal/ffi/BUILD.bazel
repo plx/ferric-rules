@@ -1,12 +1,51 @@
-load("@bazel_lib//lib:write_source_files.bzl", "write_source_files")
+load("@bazel_lib//lib:write_source_files.bzl", "write_source_file", "write_source_files")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 exports_files(
     ["lib/ferric.h"],
     visibility = ["//crates/ferric-rules-ffi:__pkg__"],
 )
 
+go_library(
+    name = "ffi",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ) + ["lib/ferric.h"],
+    # rules_go ignores the #cgo LDFLAGS line of ffi.go, which is for the go command.
+    cdeps = [
+        "//crates/ferric-rules-ffi:ferric_rules_ffi_static",
+        "//crates/ferric-rules-ffi:header",
+    ],
+    cgo = True,
+    importpath = "github.com/plx/ferric-rules/bindings/go/internal/ffi",
+    visibility = ["//bindings/go:__subpackages__"],
+)
+
+go_test(
+    name = "ffi_test",
+    size = "small",
+    srcs = glob(["*_test.go"]),
+    # TestCStringConversionIsCentralized parses the package.
+    data = glob(["*.go"]),
+    embed = [":ffi"],
+    env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
+    deps = ["@net_pgregory_rapid//:rapid"],
+)
+
 write_source_files(
     name = "update_header",
     files = {"lib/ferric.h": "//crates/ferric-rules-ffi:generated_header"},
     visibility = ["//crates/ferric-rules-ffi:__pkg__"],
+)
+
+# `bazel run` it to put the native library where the #cgo LDFLAGS line of ffi.go
+# looks for it, for a plain `go build` or `go test`. Git ignores the file.
+write_source_file(
+    name = "install_native_lib",
+    check_that_out_file_exists = False,
+    diff_test = False,
+    in_file = "//crates/ferric-rules-ffi:ferric_rules_ffi_static_release",
+    out_file = "lib/libferric_rules_ffi.a",
+    tags = ["manual"],
 )

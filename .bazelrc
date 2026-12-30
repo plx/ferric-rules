@@ -34,6 +34,11 @@ common:release --@rules_rust//rust/settings:lto=fat
 common:release --@rules_rust//rust/settings:codegen_units=1
 common:release --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
 
+# ── Go ───────────────────────────────────────────────────────────────────────
+# Go code here is only built to be tested. This is a flag and not an attribute of
+# go_test, whose transition would build the C++ toolchain's runtimes once more.
+common --@rules_go//go/config:race
+
 # ── Tests ────────────────────────────────────────────────────────────────────
 common --test_output=errors
 common --test_summary=terse

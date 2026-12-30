@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "go",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    importpath = "github.com/plx/ferric-rules/bindings/go",
+    visibility = ["//visibility:public"],
+    deps = ["//bindings/go/internal/ffi"],
+)
+
+go_test(
+    name = "go_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = glob(["*_test.go"]),
+    embed = [":go"],
+    env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
+    deps = [
+        "//bindings/go/internal/ffi",
+        "@com_github_stretchr_testify//require",
+        "@net_pgregory_rapid//:rapid",
+    ],
+)
