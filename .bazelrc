@@ -38,4 +38,27 @@ common:release --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
 common --test_output=errors
 common --test_summary=terse
 
+# ── CI ───────────────────────────────────────────────────────────────────────
+# .github/actions/setup-bazel turns this on through ~/.bazelrc.
+common:ci --lockfile_mode=error
+common:ci --keep_going
+common:ci --verbose_failures
+common:ci --color=yes
+common:ci --curses=no
+common:ci --show_progress_rate_limit=30
+common:ci --test_summary=short_uncached
+# bazel-diff also selects targets for other platforms.
+common:ci --skip_incompatible_explicit_targets
+# CI caches downloads, not the several times larger unpacked repositories.
+common:ci --repo_contents_cache=
+
+# ── Remote cache (optional) ──────────────────────────────────────────────────
+# Reads need `--remote_header=x-buildbuddy-api-key=KEY` in .bazelrc.user.
+common:remote --remote_cache=grpcs://remote.buildbuddy.io
+common:remote --remote_cache_compression
+common:remote --remote_timeout=10m
+common:remote --noremote_upload_local_results
+common:remote-write --config=remote
+common:remote-write --remote_upload_local_results
+
 try-import %workspace%/.bazelrc.user

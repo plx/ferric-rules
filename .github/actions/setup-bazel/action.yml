@@ -1,0 +1,50 @@
+# Configures the preinstalled Bazelisk and restores the caches that the last run
+# of ci.yml on main wrote. It never writes a cache.
+name: Set up Bazel
+description: Configure Bazel and restore its caches
+
+inputs:
+  disk-cache:
+    description: Restore the disk cache (false measures a build without it)
+    default: "true"
+
+outputs:
+  downloads-hit:
+    description: Whether the restored downloads are the ones of these lockfiles
+    value: ${{ steps.downloads.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Configure Bazel
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          # Ubuntu 24.04 and later deny user namespaces to ordinary programs.
+          # Bazel would then use, without an error, a sandbox that hides
+          # neither the network nor undeclared files.
+          sudo sysctl --quiet --write kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user --net true
+        fi
+        cat >> "$HOME/.bazelrc" <<EOF
+        common --config=ci
+        common --disk_cache=$HOME/.cache/bazel-disk
+        common --repository_cache=$HOME/.cache/bazel-repo
+        EOF
+        mkdir -p "$HOME/.cache/bazel-disk" "$HOME/.cache/bazel-repo" "$RUNNER_TEMP/bazel"
+
+    - name: Restore downloads
+      id: downloads
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-repo
+        key: bazel-repo-v1-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'bazel/**') }}
+        restore-keys: bazel-repo-v1-${{ runner.os }}-
+
+    - name: Restore the disk cache
+      if: inputs.disk-cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-disk
+        key: bazel-disk-v1-${{ runner.os }}-${{ github.sha }}
+        restore-keys: bazel-disk-v1-${{ runner.os }}-
