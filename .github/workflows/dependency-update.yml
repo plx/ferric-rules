@@ -28,9 +28,7 @@ env:
   UPDATE_BRANCH: automation/dependency-update
   # Pull requests opened with GITHUB_TOKEN do not trigger workflows, so these
   # are dispatched on the branch. The merge job requires each one to pass.
-  CHECK_WORKFLOWS: >-
-    ci.yml dependency-policy.yml pr-assessment.yml scaling.yml site-check.yml
-    swift.yml
+  CHECK_WORKFLOWS: ci.yml dependency-policy.yml
 
 jobs:
   refresh:
@@ -48,9 +46,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.93.0
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-about@0.9.0
+      - uses: ./.github/actions/setup-bazel
       - uses: actions/setup-node@v5
         with:
           node-version: 24
@@ -105,11 +101,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git apply --index "$RUNNER_TEMP/dependency-update.patch"
-          printf '%s\n' Cargo.lock THIRD_PARTY_NOTICES.md \
+          printf '%s\n' Cargo.lock MODULE.bazel.lock THIRD_PARTY_NOTICES.md \
             bindings/go/go.mod bindings/go/go.sum \
             crates/ferric-rules-napi/package-lock.json \
             crates/ferric-rules-python/uv.lock \
-            packages/ferric/package-lock.json site/package-lock.json \
+            packages/ferric/package-lock.json packages/ferric/pnpm-lock.yaml \
+            site/chromium.json site/package-lock.json site/pnpm-lock.yaml \
             tools/ferric-tools/uv.lock > "$RUNNER_TEMP/allowed"
           git diff --cached --name-only > "$RUNNER_TEMP/updated"
           if grep -vxFf "$RUNNER_TEMP/allowed" "$RUNNER_TEMP/updated"; then
@@ -148,13 +145,8 @@ jobs:
             gh api "$pulls" -f title="Update locked dependencies" -f base=main \
               -f head="$UPDATE_BRANCH" -F body=@"$RUNNER_TEMP/body" --jq .html_url
           fi
-          base_sha="$(git rev-parse HEAD^)"
           for workflow in $CHECK_WORKFLOWS; do
-            if [[ "$workflow" == pr-assessment.yml ]]; then
-              gh workflow run "$workflow" --ref "$UPDATE_BRANCH" -f base_sha="$base_sha"
-            else
-              gh workflow run "$workflow" --ref "$UPDATE_BRANCH"
-            fi
+            gh workflow run "$workflow" --ref "$UPDATE_BRANCH"
           done
 
   merge:
@@ -217,3 +209,7 @@ jobs:
           # `sha` makes the merge fail if the branch moved after verification.
           gh api -X PUT "$pulls/$number/merge" -f sha="$sha" -f merge_method=merge --jq .message
           echo "Merged pull request $number." >> "$GITHUB_STEP_SUMMARY"
+
+          # A merge made with this token starts no push workflow, and pull
+          # requests read the caches that ci.yml writes on main.
+          gh workflow run ci.yml --ref main

@@ -1,276 +1,331 @@
-# Runs on pull requests to main and on pushes to main. Changes confined to the
-# docs site (site/) skip it; site-check.yml covers those, including the check
-# that the site's code examples match the crates tested here.
-# The pinned CLIPS compatibility gate is not here: it runs once per PR in
-# pr-assessment.yml and once per push to main in compat-standalone.yml.
+# Builds and tests everything with Bazel, on pull requests to main, pushes to
+# main, weekly, and on manual dispatch.
+#
+# A pull request runs the targets that bazel-diff finds impacted. Every other
+# run covers all targets, and main's runs write the caches that pull requests
+# read. One Linux job does all the work, so that everything shares one build of
+# the engine; only the Swift package needs a second machine.
 name: CI
 
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "site/**"
+  # No path filter: the branch ruleset requires the `linux` job's check, so the
+  # job has to run, and pass, even when nothing is impacted.
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "site/**"
+  schedule:
+    - cron: '23 6 * * 0'
+  # dependency-update.yml dispatches this, because pull requests opened with
+  # GITHUB_TOKEN do not start workflows.
   workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "Test only what changed since this commit (default: everything)"
+        type: string
+      cold:
+        description: "Ignore the Bazel disk cache, to measure a build without it"
+        type: boolean
+        default: false
+      save_caches:
+        description: "Save this branch's caches, to measure the next run on it"
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'weekly' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  RUSTFLAGS: "-D warnings"
-  RUST_TOOLCHAIN: "1.93.0"
-
 jobs:
-  rust:
-    name: Rust
+  linux:
+    # Required by the branch ruleset under exactly this name.
+    name: PR Compatibility Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      swift: ${{ steps.select.outputs.requires-macos }}
+      compat-report: ${{ steps.compat.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2 # the merge commit and main's tip, for bazel-diff
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        id: setup
+        with:
+          disk-cache: ${{ !inputs.cold }}
+
+      # ── Choose the targets ─────────────────────────────────────────────────
+      - name: Find the base commit
+        id: base
+        env:
+          REQUESTED: ${{ inputs.base_sha }}
+        run: |
+          base=""
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The checkout is a merge commit; its first parent is main's tip.
+            # github.event.pull_request.base.sha can be older than that.
+            base="$(git rev-parse HEAD^1)"
+          elif [[ -n "$REQUESTED" ]]; then
+            if ! [[ "$REQUESTED" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::base_sha is not a commit SHA."
+              exit 1
+            fi
+            git fetch --quiet --depth=1 origin "$REQUESTED"
+            base="$REQUESTED"
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      # A pull request needs exactly its base's hashes. main has none for its
+      # own commit yet and derives them from its previous ones.
+      - name: Restore target hashes
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/target-hashes
+          key: bazel-diff-v1-${{ steps.base.outputs.sha || github.sha }}
+          restore-keys: ${{ steps.base.outputs.sha == '' && 'bazel-diff-v1-' || '' }}
+      - name: Select targets
+        id: select
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          find "$HOME/.cache/bazel-disk/ac" -type f 2>/dev/null | sort > "$RUNNER_TEMP/restored-actions" || true
+          touch "$RUNNER_TEMP/restored-at"
+
+          bazel build @multitool//tools/bazel-diff
+          cp -L "$(bazel cquery --output=files @multitool//tools/bazel-diff)" "$RUNNER_TEMP/bazel-diff"
+          python3 tools/ci/select_targets.py select \
+            --bazel-diff "$RUNNER_TEMP/bazel-diff" \
+            --base "$BASE" --base-hashes "$RUNNER_TEMP/target-hashes/hashes.json" \
+            --tag requires-macos --patterns "$RUNNER_TEMP/targets"
+
+      # ── Build and test ─────────────────────────────────────────────────────
+      - name: Build and test
+        if: steps.select.outputs.mode != 'none'
+        env:
+          MODE: ${{ steps.select.outputs.mode }}
+          SWIFT: ${{ steps.select.outputs.requires-macos }}
+          # The weekly run repeats every test, to find the flaky ones and the
+          # ones that depend on something that Bazel does not know about.
+          RERUN: ${{ github.event_name == 'schedule' && '--nocache_test_results' || '' }}
+        run: |
+          if [[ "$SWIFT" == true ]]; then
+            printf '%s\n' //bindings/swift:stage //bindings/swift:artifacts_test >> "$RUNNER_TEMP/targets"
+          fi
+          status=0
+          bazel test --config=lint ${RERUN:+"$RERUN"} \
+            --target_pattern_file="$RUNNER_TEMP/targets" \
+            --build_event_json_file="$RUNNER_TEMP/bazel/events.json" \
+            --profile="$RUNNER_TEMP/bazel/profile.gz" || status=$?
+          # 4: the build passed and none of the targets is a test. That is only
+          # acceptable for a selection.
+          if [[ "$status" == 4 && "$MODE" == some ]]; then status=0; fi
+          exit "$status"
+
+      - name: Summarize
+        if: ${{ !cancelled() }}
+        run: |
+          if [[ -s "$RUNNER_TEMP/bazel/events.json" ]]; then
+            python3 tools/ci/report_build.py --events "$RUNNER_TEMP/bazel/events.json" \
+              --metrics "$RUNNER_TEMP/bazel/metrics.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          df -h /
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && steps.select.outputs.mode != 'none' }}
+        with:
+          name: bazel-metrics
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/bazel/metrics.json
+            ${{ runner.temp }}/bazel/profile.gz
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: test-logs
+          retention-days: 7
+          path: |
+            bazel-out/*/testlogs/**/test.log
+            bazel-out/*/testlogs/**/test.outputs/**
+
+      # Advisories appear without any change here, so this runs every time. It
+      # does not fail a pull request that leaves the locked dependencies alone;
+      # one that changes them has these tests among its targets above.
+      - name: Scan for new advisories
+        if: ${{ !cancelled() && steps.select.outputs.mode != 'all' }}
+        continue-on-error: true
+        run: bazel test //tools/dependency-policy:advisories
+
+      # ── For the other jobs ─────────────────────────────────────────────────
+      - name: Stage the Swift package's native libraries
+        if: steps.select.outputs.requires-macos == 'true'
+        run: |
+          bazel run --config=lint //bindings/swift:stage
+          tar -czf "$RUNNER_TEMP/swift-artifacts.tar.gz" bindings/swift/Artifacts
+      - uses: actions/upload-artifact@v6
+        if: steps.select.outputs.requires-macos == 'true'
+        with:
+          name: swift-artifacts
+          retention-days: 3
+          path: ${{ runner.temp }}/swift-artifacts.tar.gz
+
+      # The other half of the compatibility gate: a pull request may not lose an
+      # outcome that its base has. main's run stores the evidence of each commit.
+      - name: Restore the base's compatibility evidence
+        if: ${{ !cancelled() && steps.base.outputs.sha != '' && steps.select.outputs.mode != 'none' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/compat/base
+          key: compat-evidence-v1-${{ steps.base.outputs.sha }}
+      - name: Compare compatibility with the base
+        id: compat
+        if: ${{ !cancelled() && steps.base.outputs.sha != '' && steps.select.outputs.mode != 'none' }}
+        timeout-minutes: 20
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          grep -qxE '//\.\.\.|//tests/compat:(examples|corpus|plan)' "$RUNNER_TEMP/targets" || exit 0
+          status=0
+          tools/ci/compare_compat.sh "$BASE" "$RUNNER_TEMP/compat" >> "$GITHUB_OUTPUT" || status=$?
+          cat "$RUNNER_TEMP/compat/report/compat-diff-report.md" >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$status"
+      - uses: actions/upload-artifact@v6
+        if: ${{ !cancelled() && (steps.compat.outputs.changed == 'true' || steps.compat.outcome == 'failure') }}
+        with:
+          name: compat-report
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/compat/report
+            ${{ runner.temp }}/compat/head
+
+      # Pull requests assess the optimized engine that their other tests use.
+      # This is the program that ships: link-time optimization, no snapshots.
+      - name: Assess the release build
+        if: ${{ !cancelled() && steps.select.outputs.mode == 'all' && steps.base.outputs.sha == '' }}
+        run: bazel test --//tests/compat:profile=release //tests/compat:gate_test
+      - name: Test the release builds of the Python and Go bindings
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        run: |
+          bazel test --config=release //crates/ferric-rules-python:bindings_test \
+            //crates/ferric-rules-python:consumer_tests
+          # With the C compiler of the machine, as for a user of the Go module.
+          bazel run //bindings/go/internal/ffi:install_native_lib
+          bazel run @rules_go//go -- -C "$PWD/bindings/go" test ./...
+
+      # ── For later runs: written only by main, unless someone asks ──────────
+      # A pull request's own caches could serve no other pull request and would
+      # push main's out of the repository's 10 GB.
+      - name: Drop unused cache entries
+        id: trim
+        # Not after the weekly run: with --nocache_test_results, Bazel does not
+        # touch the entries of test results, and this would delete them.
+        if: >-
+          !cancelled() && (github.ref == 'refs/heads/main' || inputs.save_caches) &&
+          github.event_name != 'schedule' && steps.select.outputs.mode == 'all'
+        run: |
+          # Bazel refreshes the timestamp of every entry that it uses, so an
+          # entry older than this job is one that no current target needs. A
+          # download is a directory, in which only `file` is refreshed.
+          find "$HOME/.cache/bazel-disk" -type f ! -newer "$RUNNER_TEMP/restored-at" -delete
+          find "$HOME/.cache/bazel-repo" -name file ! -newer "$RUNNER_TEMP/restored-at" \
+            -printf '%h\0' | xargs --null --no-run-if-empty rm -r
+          new="$(find "$HOME/.cache/bazel-disk/ac" -type f | sort |
+            comm -13 "$RUNNER_TEMP/restored-actions" - | wc -l)"
+          echo "new-actions=$new" >> "$GITHUB_OUTPUT"
+          du -sh "$HOME/.cache/bazel-disk" "$HOME/.cache/bazel-repo"
+      - name: Save the disk cache
+        if: ${{ !cancelled() && steps.trim.outcome == 'success' && steps.trim.outputs.new-actions != '0' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/bazel-disk
+          key: bazel-disk-v1-${{ runner.os }}-${{ github.sha }}
+      - name: Save downloads
+        if: ${{ !cancelled() && steps.trim.outcome == 'success' && steps.setup.outputs.downloads-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/bazel-repo
+          key: bazel-repo-v1-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', 'bazel/**') }}
+      - name: Collect the compatibility evidence of this commit
+        id: evidence
+        if: ${{ !cancelled() && steps.trim.outcome == 'success' }}
+        run: bazel run //tests/compat:bind -- "$RUNNER_TEMP/compat/base"
+      - name: Save the compatibility evidence
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/compat/base
+          key: compat-evidence-v1-${{ github.sha }}
+      - name: Hash the targets of this commit
+        id: hash
+        if: ${{ !cancelled() && steps.trim.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/target-hashes"
+          python3 tools/ci/select_targets.py hash --bazel-diff "$RUNNER_TEMP/bazel-diff" \
+            --previous "$RUNNER_TEMP/target-hashes/hashes.json" --out "$RUNNER_TEMP/hashes.json"
+          mv "$RUNNER_TEMP/hashes.json" "$RUNNER_TEMP/target-hashes/hashes.json"
+      - name: Save target hashes
+        if: ${{ !cancelled() && steps.hash.outcome == 'success' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/target-hashes
+          key: bazel-diff-v1-${{ github.sha }}
+
+  # Runs SwiftPM on the libraries that the Linux job cross-compiled. The weekly
+  # run compiles them on the Mac instead, as a contributor there does.
+  swift:
+    name: Swift Package
+    needs: linux
+    if: needs.linux.outputs.swift == 'true'
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@just
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy, rustfmt
-      # PyO3's build script and the ferric-rules-python unit-test binary need a
-      # shared libpython.
-      - uses: actions/setup-python@v6
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
         with:
-          python-version: "3.12"
-      - uses: Swatinem/rust-cache@v2
+          disk-cache: false
+      - uses: actions/download-artifact@v7
+        if: github.event_name != 'schedule'
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
-        run: |
-          cargo test --workspace --locked
-          cargo test -p ferric-rules-ffi --features serde --locked
-      - name: Tracing feature
-        run: |
-          cargo clippy --workspace --all-targets --features tracing --locked -- -D warnings
-          cargo test -p ferric-rules-runtime --features tracing --locked --test tracing_smoke
-      - name: Documentation
-        run: just doc
-      - name: Users-guide examples
-        run: |
-          just check-examples
-          just check-examples-sync
-
-  msrv:
-    name: MSRV (Rust 1.75)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # rust-toolchain.toml pins 1.93.0 and would otherwise override the
-      # toolchain installed below.
-      RUSTUP_TOOLCHAIN: "1.75.0"
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.75.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check --workspace --exclude ferric-rules-python --locked
-      - run: cargo check --workspace --exclude ferric-rules-python --all-features --locked
-
-  python-msrv:
-    name: Python MSRV (Rust 1.83)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      RUSTUP_TOOLCHAIN: "1.83.0"
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.83.0"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo check -p ferric-rules-python --locked
-      - run: cargo check -p ferric-rules-python --all-features --locked
-
-  python-bindings:
-    name: Python Bindings (CPython ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # Every supported CPython minor (requires-python >=3.12,<3.16).
-        python-version: ["3.12", "3.13", "3.14", "3.15"]
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@v7
-      - name: Build and test Python bindings from source
-        working-directory: crates/ferric-rules-python
-        run: |
-          python_path="$(command -v python)"
-          uv sync --locked --python "$python_path"
-          uv run --locked --python "$python_path" maturin develop --locked --quiet
-          uv run --locked --python "$python_path" pytest tests/ -v
-      - name: Smoke a host wheel and an sdist in clean consumers
-        run: scripts/python-consumer-smoke.sh "$(command -v python)"
-      - name: Exercise deterministic GIL and shutdown observations
-        working-directory: crates/ferric-rules-python
-        run: |
-          uv run --locked --python "$(command -v python)" \
-            maturin develop --locked --quiet --features testing
-          .venv/bin/python -m pytest tests/test_gil_release.py \
-            tests/test_threading.py tests/test_public_surface.py -v
-
-  node-bindings:
-    name: Node.js Bindings
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - name: Build native addon with the locked napi-rs CLI
-        working-directory: crates/ferric-rules-napi
-        run: |
-          npm ci
-          npm run build
-      - name: Build, lint, and test the TypeScript package
-        working-directory: packages/ferric
-        run: |
-          npm ci
-          npm run build
-          npm run lint
-          npm test
-          npm run test:coverage
-      - name: Smoke the packed package in a clean consumer
-        run: node scripts/test-node-package-artifact.mjs
-
-  go:
-    name: Go Bindings
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@just
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: bindings/go/go.mod
-          cache-dependency-path: bindings/go/go.sum
-      - run: just build-go-ffi
-      - name: Verify committed FFI headers
-        run: |
-          just check-ffi-header
-          git diff --exit-code -- crates/ferric-rules-ffi/ferric.h bindings/go/internal/ffi/lib/ferric.h
-      - uses: golangci/golangci-lint-action@v9
-        with:
-          # Keep in sync with golangci_lint_version in the justfile.
-          version: v2.12.2
-          working-directory: bindings/go
-      - name: Test with the race detector
-        run: just test-go-race
-
-  ffi-harnesses:
-    name: FFI Harnesses
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@just
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          toolchain: nightly-2025-11-04
-          components: rust-src
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: bindings/go/go.mod
-          cache-dependency-path: bindings/go/go.sum
-      - run: sudo apt-get update && sudo apt-get install -y clang llvm
-      - name: C ABI harness (ASan/UBSan)
-        run: just ffi-c-harness
+          name: swift-artifacts
+      - name: Test the package
         env:
-          FERRIC_REQUIRE_SANITIZERS: "1"
-      - name: Panic containment (debug and release)
-        run: just ffi-panic-harness
-      - name: Mixed Rust/C diagnostics (ThreadSanitizer)
-        run: just ffi-tsan-harness
-        env:
-          CC: clang
-          FERRIC_TSAN_TOOLCHAIN: nightly-2025-11-04
-      - name: Go/C lifecycle (AddressSanitizer)
-        run: just ffi-go-asan-harness
-        env:
-          FERRIC_ASAN_TOOLCHAIN: nightly-2025-11-04
-
-  bindings-conformance:
-    name: Cross-binding Conformance
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@just
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: bindings/go/go.mod
-          cache-dependency-path: bindings/go/go.sum
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-      - run: just bindings-conformance
-
-  python-tools:
-    name: Python Tools
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
-      - name: Lint and test ferric-tools
-        working-directory: tools/ferric-tools
+          STAGED: ${{ github.event_name != 'schedule' && '--config=staged-swift-artifacts' || '' }}
         run: |
-          uv sync --locked
-          uv run ruff format --check src/ tests/
-          uv run ruff check src/ tests/
-          uv run pytest -v
+          if [[ -n "$STAGED" ]]; then tar -xzf swift-artifacts.tar.gz; fi
+          XCODE_BUILD_VERSION="$(xcodebuild -version | tail -1)"
+          export XCODE_BUILD_VERSION
+          bazel test ${STAGED:+"$STAGED"} //bindings/swift/... \
+            //tests/bindings-conformance:conformance_swift_test
+
+  # Runs only when the assessment of the pull request differs from its base's.
+  # A separate job, so that the build never sees the write token. A fork's token
+  # could not comment.
+  comment:
+    name: Post PR Comment
+    needs: linux
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.linux.outputs.compat-report == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: compat-report
+          path: ${{ runner.temp }}/compat
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          STATUS: ${{ needs.linux.result }}
+        run: |
+          bash scripts/compose-pr-comment.sh --pr "$PR" \
+            --compat-report "$RUNNER_TEMP/compat/report/compat-diff-report.md" --compat-status "$STATUS"
