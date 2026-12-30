@@ -322,7 +322,9 @@ pub fn get_ordered_fields(engine: &Engine, relation: &str) -> Vec<ferric_rules_c
 ///
 /// Panics if the file cannot be loaded.
 pub fn load_fixture(engine: &mut Engine, fixture_name: &str) -> LoadResult {
-    let path = std::path::Path::new("tests/fixtures").join(fixture_name);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(fixture_name);
     engine
         .load_file(&path)
         .unwrap_or_else(|errors| panic!("fixture load failed for {fixture_name}: {errors:?}"))

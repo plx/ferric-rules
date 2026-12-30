@@ -9,6 +9,10 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[path = "program/mod.rs"]
+mod program;
+pub use program::ferric_program;
+
 /// Path to CLI test fixture files.
 pub const FIXTURES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/cli");
 
@@ -28,8 +32,7 @@ pub mod fixtures {
 /// Run the ferric CLI binary with the given arguments.
 /// Returns the `Output` for assertion.
 pub fn run_ferric(args: &[&str]) -> Output {
-    let bin = env!("CARGO_BIN_EXE_ferric");
-    Command::new(bin)
+    Command::new(ferric_program())
         .args(args)
         .output()
         .expect("failed to execute ferric binary")

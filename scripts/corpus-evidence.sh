@@ -33,7 +33,7 @@ clear_outputs() {
 
 if [[ "$action" == capture ]]; then
     : > "$starting"
-    "${python[@]}" -m ferric_tools.compat.corpus_summary \
+    "${python[@]}" -m ferric_tools.compat.corpus_summary --root "$root" \
         --output "$summary" --revision "$revision" --run-id "$run_id"
     clear_outputs
     rm -f "$starting"
@@ -51,7 +51,7 @@ finalize() {
     # Capture/verify may have been interrupted between resetting the summary
     # and removing old files. No engine command starts while this marker exists.
     if [[ -f "$starting" ]]; then
-        "${python[@]}" -m ferric_tools.compat.corpus_summary \
+        "${python[@]}" -m ferric_tools.compat.corpus_summary --root "$root" \
             --update "$summary" --revision "$revision" --run-id "$run_id" --reset-runs
         clear_outputs
         rm -f "$starting"
@@ -77,7 +77,7 @@ finalize() {
     if [[ "$action" == verify && $# -eq 0 ]]; then
         summary_args+=(--require-verified)
     fi
-    "${python[@]}" -m ferric_tools.compat.corpus_summary "${summary_args[@]}"
+    "${python[@]}" -m ferric_tools.compat.corpus_summary --root "$root" "${summary_args[@]}"
 }
 
 if [[ "$action" == finalize ]]; then
@@ -86,7 +86,7 @@ if [[ "$action" == finalize ]]; then
 fi
 # These are this invocation's known output files, never reusable success stamps.
 : > "$starting"
-"${python[@]}" -m ferric_tools.compat.corpus_summary \
+"${python[@]}" -m ferric_tools.compat.corpus_summary --root "$root" \
     --update "$summary" --revision "$revision" --run-id "$run_id" --reset-runs
 clear_outputs
 rm -f "$starting"

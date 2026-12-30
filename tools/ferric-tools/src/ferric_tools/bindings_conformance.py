@@ -196,52 +196,16 @@ def load_corpus(path: Path) -> Corpus:
     )
 
 
-@dataclass(frozen=True)
-class AdapterCommand:
-    """How to invoke one adapter from the repository root."""
+def parse_adapters(values: list[str], root: Path) -> dict[str, Path]:
+    """Parse `binding=program` pairs. A relative program starts at the root."""
 
-    argv: tuple[str, ...]
-    cwd: Path
-
-
-def _default_adapter_commands(root: Path) -> dict[str, AdapterCommand]:
-    return {
-        "rust": AdapterCommand(
-            (
-                "cargo",
-                "run",
-                "--quiet",
-                "--release",
-                "-p",
-                "ferric-bindings-conformance-adapter",
-                "--",
-            ),
-            root,
-        ),
-        "c": AdapterCommand(
-            (str(root / "target" / "bindings-conformance" / "c-adapter"),),
-            root,
-        ),
-        "go": AdapterCommand(
-            ("go", "run", "./cmd/bindings-conformance"),
-            root / "bindings" / "go",
-        ),
-        "node": AdapterCommand(
-            ("node", "--import", "tsx", "test/bindings-conformance/adapter.ts"),
-            root / "packages" / "ferric",
-        ),
-        "python": AdapterCommand(
-            (
-                str(root / "crates" / "ferric-rules-python" / ".venv" / "bin" / "python"),
-                "tests/bindings_conformance_adapter.py",
-            ),
-            root / "crates" / "ferric-rules-python",
-        ),
-        "swift": AdapterCommand(
-            (str(root / "target" / "bindings-conformance" / "swift-adapter"),),
-            root,
-        ),
-    }
+    adapters: dict[str, Path] = {}
+    for value in values:
+        binding, separator, program = value.partition("=")
+        if not separator or not program or binding in adapters:
+            raise CorpusError(f"--adapter needs one binding=program per binding, got {value!r}")
+        adapters[binding] = root / program
+    return adapters
 
 
 def select_bindings(
@@ -299,7 +263,7 @@ def _parse_adapter_output(binding: str, stdout: str, expected_ids: set[str]) -> 
 
 def run_adapter(
     binding: str,
-    command: AdapterCommand,
+    program: Path,
     case_ids_path: Path,
     root: Path,
 ) -> dict[str, Any]:
@@ -309,8 +273,8 @@ def run_adapter(
     env["FERRIC_BINDINGS_CONFORMANCE_ROOT"] = str(root)
     try:
         completed = subprocess.run(
-            [*command.argv, str(case_ids_path)],
-            cwd=command.cwd,
+            [str(program), str(case_ids_path)],
+            cwd=root,
             env=env,
             check=False,
             capture_output=True,
@@ -378,6 +342,10 @@ def main(
         Path | None,
         typer.Option("--corpus", help="Path to the language-neutral corpus."),
     ] = None,
+    adapter: Annotated[
+        list[str] | None,
+        typer.Option("--adapter", help="Program for one binding, as binding=path (repeatable)."),
+    ] = None,
     only: Annotated[
         list[str] | None,
         typer.Option(
@@ -402,7 +370,10 @@ def main(
             raise CorpusError(f"corpus omits required semantics: {sorted(missing_semantics)}")
 
         selected, omitted = select_bindings(corpus, only, sys.platform)
-        commands = _default_adapter_commands(root)
+        adapters = parse_adapters(adapter or [], root)
+        without = [binding for binding in selected if binding not in adapters]
+        if without:
+            raise CorpusError(f"no --adapter for selected bindings: {without}")
         observations: dict[str, dict[str, Any]] = {}
         with tempfile.TemporaryDirectory(prefix="ferric-bindings-conformance-") as temp_dir:
             ids_path = Path(temp_dir) / "case-ids.txt"
@@ -412,7 +383,7 @@ def main(
             )
             for binding in selected:
                 console.print(f"[cyan]running {binding} adapter[/]")
-                observations[binding] = run_adapter(binding, commands[binding], ids_path, root)
+                observations[binding] = run_adapter(binding, adapters[binding], ids_path, root)
 
         failures, accepted = compare_observations(corpus, observations, omitted)
         for binding in omitted:

@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
 
 @lru_cache(maxsize=1)
 def repo_root() -> Path:
-    """Walk up from this file to find the repository root (contains Cargo.toml)."""
+    """Return the repository root.
+
+    A Bazel test sees only its declared inputs, below TEST_SRCDIR. `bazel run`
+    acts on the checkout it was started from. Otherwise, walk up from this file
+    to the directory that contains Cargo.toml.
+    """
+    if runfiles := os.environ.get("TEST_SRCDIR"):
+        return Path(runfiles, os.environ["TEST_WORKSPACE"])
+    if checkout := os.environ.get("BUILD_WORKSPACE_DIRECTORY"):
+        return Path(checkout)
     here = Path(__file__).resolve().parent
     for ancestor in [here, *here.parents]:
         if (ancestor / "Cargo.toml").exists():

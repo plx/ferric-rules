@@ -1,0 +1,17 @@
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "corpus",
+    srcs = glob(["corpus/**"]),
+)
+
+# The corpus programs that the runtime's expression-parity unit tests embed.
+filegroup(
+    name = "expression_parity",
+    srcs = [
+        "corpus/procedural/013_logic_short_circuit.clp",
+        "corpus/procedural/013_logic_short_circuit.out",
+        "corpus/procedural/063_local_bind_recursive_frame_isolation.clp",
+        "corpus/procedural/063_local_bind_recursive_frame_isolation.out",
+    ],
+)

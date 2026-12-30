@@ -4,8 +4,8 @@
 #[cfg(test)]
 mod tests {
     use crate::test_helpers::{
-        assert_has_fact_with_relation, assert_rete_clean, assert_rete_consistent, load_ok,
-        main_relation, new_utf8_engine,
+        assert_has_fact_with_relation, assert_rete_clean, assert_rete_consistent, load_fixture,
+        load_ok, main_relation, new_utf8_engine,
     };
 
     // -----------------------------------------------------------------------
@@ -975,9 +975,7 @@ mod tests {
     #[test]
     fn fixture_phase2_basic() {
         let mut engine = new_utf8_engine();
-        engine
-            .load_file(std::path::Path::new("tests/fixtures/phase2_basic.clp"))
-            .unwrap();
+        load_fixture(&mut engine, "phase2_basic.clp");
         engine.reset().unwrap();
 
         // Should have 2 facts from deffacts
@@ -992,9 +990,7 @@ mod tests {
     #[test]
     fn fixture_phase2_negative() {
         let mut engine = new_utf8_engine();
-        engine
-            .load_file(std::path::Path::new("tests/fixtures/phase2_negative.clp"))
-            .unwrap();
+        load_fixture(&mut engine, "phase2_negative.clp");
         engine.reset().unwrap();
 
         // Should have 3 items + 1 forbidden = 4 facts
@@ -1009,9 +1005,7 @@ mod tests {
     #[test]
     fn fixture_phase2_exists() {
         let mut engine = new_utf8_engine();
-        engine
-            .load_file(std::path::Path::new("tests/fixtures/phase2_exists.clp"))
-            .unwrap();
+        load_fixture(&mut engine, "phase2_exists.clp");
         engine.reset().unwrap();
 
         // Should have 1 category + 3 items = 4 facts
@@ -1026,9 +1020,7 @@ mod tests {
     #[test]
     fn fixture_phase2_salience() {
         let mut engine = new_utf8_engine();
-        engine
-            .load_file(std::path::Path::new("tests/fixtures/phase2_salience.clp"))
-            .unwrap();
+        load_fixture(&mut engine, "phase2_salience.clp");
         engine.reset().unwrap();
 
         // Step once — high-priority should fire first
@@ -1041,9 +1033,7 @@ mod tests {
     #[test]
     fn fixture_phase2_chain() {
         let mut engine = new_utf8_engine();
-        engine
-            .load_file(std::path::Path::new("tests/fixtures/phase2_chain.clp"))
-            .unwrap();
+        load_fixture(&mut engine, "phase2_chain.clp");
         engine.reset().unwrap();
 
         // Run all rules
@@ -1055,9 +1045,7 @@ mod tests {
     #[test]
     fn fixture_phase2_retract() {
         let mut engine = new_utf8_engine();
-        engine
-            .load_file(std::path::Path::new("tests/fixtures/phase2_retract.clp"))
-            .unwrap();
+        load_fixture(&mut engine, "phase2_retract.clp");
         engine.reset().unwrap();
 
         // Should have 1 temporary fact from deffacts
@@ -1072,9 +1060,7 @@ mod tests {
     #[test]
     fn fixture_phase2_ncc() {
         let mut engine = new_utf8_engine();
-        engine
-            .load_file(std::path::Path::new("tests/fixtures/phase2_ncc.clp"))
-            .unwrap();
+        load_fixture(&mut engine, "phase2_ncc.clp");
         engine.reset().unwrap();
 
         // 2 items + block/reason apple + block banana

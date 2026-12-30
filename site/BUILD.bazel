@@ -1,0 +1,18 @@
+exports_files(
+    [
+        "package.json",
+        "package-lock.json",
+        "src/content/docs/docs/compatibility.md",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The pages whose code blocks //tools/users-guide-sync compares with the examples.
+filegroup(
+    name = "published_examples",
+    srcs = [
+        "src/content/docs/docs/getting-started.md",
+        "src/pages/index.astro",
+    ],
+    visibility = ["//tools/users-guide-sync:__pkg__"],
+)

@@ -1,0 +1,34 @@
+# Settings for every Bazel command in this repository. A personal
+# `.bazelrc.user` (ignored by git) is read last.
+
+common --enable_platform_specific_config
+
+# ── Hermeticity ──────────────────────────────────────────────────────────────
+# Compilers come from MODULE.bazel, never from the host, so that a cache entry
+# means the same thing on a laptop and on every CI runner.
+common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+common --sandbox_default_allow_network=false
+
+# ── Caching ──────────────────────────────────────────────────────────────────
+# One cache for all checkouts and worktrees of this repository. Bazel trims it
+# while the server is idle.
+common --disk_cache=~/.cache/ferric-rules/bazel-disk
+common --experimental_disk_cache_gc_max_size=20G
+common --experimental_disk_cache_gc_max_age=30d
+
+# ── Rust ─────────────────────────────────────────────────────────────────────
+# Lint levels come from [lints] in each Cargo.toml; warnings are errors.
+common --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
+common --@rules_rust//rust/settings:clippy_flag=-Dwarnings
+common --@rules_rust//rust/settings:extra_rustc_flag=-Dwarnings
+
+# `--config=lint` adds clippy and rustfmt to whatever is being built or tested.
+common:lint --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+common:lint --aspects=@rules_rust//rust:defs.bzl%rustfmt_aspect
+common:lint --output_groups=+clippy_checks,+rustfmt_checks
+
+# ── Tests ────────────────────────────────────────────────────────────────────
+common --test_output=errors
+common --test_summary=terse
+
+try-import %workspace%/.bazelrc.user

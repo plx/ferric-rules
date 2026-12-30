@@ -1,10 +1,14 @@
 //! Black-box persistence defaults and diagnostics from an external directory.
 #![cfg(feature = "serde")]
 
+mod program;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 use ferric_rules_runtime::{Engine, RunLimit, SerializationFormat};
+
+use program::ferric_program;
 
 const SOURCE: &str = r#"
 (deffacts candidates (candidate 7) (candidate 8))
@@ -15,7 +19,7 @@ const SOURCE: &str = r#"
 fn default_snapshot_and_repl_resume_use_cbor_and_preserve_pending_work() {
     let consumer = tempfile::tempdir().unwrap();
     std::fs::write(consumer.path().join("rules.clp"), SOURCE).unwrap();
-    let saved = Command::new(env!("CARGO_BIN_EXE_ferric"))
+    let saved = Command::new(ferric_program())
         .current_dir(consumer.path())
         .args(["snapshot", "rules.clp", "-o", "state.ferric"])
         .output()
@@ -28,7 +32,7 @@ fn default_snapshot_and_repl_resume_use_cbor_and_preserve_pending_work() {
     assert_eq!(engine.get_output("t"), Some("selected 8\nselected 7\n"));
     assert_eq!(engine.find_facts("seen").unwrap().len(), 2);
 
-    let mut repl = Command::new(env!("CARGO_BIN_EXE_ferric"))
+    let mut repl = Command::new(ferric_program())
         .current_dir(consumer.path())
         .args(["repl", "--snapshot", "state.ferric"])
         .env_remove("HOME") // Keep REPL history out of the real user's home.
@@ -54,7 +58,7 @@ fn default_snapshot_and_repl_resume_use_cbor_and_preserve_pending_work() {
 fn explicit_json_codec_works_and_legacy_errors_are_useful() {
     let consumer = tempfile::tempdir().unwrap();
     std::fs::write(consumer.path().join("rules.clp"), SOURCE).unwrap();
-    let saved = Command::new(env!("CARGO_BIN_EXE_ferric"))
+    let saved = Command::new(ferric_program())
         .current_dir(consumer.path())
         .args([
             "snapshot",
@@ -77,7 +81,7 @@ fn explicit_json_codec_works_and_legacy_errors_are_useful() {
         b"unversioned raw data",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
+    let output = Command::new(ferric_program())
         .current_dir(consumer.path())
         .args(["repl", "--snapshot", "legacy.ferric"])
         .output()
@@ -108,7 +112,7 @@ fn snapshot_limit_diagnostics_preserve_the_destination() {
     std::fs::write(&destination, b"existing snapshot").unwrap();
     for format in ["json", "cbor"] {
         for json_mode in [false, true] {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_ferric"));
+            let mut command = Command::new(ferric_program());
             command.current_dir(consumer.path()).args([
                 "snapshot",
                 "rules.clp",
@@ -153,7 +157,7 @@ fn repl_rejects_oversized_snapshot_files_before_decoding() {
         .set_len(1024 * 1024 * 1024)
         .unwrap();
     for format in ["json", "cbor"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
+        let output = Command::new(ferric_program())
             .current_dir(consumer.path())
             .args([
                 "repl",
@@ -183,7 +187,7 @@ fn snapshot_reports_match_time_errors_raised_while_loading() {
     )
     .unwrap();
     for json in [false, true] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ferric"));
+        let mut command = Command::new(ferric_program());
         command.current_dir(consumer.path()).arg("snapshot");
         if json {
             command.arg("--json");

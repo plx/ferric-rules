@@ -13,6 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ferric_tools._harness import build_harness_plan, sha256_bytes
+from ferric_tools._paths import repo_root
 from ferric_tools.compat import ci_gate as ci_gate_module
 from ferric_tools.compat.ci_gate import (
     CIGateError,
@@ -44,8 +45,7 @@ SEMANTIC_FIXTURE = "ferric-semantic/probe.clp"
 NONCE = "1" * 32
 COMMIT_SHA = "a" * 40
 AUTH_KEY = "b" * 64
-REPO_ROOT = Path(__file__).resolve().parents[3]
-COMMITTED_POLICY = REPO_ROOT / "tests" / "examples" / "compat-ci-policy.json"
+COMMITTED_POLICY = repo_root() / "tests" / "examples" / "compat-ci-policy.json"
 
 
 def _semantic_policy() -> SemanticPolicy:

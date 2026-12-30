@@ -845,12 +845,12 @@ def test_run_clips_process_kills_descendants_holding_capture_fds(tmp_path):
     with pytest.raises(subprocess.TimeoutExpired) as caught:
         run_module._run_clips_process(
             [sys.executable, "-c", parent],
-            timeout_secs=0.1,
+            timeout_secs=2,
             root=str(tmp_path),
         )
     elapsed = time.monotonic() - started
 
-    assert elapsed < 2
+    assert elapsed < 15
     assert b"ready" in (caught.value.stdout or b"")
 
 

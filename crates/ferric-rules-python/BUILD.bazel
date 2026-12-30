@@ -1,0 +1,13 @@
+load("//bazel/cargo:package.bzl", "cargo_package")
+
+cargo_package()
+
+exports_files(
+    [
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "pyproject.toml",
+        "uv.lock",
+    ],
+    visibility = ["//visibility:public"],
+)

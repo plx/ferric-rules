@@ -1,0 +1,11 @@
+load("//bazel/cargo:package.bzl", "cargo_package")
+
+cargo_package()
+
+exports_files(
+    [
+        "package.json",
+        "package-lock.json",
+    ],
+    visibility = ["//visibility:public"],
+)

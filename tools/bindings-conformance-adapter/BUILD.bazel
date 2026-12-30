@@ -1,0 +1,21 @@
+load("@crates//ferric-bindings-conformance-adapter:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "ferric_rust_binary", "ferric_rust_test")
+
+cargo_package()
+
+ferric_rust_binary(
+    name = "bindings-conformance-adapter",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    cargo = crate_data(),
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = [],
+    crate = ":bindings-conformance-adapter",
+)

@@ -1,0 +1,75 @@
+load("@crates//ferric-rules-cli:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "BARE", "ferric_rust_binary", "ferric_rust_integration_tests", "ferric_rust_test", "variant_aliases", "variant_deps")
+
+cargo_package()
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "serde",
+    "trace-chrome",
+    "tracing",
+]
+
+_DEPS = all_crate_deps(normal = True)
+
+# With snapshots, so that tests/snapshots.rs has something to test.
+ferric_rust_binary(
+    name = "ferric",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = ["serde"],
+    crate_name = "ferric",
+    doc = False,
+    visibility = ["//visibility:public"],
+    deps = _DEPS,
+)
+
+# As `cargo build -p ferric-rules-cli` makes it, which is what ships: none of
+# the optional features.
+ferric_rust_binary(
+    name = "ferric_bare",
+    srcs = glob(["src/**/*.rs"]),
+    aliases = variant_aliases(aliases(), BARE),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_name = "ferric",
+    doc = False,
+    visibility = ["//visibility:public"],
+    deps = variant_deps(_DEPS, BARE),
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate = ":ferric",
+    crate_features = ["serde"],
+    deps = all_crate_deps(normal_dev = True),
+)
+
+ferric_rust_integration_tests(
+    name = "integration_tests",
+    srcs = glob(
+        ["tests/*.rs"],
+        # A module of cli_integration.rs; as a test of its own it is empty.
+        exclude = ["tests/cli_helpers.rs"],
+    ),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = ["serde"],
+    data = [
+        ":ferric",
+        "//tests/fixtures/cli",
+    ],
+    modules = {
+        "cli_integration": ["tests/cli_helpers.rs"],
+    },
+    shared_srcs = ["tests/program/mod.rs"],
+    deps = all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)

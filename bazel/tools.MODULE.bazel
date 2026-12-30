@@ -1,0 +1,34 @@
+"""Python tooling, and the programs that check dependencies and select tests."""
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(
+    is_default = True,
+    python_version = "3.12",
+)
+
+# Tests import a package from the sources they declare, not from an empty
+# __init__.py that Bazel would add.
+rules_python_config = use_extension("@rules_python//python/extensions:config.bzl", "config")
+rules_python_config.explicit_init_py(default = True)
+
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+pip.parse(
+    hub_name = "ferric_tools_pip",
+    python_version = "3.12",
+    uv_lock = "//tools/ferric-tools:uv.lock",
+)
+use_repo(pip, "ferric_tools_pip")
+
+uv = use_extension("@rules_python//python/uv:uv.bzl", "uv")
+uv.configure(version = "0.11.16")
+use_repo(uv, "uv")
+
+# npm, for the audits.
+node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
+node.toolchain(node_version = "22.18.0")
+use_repo(node, "nodejs_host")
+
+# bazel-diff, cargo-about and cargo-deny: released programs, pinned by hash.
+multitool = use_extension("@rules_multitool//multitool:extension.bzl", "multitool")
+multitool.hub(lockfile = "//tools:multitool.lock.json")
+use_repo(multitool, "multitool")

@@ -1,0 +1,45 @@
+load("@crates//ferric-rules-core:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "ferric_rust_benches", "ferric_rust_library", "ferric_rust_test")
+
+cargo_package()
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "serde",
+    "tracing",
+]
+
+ferric_rust_library(
+    name = "ferric-rules-core",
+    cargo_features = _FEATURES,
+    cargo = crate_data(),
+    optional_deps = [dep for dep in all_crate_deps(normal = True) if dep.startswith("@crates//serde-")],
+    tracing_deps = ["@crates//tracing"],
+    deps = all_crate_deps(normal = True),
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    # proptest replays the recorded failures of the module under test, which it
+    # finds next to the crate's sources.
+    data = glob([
+        "proptest-regressions/**",
+        "src/**/*.rs",
+    ]),
+    crate = ":ferric-rules-core",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+ferric_rust_benches(
+    name = "benches",
+    cargo_features = _FEATURES,
+    srcs = glob(["benches/*.rs"]),
+    cargo = crate_data(),
+    deps = [":ferric-rules-core"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://raw.githubusercontent.com/theoremlp/rules_multitool/main/lockfile.schema.json",
+  "bazel-diff": {
+    "binaries": [
+      {
+        "kind": "file",
+        "url": "https://github.com/Tinder/bazel-diff/releases/download/v88.0.0/bazel-diff-rust-linux-amd64",
+        "sha256": "675284c5b0ce0c1a079d0ed2aaf7f551adafbd8231f803b7634bd55321aa2a9d",
+        "os": "linux",
+        "cpu": "x86_64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/Tinder/bazel-diff/releases/download/v88.0.0/bazel-diff-rust-linux-arm64",
+        "sha256": "c2a2aa638512b4ebe73f4d74760c71e531e325a74005e654832d0ba3e8ffb40b",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "file",
+        "url": "https://github.com/Tinder/bazel-diff/releases/download/v88.0.0/bazel-diff-rust-macos-arm64",
+        "sha256": "fe44ef260836bfa09ffa12eb69a3112e42a419f82190b14d72d2a89898a44986",
+        "os": "macos",
+        "cpu": "arm64"
+      }
+    ]
+  },
+  "cargo-about": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.0/cargo-about-0.9.0-aarch64-apple-darwin.tar.gz",
+        "file": "cargo-about-0.9.0-aarch64-apple-darwin/cargo-about",
+        "sha256": "4e1cfc5d58b733f6def1741fc888b435cdb2996da5c2c4547ed36cba191667f6",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.0/cargo-about-0.9.0-aarch64-unknown-linux-musl.tar.gz",
+        "file": "cargo-about-0.9.0-aarch64-unknown-linux-musl/cargo-about",
+        "sha256": "46b202700ea136066cdaca38180da9ab4e7d7534b3418546de858ae0aee4a1cb",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.0/cargo-about-0.9.0-x86_64-unknown-linux-musl.tar.gz",
+        "file": "cargo-about-0.9.0-x86_64-unknown-linux-musl/cargo-about",
+        "sha256": "7a1a1bfb3ae3b6feabe9e1d6147a6b34b85bd0339bfd8b0ec11b312dee10d99a",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  },
+  "cargo-deny": {
+    "binaries": [
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz",
+        "file": "cargo-deny-0.20.2-aarch64-apple-darwin/cargo-deny",
+        "sha256": "fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3",
+        "os": "macos",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-aarch64-unknown-linux-musl.tar.gz",
+        "file": "cargo-deny-0.20.2-aarch64-unknown-linux-musl/cargo-deny",
+        "sha256": "995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d",
+        "os": "linux",
+        "cpu": "arm64"
+      },
+      {
+        "kind": "archive",
+        "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz",
+        "file": "cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny",
+        "sha256": "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f",
+        "os": "linux",
+        "cpu": "x86_64"
+      }
+    ]
+  }
+}

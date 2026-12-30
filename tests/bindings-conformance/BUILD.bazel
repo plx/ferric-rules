@@ -1,0 +1,5 @@
+filegroup(
+    name = "corpus",
+    srcs = ["corpus.json"] + glob(["fixtures/*.clp"]),
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,7 @@
+# Segments extracted from the CLIPS test suite, and what `ferric check` is
+# expected to say about each.
+filegroup(
+    name = "test_suite_segments",
+    srcs = ["segment-check-expectations.json"] + glob(["test-suite-segments/**"]),
+    visibility = ["//tools/ferric-tools:__pkg__"],
+)

@@ -1,0 +1,20 @@
+load("@crates//ferric-rules-bench-gen:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "ferric_rust_binary", "ferric_rust_test")
+
+cargo_package()
+
+ferric_rust_binary(
+    name = "ferric-rules-bench-gen",
+    srcs = glob(["src/**/*.rs"]),
+    cargo = crate_data(),
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = [],
+    crate = ":ferric-rules-bench-gen",
+)

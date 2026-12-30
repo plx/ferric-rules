@@ -46,3 +46,7 @@ tests/harnesses/
 
 # Dependency policy evidence (generated)
 /dependency-policy-evidence/
+
+# Bazel
+/bazel-*
+/.bazelrc.user

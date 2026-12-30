@@ -1,0 +1,81 @@
+load("@crates//ferric-rules:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "ferric_rust_benches", "ferric_rust_library", "ferric_rust_test")
+
+cargo_package()
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "serde",
+    "tracing",
+]
+
+ferric_rust_library(
+    name = "ferric-rules",
+    cargo_features = _FEATURES,
+    aliases = aliases(),
+    cargo = crate_data(),
+    deps = all_crate_deps(normal = True),
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate = ":ferric-rules",
+)
+
+_TEST_DEPS = [":ferric-rules"] + all_crate_deps(
+    normal = True,
+    normal_dev = True,
+)
+
+ferric_rust_test(
+    name = "bench_workloads",
+    cargo_features = _FEATURES,
+    srcs = ["tests/bench_workloads.rs"] + glob([
+        "benches/support/*.rs",
+        "tests/bench_workloads/*.rs",
+    ]),
+    cargo = crate_data(),
+    crate_root = "tests/bench_workloads.rs",
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_test(
+    name = "compat_corpus",
+    # Replays the whole corpus three times: as is, through snapshots, and with
+    # the rules loaded late.
+    timeout = "long",
+    cargo_features = _FEATURES,
+    srcs = glob(["tests/compat_corpus/*.rs"]),
+    cargo = crate_data(),
+    crate_root = "tests/compat_corpus/main.rs",
+    data = [
+        "Cargo.toml",
+        "//tests/clips_compat:corpus",
+    ],
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_test(
+    name = "ferric_semantic_regressions",
+    cargo_features = _FEATURES,
+    srcs = ["tests/ferric_semantic_regressions.rs"],
+    cargo = crate_data(),
+    data = glob(["tests/fixtures/**"]),
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_benches(
+    name = "benches",
+    cargo_features = _FEATURES,
+    srcs = glob(["benches/*.rs"]),
+    cargo = crate_data(),
+    crate_features = ["serde"],
+    shared_srcs = glob([
+        "benches/query_bench/*.rs",
+        "benches/support/*.rs",
+    ]),
+    deps = _TEST_DEPS,
+)

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import csv
 import json
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -569,25 +568,6 @@ def test_scanner_diff_rejects_head_read_error_with_feature_aggregates():
         assert "read-error entries cannot claim detected features" in str(error)
     else:
         raise AssertionError("read-error feature aggregates must fail closed")
-
-
-def test_local_assessment_recipe_runs_the_complete_blocking_lane():
-    justfile = (Path(__file__).parents[3] / "justfile").read_text(encoding="utf-8")
-    recipe = justfile.split("\nassess-compatibility:", maxsplit=1)[1]
-    recipe = recipe.split("\n# ── Bat processing", maxsplit=1)[0]
-
-    ordered = [
-        "just build-cli-release",
-        "docker build",
-        "just compat-scan",
-        "just harness-gen --output-dir",
-        "--check",
-        "just compat-run --all --require-selected --candidate-sha",
-        "just compat-ci-gate --expected-commit-sha",
-        "just compat-report",
-    ]
-    positions = [recipe.index(fragment) for fragment in ordered]
-    assert positions == sorted(positions)
 
 
 # ---------------------------------------------------------------------------

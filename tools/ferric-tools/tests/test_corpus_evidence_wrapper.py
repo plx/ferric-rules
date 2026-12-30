@@ -2,13 +2,14 @@
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 
 import pytest
 
 from ferric_tools._paths import repo_root
-from ferric_tools.compat.corpus_summary import load_summary, unavailable_run, write_json
+from ferric_tools.compat.corpus_summary import MANIFEST, load_summary, unavailable_run, write_json
 
 
 @pytest.fixture
@@ -22,8 +23,26 @@ def wrapper(tmp_path):
         f'exec {shlex.quote(sys.executable)} "$@"\n'
     )
     uv.chmod(0o755)
-    root = repo_root()
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    root = tmp_path / "checkout"
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(repo_root() / "scripts/corpus-evidence.sh", root / "scripts")
+    corpus = (root / MANIFEST).parent
+    corpus.mkdir(parents=True)
+    (corpus / "one.clp").write_text("(defrule r =>)\n")
+    (corpus / "one.out").write_text("")
+    write_json(
+        root / MANIFEST, {"schema_version": 1, "cases": [{"path": "one.clp", "level": "basic"}]}
+    )
+
+    def git(*args):
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.invalid")
+        command = ["git", *identity, *args]
+        return subprocess.check_output(command, cwd=root, text=True).strip()
+
+    git("init", "--quiet")
+    git("add", ".")
+    git("commit", "--quiet", "--message", "corpus")
+    revision = git("rev-parse", "HEAD")
     output = tmp_path / "evidence"
     environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
 

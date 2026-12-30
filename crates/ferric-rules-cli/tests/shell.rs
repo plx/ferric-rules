@@ -1,12 +1,16 @@
 //! End-to-end shell behavior, including process streams and real fact files.
 
+mod program;
+
 use std::fmt::Write as _;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
+use program::ferric_program;
+
 fn invoke(args: &[&str], input: &str, directory: &std::path::Path) -> Output {
     invoke_with(
-        Command::new(env!("CARGO_BIN_EXE_ferric"))
+        Command::new(ferric_program())
             .args(args)
             .env_remove("HOME")
             // rustyline prompts on piped stdin when TERM is dumb, cons25 or
@@ -43,7 +47,7 @@ fn spawn_run(directory: &std::path::Path, source: &str) -> std::process::Child {
 /// Spawn `ferric` with `args` after writing `source` to `program.clp`.
 fn spawn_run_with(directory: &std::path::Path, source: &str, args: &[&str]) -> std::process::Child {
     std::fs::write(directory.join("program.clp"), source).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_ferric"))
+    Command::new(ferric_program())
         .args(args)
         .current_dir(directory)
         .stdin(Stdio::piped())
@@ -187,7 +191,7 @@ fn run_leaves_unread_stdin_for_the_next_reader() {
         Command::new("sh").args([
             "-c",
             "\"$0\" run noread.clp; cat",
-            env!("CARGO_BIN_EXE_ferric"),
+            ferric_program().to_str().unwrap(),
         ]),
         b"a\nb\n",
         directory.path(),
@@ -204,7 +208,7 @@ fn invalid_utf8_stdin_fails_neither_unread_runs_nor_reads() {
         "(defrule hello => (printout t \"ran\" crlf))",
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ferric"));
+    let mut command = Command::new(ferric_program());
     command.args(["run", "program.clp"]);
     let output = invoke_with(&mut command, b"\xff\xfe\n", directory.path());
     successful(&output);

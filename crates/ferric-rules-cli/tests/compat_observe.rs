@@ -1,11 +1,15 @@
 //! Black-box tests for the dedicated structured compatibility observation.
 
+mod program;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+use program::ferric_program;
 
 const FIXTURE_ID: &str = "tests/fixtures/compat-observation.clp";
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -32,14 +36,14 @@ const SOURCE: &str = r#"
 "#;
 
 fn run_ferric(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ferric"))
+    Command::new(ferric_program())
         .args(args)
         .output()
         .expect("execute ferric binary")
 }
 
 fn run_ferric_in(current_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ferric"))
+    Command::new(ferric_program())
         .current_dir(current_dir)
         .args(args)
         .output()

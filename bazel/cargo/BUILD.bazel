@@ -1,0 +1,11 @@
+load(":package.bzl", "CARGO_MEMBERS")
+
+# The manifests and the lockfile: what Cargo needs to resolve the workspace.
+filegroup(
+    name = "graph",
+    srcs = [
+        "//:Cargo.lock",
+        "//:Cargo.toml",
+    ] + [member + ":Cargo.toml" for member in CARGO_MEMBERS],
+    visibility = ["//tools/dependency-policy:__pkg__"],
+)

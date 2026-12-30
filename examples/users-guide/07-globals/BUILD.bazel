@@ -1,0 +1,8 @@
+load("@crates//users-guide-07-globals:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("//bazel/rust:example.bzl", "users_guide_example")
+
+users_guide_example(
+    aliases = aliases(),
+    cargo = crate_data(),
+    deps = all_crate_deps(normal = True),
+)
