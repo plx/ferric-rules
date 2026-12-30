@@ -359,6 +359,13 @@ c_asan_ubsan_test(
 )
 
 c_asan_ubsan_test(
+    name = "canary_overflow",
+    srcs = ["tests/c/canary_overflow.c"],
+    conlyopts = _C_OPTS,
+    tags = ["manual"],
+)
+
+c_asan_ubsan_test(
     name = "canary_use_after_free",
     srcs = ["tests/c/canary_use_after_free.c"],
     conlyopts = _C_OPTS,
@@ -409,6 +416,7 @@ c_tsan_test(
     )
     for canary, report in [
         ("canary_leak", "LeakSanitizer: detected memory leaks"),
+        ("canary_overflow", "runtime error: signed integer overflow"),
         ("canary_race", "ThreadSanitizer: data race"),
         ("canary_rust_use_after_free", "AddressSanitizer: heap-use-after-free"),
         ("canary_use_after_free", "AddressSanitizer: heap-use-after-free"),
