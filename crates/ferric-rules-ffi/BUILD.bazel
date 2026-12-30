@@ -6,7 +6,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/cargo:package.bzl", "cargo_package")
 load("//bazel/cc:header_compile_test.bzl", "header_compile_test")
 load("//bazel/rust:defs.bzl", "BARE", "ferric_rust_benches", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_static_library", "ferric_rust_test", "variant_aliases", "variant_deps")
-load("//bazel/rust:profiles.bzl", "release_cc_library", "release_files")
+load("//bazel/rust:profiles.bzl", "release_files", "shipped_cc_library", "shipped_files")
 load("//bazel/sanitizers:defs.bzl", "c_asan_ubsan_test", "c_tsan_test", "rust_asan_cc_library", "rust_tsan_cc_library")
 
 cargo_package()
@@ -212,11 +212,18 @@ ferric_rust_static_library(
     deps = _DEPS,
 )
 
-# As shipped. `manual` keeps fat LTO out of `bazel build //...`.
+# To install. `manual` keeps fat LTO out of `bazel build //...`.
 release_files(
     name = "ferric_rules_ffi_static_release",
     srcs = [":ferric_rules_ffi_static"],
     tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+# To test.
+shipped_files(
+    name = "ferric_rules_ffi_static_shipped",
+    srcs = [":ferric_rules_ffi_static"],
     visibility = ["//visibility:public"],
 )
 
@@ -242,8 +249,8 @@ ferric_rust_static_library(
     deps = _DEPS,
 )
 
-release_cc_library(
-    name = "ferric_rules_ffi_static_panic_injection_release",
+shipped_cc_library(
+    name = "ferric_rules_ffi_static_panic_injection_shipped",
     deps = [":ferric_rules_ffi_static_panic_injection"],
 )
 
@@ -332,7 +339,7 @@ c_tsan_test(
     )
     for profile in [
         "",
-        "_release",
+        "_shipped",
     ]
 ]
 

@@ -4,7 +4,7 @@ load("@crates//ferric-rules-napi:data.bzl", "aliases", "all_crate_deps", "crate_
 load("//bazel/cargo:package.bzl", "cargo_package")
 load("//bazel/node:defs.bzl", "npm_lock_test")
 load("//bazel/rust:defs.bzl", "ferric_rust_build_script", "ferric_rust_library", "ferric_rust_shared_library", "ferric_rust_test")
-load("//bazel/rust:profiles.bzl", "opt_files", "release_files")
+load("//bazel/rust:profiles.bzl", "opt_files", "shipped_files")
 
 cargo_package()
 
@@ -76,8 +76,8 @@ copy_file(
 )
 
 # What the package ships.
-release_files(
-    name = "release_addon",
+shipped_files(
+    name = "shipped_addon",
     srcs = [":cdylib"],
     visibility = ["//packages/ferric:__pkg__"],
 )

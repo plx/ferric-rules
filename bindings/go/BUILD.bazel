@@ -43,12 +43,12 @@ golangci_lint_test(
     srcs = [":module_srcs"],
 )
 
-# As a user of the module builds it, against the release library.
+# As a user of the module builds it, against the library that they install.
 go_command_test(
     name = "go_command_test",
     size = "small",
     timeout = "moderate",
     srcs = [":module_srcs"],
-    library = "//crates/ferric-rules-ffi:ferric_rules_ffi_static_release",
+    library = "//crates/ferric-rules-ffi:ferric_rules_ffi_static_shipped",
     library_path = "internal/ffi/lib/libferric_rules_ffi.a",
 )

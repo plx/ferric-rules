@@ -1,4 +1,3 @@
-load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//bazel/compat:defs.bzl", "assessed_program", "corpus_evidence", "corpus_goldens", "examples_evidence", "examples_plan")
 
@@ -6,28 +5,12 @@ package(default_visibility = ["//visibility:public"])
 
 # ── What the gate assesses ──────────────────────────────────────────────────
 
-# `optimized` is the build that other tests of the optimized engine use as well.
-# `release` is exactly what ships: link-time optimization, no optional feature.
-# Main passes `--//tests/compat:profile=release`; to assess that in pull requests
-# too, change the default.
-string_flag(
-    name = "profile",
-    build_setting_default = "optimized",
-    values = [
-        "optimized",
-        "release",
-    ],
-)
-
-config_setting(
-    name = "release",
-    flag_values = {":profile": "release"},
-)
-
+# The released program has no optional feature. The fast one is the build that
+# other tests of the optimized engine use as well.
 assessed_program(
     name = "ferric",
     program = select({
-        ":release": "//crates/ferric-rules-cli:ferric_bare",
+        "//bazel/rust:shipped_release": "//crates/ferric-rules-cli:ferric_bare",
         "//conditions:default": "//crates/ferric-rules-cli:ferric",
     }),
 )

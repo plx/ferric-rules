@@ -25,7 +25,7 @@ static_xcframework(
         "//:THIRD_PARTY_NOTICES.md",
     ],
     path = "Artifacts/CFerric.xcframework",
-    # Three release builds of the engine, so only for those who ask.
+    # Three builds of the engine, so only for those who ask.
     tags = ["manual"],
 )
 
@@ -50,6 +50,10 @@ label_flag(
 sh_binary(
     name = "stage",
     srcs = ["stage.sh"],
+    args = select({
+        "//bazel/rust:shipped_release": ["release"],
+        "//conditions:default": ["unoptimized"],
+    }),
     data = [":built_artifacts"],
     tags = ["manual"],
 )

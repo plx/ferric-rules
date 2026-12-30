@@ -11,21 +11,19 @@ load("//docker/clips-reference:defs.bzl", "ClipsRuntimeInfo")
 
 # ── The assessed program ────────────────────────────────────────────────────
 
-_PROFILE = str(Label("//tests/compat:profile"))
-_PROFILE_SETTINGS = {
-    "optimized": OPTIMIZED_SETTINGS,
+_SHIPPED = str(Label("//bazel/rust:shipped"))
+_SHIPPED_SETTINGS = {
+    "fast": OPTIMIZED_SETTINGS,
     "release": RELEASE_SETTINGS,
 }
 
-def _assessed_profile_impl(settings, _attr):
-    # The flag has done its work here; without it, the program shares its
-    # configuration with every other user of the profile.
-    return dict(settings) | _PROFILE_SETTINGS[settings[_PROFILE]] | {_PROFILE: "optimized"}
+def _shipped_impl(settings, _attr):
+    return {setting: settings[setting] for setting in RELEASE_SETTINGS} | _SHIPPED_SETTINGS[settings[_SHIPPED]]
 
-_assessed_profile = transition(
-    implementation = _assessed_profile_impl,
-    inputs = [_PROFILE] + RELEASE_SETTINGS.keys(),
-    outputs = [_PROFILE] + RELEASE_SETTINGS.keys(),
+_shipped = transition(
+    implementation = _shipped_impl,
+    inputs = [_SHIPPED] + RELEASE_SETTINGS.keys(),
+    outputs = RELEASE_SETTINGS.keys(),
 )
 
 def _assessed_program_impl(ctx):
@@ -35,9 +33,9 @@ def _assessed_program_impl(ctx):
 
 assessed_program = rule(
     implementation = _assessed_program_impl,
-    doc = "The Ferric program that the gate assesses, built with the profile that //tests/compat:profile names.",
+    doc = "The Ferric program that the gate assesses, built as //bazel/rust:shipped says.",
     attrs = {
-        "program": attr.label(cfg = _assessed_profile, executable = True, mandatory = True),
+        "program": attr.label(cfg = _shipped, executable = True, mandatory = True),
     },
     executable = True,
 )

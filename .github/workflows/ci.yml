@@ -160,8 +160,10 @@ jobs:
       # ── For the other jobs ─────────────────────────────────────────────────
       - name: Stage the Swift package's native libraries
         if: steps.select.outputs.requires-macos == 'true'
+        env:
+          SHIPPED: ${{ steps.base.outputs.sha == '' && '--config=shipped' || '' }}
         run: |
-          bazel run --config=lint //bindings/swift:stage
+          bazel run --config=lint ${SHIPPED:+"$SHIPPED"} //bindings/swift:stage
           tar -czf "$RUNNER_TEMP/swift-artifacts.tar.gz" bindings/swift/Artifacts
       - uses: actions/upload-artifact@v6
         if: steps.select.outputs.requires-macos == 'true'
@@ -199,11 +201,11 @@ jobs:
             ${{ runner.temp }}/compat/report
             ${{ runner.temp }}/compat/head
 
-      # Pull requests assess the optimized engine that their other tests use.
-      # This is the program that ships: link-time optimization, no snapshots.
-      - name: Assess the release build
-        if: ${{ !cancelled() && steps.select.outputs.mode == 'all' && steps.base.outputs.sha == '' }}
-        run: bazel test --//tests/compat:profile=release //tests/compat:gate_test
+      # Pull requests test fast builds of what ships; see //bazel/rust:shipped.
+      # Only what depends on that flag runs here again.
+      - name: Test exactly what ships
+        if: ${{ !cancelled() && steps.base.outputs.sha == '' }}
+        run: bazel test --config=lint --config=shipped --target_pattern_file="$RUNNER_TEMP/targets"
       - name: Test the release builds of the Python and Go bindings
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
         run: |

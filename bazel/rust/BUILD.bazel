@@ -1,0 +1,25 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+
+# How to build what the tests of shipped artifacts test: the `*_shipped` targets,
+# the libraries of the Swift package, and the program that the compatibility gate
+# assesses.
+#
+# `release` is exactly what ships: Cargo's release profile, with fat LTO. `fast`
+# runs the same tests on builds that compile in a fraction of the time. CI tests
+# `fast` everywhere and `release` (--config=shipped) on main; to test `release` in
+# pull requests too, change the default.
+string_flag(
+    name = "shipped",
+    build_setting_default = "fast",
+    values = [
+        "fast",
+        "release",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "shipped_release",
+    flag_values = {":shipped": "release"},
+    visibility = ["//visibility:public"],
+)

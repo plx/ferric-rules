@@ -164,12 +164,12 @@ _PACKAGE_ARTIFACT_SOURCES = [
 js_test(
     name = "package_artifact_test",
     size = "medium",
-    args = ["$(rootpath //crates/ferric-rules-napi:release_addon)"],
+    args = ["$(rootpath //crates/ferric-rules-napi:shipped_addon)"],
     data = [
         ":facade",
         ":node_modules/@types/node",
         ":node_modules/typescript",
-        "//crates/ferric-rules-napi:release_addon",
+        "//crates/ferric-rules-napi:shipped_addon",
         "//scripts:node_package_artifact",
     ] + _PACKAGE_ARTIFACT_SOURCES,
     entry_point = "//scripts:node_package_artifact",

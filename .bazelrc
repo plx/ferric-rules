@@ -36,6 +36,9 @@ common:release --@rules_rust//rust/settings:lto=fat
 common:release --@rules_rust//rust/settings:codegen_units=1
 common:release --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
 
+# Tests exactly what ships, which takes longer; see //bazel/rust:shipped.
+common:shipped --//bazel/rust:shipped=release
+
 # ── Go ───────────────────────────────────────────────────────────────────────
 # Go code here is only built to be tested. This is a flag and not an attribute of
 # go_test, whose transition would build the C++ toolchain's runtimes once more.
@@ -54,6 +57,8 @@ common:ci --color=yes
 common:ci --curses=no
 common:ci --show_progress_rate_limit=30
 common:ci --test_summary=short_uncached
+# Thousands of links for tests whose results come from the cache.
+common:ci --nobuild_runfile_links
 # bazel-diff also selects targets for other platforms.
 common:ci --skip_incompatible_explicit_targets
 # CI caches downloads, not the several times larger unpacked repositories.

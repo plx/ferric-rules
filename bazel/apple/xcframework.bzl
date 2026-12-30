@@ -18,13 +18,21 @@ _SLICES = {
 _ENABLED = "//bazel/apple:slices"
 _ARCHIVE_ONLY = "//bazel/apple:archive_only"
 _PLATFORMS = "//command_line_option:platforms"
+_SHIPPED = "//bazel/rust:shipped"
 
 def _slices_transition_impl(settings, _attr):
     unknown = [name for name in settings[_ENABLED] if name not in _SLICES]
     if unknown:
         fail("unknown XCFramework slices {}; choose from {}".format(unknown, sorted(_SLICES)))
+    if settings[_SHIPPED] == "release":
+        profile = RELEASE_SETTINGS
+    else:
+        # Without optimization: no other target would share an optimized build.
+        profile = {setting: settings[setting] for setting in RELEASE_SETTINGS} | {
+            "//command_line_option:compilation_mode": "fastbuild",
+        }
     return {
-        name: RELEASE_SETTINGS | {
+        name: profile | {
             _ARCHIVE_ONLY: True,
             _PLATFORMS: [str(Label("@rules_rs//rs/platforms:" + _SLICES[name].triple))],
         }
@@ -33,7 +41,7 @@ def _slices_transition_impl(settings, _attr):
 
 _slices_transition = transition(
     implementation = _slices_transition_impl,
-    inputs = [_ENABLED],
+    inputs = [_ENABLED, _SHIPPED] + RELEASE_SETTINGS.keys(),
     outputs = RELEASE_SETTINGS.keys() + [_ARCHIVE_ONLY, _PLATFORMS],
 )
 
@@ -119,7 +127,7 @@ static_xcframework = rule(
         ),
         "library": attr.label(
             cfg = _slices_transition,
-            doc = "A Rust static library, built once for each slice in Cargo's `ffi-release` profile.",
+            doc = "A Rust static library, built once for each slice, as //bazel/rust:shipped says.",
             mandatory = True,
         ),
         "notices": attr.label_list(

@@ -8,6 +8,8 @@ line says:
 * `release_*` is Cargo's `release` profile: fat LTO, one codegen unit, no
   symbols. For what is shipped or measured. It is `ffi-release` too: Bazel never
   sets `panic = "abort"`.
+* `shipped_*` is one of the two, as the flag //bazel/rust:shipped says. For tests
+  of what is shipped.
 
 `--config=release` in .bazelrc applies the same settings to a whole command.
 """
@@ -46,3 +48,26 @@ opt_cc_library, _opt_cc_library = _opt(cc_library).build()
 opt_rust_test, _opt_rust = _opt(rust_test).build()
 release_files, _release_files = _release(native.filegroup).build()
 release_cc_library, _release_cc_library = _release(cc_library).build()
+
+def _shipped(name, fast, release, tags = [], visibility = None, **kwargs):
+    # `manual`, because `//...` would build both.
+    manual = tags + ["manual"]
+    fast(name = name + "_fast", tags = manual, visibility = ["//visibility:private"], **kwargs)
+    release(name = name + "_release", tags = manual, visibility = ["//visibility:private"], **kwargs)
+    native.alias(
+        name = name,
+        actual = select({
+            "//bazel/rust:shipped_release": name + "_release",
+            "//conditions:default": name + "_fast",
+        }),
+        tags = tags,
+        visibility = visibility,
+    )
+
+def shipped_files(name, **kwargs):
+    """A filegroup whose `srcs` are built as //bazel/rust:shipped says."""
+    _shipped(name, opt_files, release_files, **kwargs)
+
+def shipped_cc_library(name, **kwargs):
+    """A cc_library whose `deps` are built as //bazel/rust:shipped says."""
+    _shipped(name, opt_cc_library, release_cc_library, **kwargs)

@@ -138,7 +138,7 @@ install-go-lib:
 
 # Build and place bindings/swift/Artifacts, which SwiftPM and Xcode use
 install-swift-libs *flags:
-    bazel run {{flags}} //bindings/swift:stage
+    bazel run --config=shipped {{flags}} //bindings/swift:stage
 
 # ── Site ─────────────────────────────────────────────────────────────────────
 

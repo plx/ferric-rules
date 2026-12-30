@@ -12,7 +12,7 @@ ignores. Install [Bazelisk](https://github.com/bazelbuild/bazelisk) and run this
 from the repository root, on a Mac or on Linux:
 
 ```sh
-bazel run //bindings/swift:stage
+bazel run --config=shipped //bindings/swift:stage
 ```
 
 It builds the three static libraries with `serde` and the optimizations of the
@@ -20,7 +20,7 @@ It builds the three static libraries with `serde` and the optimizations of the
 Xcode nor an installed Rust toolchain. If iOS is unnecessary, this is faster:
 
 ```sh
-bazel run --//bazel/apple:slices=macos-arm64 //bindings/swift:stage
+bazel run --config=shipped --//bazel/apple:slices=macos-arm64 //bindings/swift:stage
 ```
 
 So far the Bazel targets have run on Linux only. Until CI has run them on macOS,
