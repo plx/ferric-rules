@@ -218,32 +218,43 @@ From a repository checkout:
 
 ```sh
 cd crates/ferric-rules-python
-uv sync --locked
-uv run --locked maturin develop --locked --release
-uv run --locked pytest tests/ -v
+uv sync --locked --no-install-project
+uv run --no-sync maturin develop --locked --release
+uv run --no-sync pytest tests/ -v
 ```
 
-`uv run --locked maturin sdist`, run in the same directory, writes an sdist
+Without those options, uv builds the project itself and replaces the module that
+Maturin installed.
+
+`uv run --no-sync maturin sdist`, run in the same directory, writes an sdist
 (`ferric-<version>.tar.gz`) to the workspace's `target/wheels/`. Installing it
 with `pip install` builds the extension with the requirements above. The sdist
 carries the workspace `Cargo.lock`; its build drops the entries the binding does
 not use and keeps the locked versions of the rest.
 
-To check installation independently of the development environment, run from
-the repository root:
+CI uses Bazel, which needs neither a Python nor a Rust installation:
 
 ```sh
-scripts/python-consumer-smoke.sh
+bazel test //crates/ferric-rules-python/...
 ```
 
-The script installs the locked Maturin dependency into a temporary environment,
-leaving the development `.venv` untouched, and builds one release `cp312-abi3`
-wheel for the host. It then builds an sdist and a second wheel from that sdist
-alone. It installs each wheel into its own fresh virtual environment outside the
-checkout and runs Python in isolated mode. Each consumer verifies its import
-location, rule execution, facts, output, and snapshot restoration. An optional interpreter
-path selects the Python used for both the build and consumer:
-`scripts/python-consumer-smoke.sh /path/to/python3.15`.
+This compiles the extension once and runs the test suite on every supported
+CPython, and again with the `testing` feature, which lets tests observe when an
+engine is destroyed. A single interpreter is a target of its own, such as
+`//crates/ferric-rules-python:bindings_py3.15_test`.
+
+The same command checks installation. It builds one `cp312-abi3` wheel for the
+host with Maturin, then an sdist and a second wheel from that sdist alone, for
+which it needs the machine's C compiler as linker. It installs each wheel into a
+fresh virtual environment of every supported CPython and runs Python in isolated
+mode. Each consumer verifies its import location, rule execution, facts, output,
+and snapshot restoration. To run only these checks, or to build the packages with
+optimization:
+
+```sh
+bazel test //crates/ferric-rules-python:consumer_tests
+bazel build -c opt //crates/ferric-rules-python:maturin_dist
+```
 
 ## License
 
