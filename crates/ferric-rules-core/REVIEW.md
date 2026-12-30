@@ -274,10 +274,10 @@ regressions, and they rarely show up in a small test.
   (`end_patterns`, `enter_pattern`). Every memory must hold it before the first
   node is entered.
 - **Per-fact or per-token loops.** Check new loops against
-  `crates/ferric-rules/tests/scaling_tests.rs`. Those tests are `#[ignore]`, but
-  the `scaling.yml` workflow runs `just scaling-check` on PRs to `main` that
-  touch `crates/**`, so do not ask for local output there. A stacked PR gets no
-  CI, so ask for its output.
+  `crates/ferric-rules/tests/scaling_tests.rs`. Those tests are `#[ignore]` for
+  Cargo, but CI runs them on PRs to `main` that affect the engine, so do not ask for
+  local output there. A stacked PR gets no CI, so ask for the output of
+  `just scaling-check`.
 - **Proof obligations.** If the PR changes a function that a Verus model cites
   or a Kani harness exercises, the root file's formal-verification rules apply.
   Run `grep -n '<file>.rs' verification/verus/*.rs` to find the models.

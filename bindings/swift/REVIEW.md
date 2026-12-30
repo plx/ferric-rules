@@ -52,8 +52,8 @@ the native contract it relies on.
   libraries and runs SwiftPM.
 - **A new macOS test** takes `SWIFTPM_TEST_ATTRS`. Without the `requires-macos` tag
   and `target_compatible_with`, it fails on Linux or never runs on a Mac. Any other
-  target for macOS only that is not `manual` needs the tag too: naming it on Linux
-  is an error, so whatever selects targets there has to leave it out.
+  target for macOS only that is not `manual` needs the tag too: `ci.yml` starts its
+  macOS job only when a selected target has it.
 
 - **Concurrency checking.** The package stays in Swift 6 language mode:
   `swift-tools-version: 6.0`, `swiftLanguageModes: [.v6]`, and no per-target

@@ -14,9 +14,9 @@ path:
   `crates/ferric-rules-ffi/` and `crates/ferric-rules-ffi-macros/`;
 - the bindings: `crates/ferric-rules-napi/`, `packages/ferric/`,
   `crates/ferric-rules-python/`, `bindings/go/` and `bindings/swift/`;
-- the tooling: `tools/ferric-tools/`, `docker/clips-reference/` and
-  `verification/`;
-- infrastructure: `.github/`, `scripts/`, `site/` and `docs/`.
+- the tooling: `tools/` (CI's target selection and the dependency checks),
+  `tools/ferric-tools/`, `docker/clips-reference/` and `verification/`;
+- infrastructure: `bazel/`, `.github/`, `scripts/`, `site/` and `docs/`.
 
 Directories named `tests`, `examples`, `fixtures` and similar cannot carry their
 own `REVIEW.md`. Their rules are in the "Paths without their own REVIEW.md"
@@ -41,9 +41,9 @@ Reserve **Important** for findings that would cause one of these:
   the snapshot format.
 - **A complexity-class regression** (for example O(N) to O(N²)) on a path that
   scales with facts, tokens, rules or source size.
-- **A weakened gate:** a CI job, script, compatibility gate, scaling test,
-  benchmark oracle or proof harness that can now pass when it should fail, or
-  that silently skips.
+- **A weakened gate:** a CI job, test target, script, compatibility gate, scaling
+  test, benchmark oracle or proof harness that can now pass when it should fail,
+  or that silently skips.
 - **A security problem** in workflows, scripts or the CLIPS reference sandbox.
 
 The following repository rules from `AGENTS.md` are also **Important**:
@@ -90,41 +90,48 @@ code) over style.
 - **"Nondeterministic order" claims** must show the order reaching observable
   behaviour without being re-sorted by an explicit chronology key.
 - **"CI would catch this" / "CI doesn't cover this"** must be checked against
-  the workflow's triggers and the commands it runs. Apart from `site-check.yml`,
-  which runs on any PR touching `site/**`, workflows trigger only for PRs
-  targeting `main`, so a stacked PR gets no other CI. `ci.yml` skips site-only
-  changes, and `swift.yml` and `scaling.yml` are path-filtered.
+  the targets of `bazel test //...`, which leave out the ones tagged `manual` and
+  the ones for another platform. Every PR to `main` runs the targets that it can
+  affect, whatever it touches; `main` and the weekly run cover all of them. A
+  stacked PR targets another branch and gets no CI.
 
 ## Do not report
 
 ### Mechanically enforced by CI
 
-- Formatting: `cargo fmt`, ruff format for `tools/ferric-tools`, and prettier in
+- Formatting: rustfmt, ruff format for `tools/ferric-tools`, and prettier in
   `site/`.
-- Lints: clippy with `-D warnings` across all targets (the workspace denies
+- Lints: clippy with `-D warnings` on every Rust target (the workspace denies
   `clippy::all` and warns on `clippy::pedantic`, so pedantic findings are errors
-  too, also with `--features tracing`), ruff check for `tools/ferric-tools`,
-  golangci-lint for `bindings/go`, `tsc --strict` for `packages/ferric`, and
-  cspell, `astro check` and `tsgo` for `site/`.
-- Tests: `cargo test --workspace` (plus the FFI crate with `serde`), the Python
-  binding tests on CPython 3.12–3.15, Node package tests, `go test -race`, the
-  FFI ASan/UBSan, TSan, panic-containment and Go ASan harnesses, the
-  cross-binding conformance suite, the `tools/ferric-tools` pytest suite, and
-  the Swift package tests (`swift.yml`, path-filtered).
+  too), also without optional features and, for the engine and C ABI crates, with
+  `tracing`; ruff check for `tools/ferric-tools`, golangci-lint for `bindings/go`,
+  `tsc --strict` for `packages/ferric`, and cspell, `astro check` and `tsgo` for
+  `site/`. Rustdoc warnings are errors.
+- Tests: the Rust tests, including the scaling tests, the Python binding tests on
+  CPython 3.12–3.15, Node package tests, Go tests with the race detector, the C
+  programs under ASan/UBSan and TSan, panic containment, the Go tests under ASan,
+  the cross-binding conformance suite, the `tools/ferric-tools` pytest suite, and
+  the Swift package tests on macOS.
 - MSRV `cargo check` (Rust 1.75 for the workspace, 1.83 for the Python crate).
 - The users-guide example runs, and the snippet sync for `docs/users-guide.md`
   and the site's getting-started and landing pages.
 - `ferric.h` and its Go copy matching the generated header.
+- The Verus proofs, but not whether they still describe the code.
 - `THIRD_PARTY_NOTICES.md` freshness, cargo-deny (advisories, bans, licenses,
   sources), npm audit and pip-audit.
 
+Nothing lints Python outside `tools/ferric-tools`, shell scripts or Starlark. The
+`tracing` feature of the CLI, and `crates/ferric-rules/examples/`, are not linted
+either.
+
 Report a CI-enforced issue only if CI cannot see it: for example code behind a
-feature CI does not enable, or a workflow trigger that skips the job.
+feature that no target enables, or a test that no target runs (see
+[Tests that Bazel does not run](#tests-that-bazel-does-not-run)).
 
 ### Generated or vendored content
 
-- Lockfiles (`Cargo.lock`, `uv.lock`, `package-lock.json`) line by line.
-  Dependency policy issues still count.
+- Lockfiles (`Cargo.lock`, `MODULE.bazel.lock`, `uv.lock`, `package-lock.json`,
+  `pnpm-lock.yaml`) line by line. Dependency policy issues still count.
 - `THIRD_PARTY_NOTICES.md` and `licenses/`.
 - The text of `ferric.h` and `bindings/go/internal/ffi/lib/ferric.h`. Review the
   ABI change in the Rust source instead.
@@ -218,7 +225,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
 - **Retired numbers.** Removed snapshot codec and format numbers are rejected
   and never reused.
 - **Benchmarks and tests.**
-  - The scaling tests are `#[ignore]` and run only through `just scaling-check`.
+  - The scaling tests are `#[ignore]`, because they need an optimized engine.
+    `//crates/ferric-rules:scaling_tests` runs them.
   - Corpus `gap` cases are active characterizations, not skipped tests.
   - `benches/support` allows `dead_code`, and `ferric-rules-bench-gen`
     duplicates the bench generators.
@@ -290,27 +298,20 @@ feature CI does not enable, or a workflow trigger that skips the job.
 
 - **CI scope.**
   - GitHub Actions are pinned to major tags or moving refs
-    (`dtolnay/rust-toolchain@stable`, `taiki-e/install-action@just`), not SHAs.
+    (`dtolnay/rust-toolchain@stable`), not SHAs.
   - CI is deliberately small:
+    - `ci.yml` does everything in one Linux job, so that all checks share one build
+      of the engine, and starts a macOS job only for the Swift package;
     - `benchmarks.yml` (bench smoke, thresholds and the CLIPS comparative
       benchmarks) runs weekly or on dispatch;
     - `perf-compare.yml` is manual;
-    - MSRV jobs only run `cargo check` against the committed lockfile;
-    - site-only PRs skip `ci.yml`.
-  - In `ci.yml` and `scaling.yml`, `rust-cache` saves only on `main`
-    (`save-if`).
-  - A Dependency Policy failure on an unrelated PR usually means a newly
-    published advisory.
-- **Compatibility workflows.**
-  - In `compat-compare.yml`:
-    - the base checkout is assessed with head tooling;
-    - base corpus verification uses `--allow-unverified` and only warns;
-    - the scanner-only diff is non-blocking;
-    - the `if: always()` finalize steps use `|| true` fallbacks while still
-      failing on finalize errors.
-  - `continue-on-error` on the report download in `pr-assessment.yml` is
-    deliberate.
-  - The Docker build retry loop is deliberate.
+    - PRs test faster builds of what ships, and `main` the release builds
+      (`--config=shipped`);
+    - the MSRV tests only run `cargo check` against the committed lockfile.
+  - A new advisory does not fail a PR that leaves the locked dependencies alone
+    (`continue-on-error` on that step). `dependency-policy.yml` reports it.
+  - In `ci.yml`, the scanner-only comparison never blocks, and `|| true` follows
+    only commands that write a summary or measure something.
 - **Best-effort steps.** `|| true` on `/usr/bin/time` in `bench-compare.sh` and
   on the comment lookup in `compose-pr-comment.sh`, plus the `--limit` caps in
   the issue-listing scripts.
@@ -322,8 +323,8 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - Generated verifier firings are filtered out by `origin == "fixture"`.
   - `ferric-oracle/empty-output-state.clp` deliberately has no committed
     harness.
-  - The bindings-conformance runner leaves Swift out off macOS and says so; the
-    Swift job in `swift.yml` runs it with Rust.
+  - Bazel skips `conformance_swift_test` off macOS; the macOS job of `ci.yml` runs
+    it.
   - Host `halt()` differs per binding, as recorded in
     `tests/bindings-conformance/README.md`.
   - Go's zero run limit and Node's 53-bit counts are recorded deviations.
@@ -331,7 +332,7 @@ feature CI does not enable, or a workflow trigger that skips the job.
   TypeScript 7), Playwright running against `vite preview`, `compressHTML`, and
   the documented `svgo` override.
 - **Formal verification.**
-  - Kani and Verus are not run in CI.
+  - Kani is not run in CI.
   - Citation line drift from unrelated edits is at most a Nit, and only when the
     PR edits the cited function.
   - Refinement harnesses copy their model on purpose.
@@ -363,9 +364,14 @@ feature CI does not enable, or a workflow trigger that skips the job.
     must not switch to `panic = "abort"`.
   - The release profile keeps `lto = true` and `codegen-units = 1`, because
     benchmark comparability depends on it.
+  - Bazel does not read `[profile.*]`. The release profile is repeated in
+    `bazel/rust/profiles.bzl` and in the `release` configuration of `.bazelrc`, and
+    nothing compares the three.
 - **Dependencies and licenses.**
   - `Cargo.lock` changes come with `THIRD_PARTY_NOTICES.md` regenerated by
-    `just license-notices`, not edited by hand.
+    `just update-generated`, not edited by hand.
+  - A changed lockfile also changes `MODULE.bazel.lock`, which Bazel rewrites by
+    itself. CI rejects a stale one.
   - Resolution stays MSRV-aware, using the commands in `README.md`.
   - The `allow` list in `deny.toml` and the `accepted` list in `about.toml` stay
     identical. A copyleft license is only ever a crate-scoped exception, never a
@@ -375,17 +381,17 @@ feature CI does not enable, or a workflow trigger that skips the job.
     also need a removal condition.
 - **Moved, renamed or deleted files.** Nothing checks links to repository files:
   the `github.com/plx/ferric-rules/(blob|tree)/main/...` links in `site/src/`,
-  the relative links in `docs/` and READMEs, or `#anchor` links.
-  `site-check.yml` runs only for `site/**` changes, and it never fetches
-  external links anyway. When a PR moves, renames or deletes a file, grep for
-  links to it.
+  the relative links in `docs/` and READMEs, or `#anchor` links. The tests of the
+  site never fetch external links. When a PR moves, renames or deletes a file, grep
+  for links to it.
 - **Line endings.** A corpus file that contains literal CR bytes needs its own
   `-text` line in `.gitattributes`. Do not weaken
   `tests/clips_compat/corpus/** text eol=lf`.
 - **Formal verification.** Kani harnesses live inside the crates
   (`src/**/kani_proofs.rs` and `src/**/kani_refinement.rs` in core, runtime,
-  parser and FFI), and Verus models in `verification/verus/`. Neither runs in
-  CI, so review is the only gate.
+  parser and FFI), and Verus models in `verification/verus/`. CI checks that the
+  Verus models are proved, but not that they match the code, and it never runs Kani.
+  For both, review is the only gate.
   - **Stale proofs.** A production change to a function that a Verus model
     cites, or that a Kani harness exercises, must update the model or harness in
     the same PR, along with the bounds, gaps and counts in its header and in the
@@ -411,7 +417,77 @@ feature CI does not enable, or a workflow trigger that skips the job.
     configuration, test locations). It must not tell agents to add broad
     `#[allow]`s or to write plan documents in the repository.
 
+## Tests that Bazel does not run
+
+`bazel test //...` runs targets, not files. A test that no target runs goes
+unnoticed, also in CI, which makes it **Important** in the PR that adds it.
+
+The build itself reports these, so they are not findings:
+
+- a `_test.go` file that no `go_test` lists, a `.test.ts` file of `packages/ferric`
+  outside the directories of `_SUITES`, and a `tools/ferric-tools/tests/test_*.py`
+  without a `ferric_pytest`;
+- a crate that `Cargo.toml` names as a member and that has no `BUILD.bazel` or is not
+  in `CARGO_MEMBERS`, and a Cargo feature that code uses but `_FEATURES` leaves out;
+- a binding without a conformance test.
+
+Globs find new files in `src/` and `benches/` of a crate, in
+`crates/ferric-rules-runtime/tests/*.rs`, `crates/ferric-rules-cli/tests/*.rs`,
+`crates/ferric-rules-python/tests/test_*.py` and `site/tests/`.
+
+Nothing reports the rest:
+
+- **Files listed by name.** Every test in `crates/ferric-rules/tests/`,
+  `crates/ferric-rules-ffi/tests/c/`, `tools/ci/` and `docker/clips-reference/` is
+  named in the `BUILD.bazel` there. So is every test that is a directory
+  (`tests/NAME/main.rs`), in all crates.
+- **First of its kind.** A new crate needs its `unit_tests`, and a crate without
+  integration tests, such as `ferric-rules-core`, has no target for its first file
+  in `tests/`. The same goes for `examples/` in a crate. A new folder in
+  `examples/users-guide/` needs a `BUILD.bazel`; `Cargo.toml` names these members by
+  a glob, so nothing misses it.
+- **Features.** A Rust test is built with the features that `cargo test --workspace`
+  turns on, which include `serde`. Code behind `tracing` or `testing` is left out
+  without a word, even a whole file with `#![cfg(feature = "...")]`. It needs a
+  target like `tracing_smoke` or `unit_tests_tracing` in the runtime crate.
+- **`#[ignore]`.** Such a test runs only if its target passes `--include-ignored`.
+- **`manual`.** The tag hides a target from `//...`, from the selection for PRs and
+  from the lints. A test may have it only when another target or a workflow runs it,
+  or when it needs something that no runner has.
+- **`target_compatible_with`.** Bazel skips a target for another platform. CI has
+  x86-64 Linux, and a Mac on which it runs only the Swift package and its
+  conformance test.
+- **Undeclared inputs.** A test that skips itself when a file is missing, or that
+  loops over a directory, sees only the files in its `data`. These are links into the
+  checkout, so a test that calls `Path.resolve()` or `realpath` on one finds the files
+  beside it, which Bazel does not know: its cached result outlives a change to them.
+- **Answers that change while the repository does not,** such as advisories, need
+  the tag `external`, or the first pass is reused for ever.
+
+A filter that matches nothing also passes, so output that a PR shows as evidence
+must list the tests that ran.
+
 ## Paths without their own REVIEW.md
+
+### `.bazelrc`, `MODULE.bazel` and `BUILD.bazel` files
+
+- **Checks that a flag turns off (Important).**
+  - `--config=lint` adds clippy and rustfmt; `-Dwarnings` makes their findings, and
+    rustc's, errors.
+  - `--sandbox_default_allow_network=false` keeps the network from every test that
+    does not ask for it, and `BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN` keeps the compilers
+    of the machine out.
+  - `--@rules_go//go/config:race` turns on the race detector in the Go tests.
+  - What the `ci` configuration is for is in `.github/REVIEW.md`.
+- **Tags that open the sandbox (Important without a reason).** `requires-network`,
+  `no-sandbox` and `local` let a result depend on the machine, and Bazel shares it
+  with others.
+- **First-party Rust** uses the macros of `//bazel/rust:defs.bzl`. A bare
+  `rust_library` has neither the workspace's lint levels nor Cargo's `cfg` checks.
+  `no_clippy` and `no_rustfmt` belong only on a target whose sources another target
+  has.
+- **Module order.** `bazel/apple.MODULE.bazel` comes before the toolchains of
+  `@llvm`, see `bindings/swift/REVIEW.md`.
 
 ### `tests/clips_compat/` (granular compatibility corpus)
 
@@ -471,11 +547,20 @@ feature CI does not enable, or a workflow trigger that skips the job.
 - **Filenames.** New files must not have Windows-invalid names or case-only
   collisions. No Windows CI would catch them.
 
+### `tests/compat/` (the compatibility gate)
+
+- **What the gate must cover (Important).** `docs/compatibility-assessment.md`
+  describes it. `gate_test` and all of its evidence stay in `bazel test //...`, and
+  its inputs keep the whole corpus and every example.
+- **The assessed program.** Pull requests assess an optimized build, and `main` also
+  the released one (`--config=shipped`). Without the second, nothing compares what
+  ships with CLIPS.
+
 ### `tests/bindings-conformance/` and `tools/bindings-conformance-adapter/`
 
 - **Weakening conformance (Important).**
   - Narrowing `required_bindings`, or adding to `PLATFORM_BINDINGS` in the
-    runner, to skip a failing binding.
+    runner or to `_EXTRA_ATTRS` in `defs.bzl`, to skip a failing binding.
   - Adding a deviation without `rationale`, `since` and a `tracking_issue`. A
     temporary deviation cites an open issue; a deliberate one may cite the
     closed issue that decided it.
@@ -490,7 +575,7 @@ feature CI does not enable, or a workflow trigger that skips the job.
 ### `examples/`
 
 - **Users guide.** Each `examples/users-guide/*` crate asserts its own results,
-  because `just check-examples` discards stdout. Snippets in
+  because its `run_test` looks only at the exit status. Snippets in
   `docs/users-guide.md` tagged `<!-- example: path -->` must match the crate, as
   must the site's getting-started and landing-page code.
 - **`examples/embedding/launch-selection.clp`** is consumed by:
@@ -501,8 +586,7 @@ feature CI does not enable, or a workflow trigger that skips the job.
   - `scripts/test-node-package-artifact.mjs`;
   - the Python embedding-contract tests.
 
-  `swift.yml` does not trigger on it. `//bindings/swift:launch_fixture_test`
-  compares the Swift copy, on every system.
+  `//bindings/swift:launch_fixture_test` compares the Swift copy, on every system.
 
 - **`launch-selection.clp` is also `RH-CORE-035`.** It is a byte-identical copy
   of `tests/examples/ferric-semantic/rh-core-035.clp`, whose CLIPS evidence is

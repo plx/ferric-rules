@@ -112,7 +112,12 @@ Important**, even if every test still passes.
 
   Scenario size limits must also stay identical across the three.
 
-- **Lockfile.** `uv.lock` stays current; CI uses `--locked`.
+- **Lockfile.** `uv.lock` stays current; `//tools/dependency-policy:ferric_tools_lock_test`
+  fails when it is not.
+- **New modules and programs.** A new package below `src/ferric_tools/` needs its
+  `py_library`, and a new program its `py_binary`, in `BUILD.bazel`; tests in a
+  subdirectory of `tests/` have no target, and only the ones directly in `tests/` are
+  reported when they lack one.
 - **What ran.** `gate_test` prints how many cases and outcomes it accepted. They
   equal the cases of the corpus manifest and of the policies.
 

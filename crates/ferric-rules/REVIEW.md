@@ -69,6 +69,9 @@ semantic regressions) and `benches/` (the Criterion suites).
 
 ## Always check
 
+- **New test files.** `BUILD.bazel` names every file in `tests/`, unlike in the
+  runtime and CLI crates. One that it leaves out runs only with Cargo, not in CI.
+
 - **Scaling-test count.** Adding or removing a scaling test updates the count
   ("twenty-four") in `AGENTS.md`, `docs/project-overview.md`,
   `site/src/content/docs/docs/architecture.md` and `site/src/pages/index.astro`,
@@ -76,8 +79,8 @@ semantic regressions) and `benches/` (the Criterion suites).
 - **Bench generators.** Changes to the waltz, manners, join, churn and negation
   generators are mirrored in `crates/ferric-rules-bench-gen/src/main.rs`. The
   inventory in the root `benches/README.md` must still match.
-- **Bench oracles do not run on PRs.** `benchmarks.yml` is weekly, and
-  `cargo test` does not run `[[bench]]` targets. For bench changes, ask for
+- **Bench oracles do not run on PRs.** `benchmarks.yml` is weekly, and CI only
+  compiles and lints the benches on a PR. For bench changes, ask for
   `cargo bench -p ferric-rules --bench <name> -- --test`; `serialization_bench`
   also needs `--features serde`.
 - **Semantic regressions.** Expectations in

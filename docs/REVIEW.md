@@ -29,18 +29,22 @@ change as well as the reader.
     with a list), `project-overview.md`, and the site's landing page
     (`site/src/pages/index.astro`);
   - the CI description in `project-overview.md` §5 against `.github/workflows/`;
+  - the build description: `README.md`, `AGENTS.md`, `project-overview.md` §5 and
+    the `justfile`;
   - the threshold table in `benchmark-policy.md` against
     `scripts/bench-thresholds.sh`;
   - tool versions in `dependency-security-policy.md` against
-    `dependency-policy.yml` and `scripts/dependency-check.sh`;
-  - the MSRV policy: the README, `ci.yml`, `project-overview.md` §5, the site's
-    getting-started page, and `rust-version` in the root and Python `Cargo.toml`
-    files;
+    `tools/multitool.lock.json`, `bazel/tools.MODULE.bazel`,
+    `bazel/node.MODULE.bazel` and `tools/ferric-tools/pyproject.toml`;
+  - the MSRV policy: the README, `bazel/cargo/BUILD.bazel`, `project-overview.md` §5,
+    the site's getting-started page, and `rust-version` in the root and Python
+    `Cargo.toml` files;
   - corpus case and gap counts: `compatibility.md`, the corpus README, `GAPS.md`
     and the site.
 - **Users guide.** Code blocks in `users-guide.md` tagged
   `<!-- example: path -->` must match their example crate, and CI checks this
-  with `just check-examples-sync`. Untagged blocks are unchecked, so read them.
+  with `//tools/users-guide-sync:published_examples_test`. Untagged blocks are
+  unchecked, so read them.
 - **TypeScript usage examples.** `//packages/ferric:types_test` compiles the
   `typescript` fences in `typescript-binding-api.md` and the package README that
   import `@ferric-rules/node`. Other fences there are unchecked.
@@ -48,6 +52,8 @@ change as well as the reader.
   under `site/src/content/docs/docs/` (compatibility, architecture, embedding,
   getting started). They are rewrites, not copies. A changed fact (counts, known
   gaps, supported features, limits) usually needs the same change there.
+- **Commands.** Nothing runs the commands in documents. When a PR renames a `just`
+  recipe, a Bazel target or a script, grep for the old name.
 - **Relative links.** Nothing checks links in `docs/`. When a PR moves or
   deletes files, check relative links that point at them.
 - **Heading renames.** Renaming or renumbering a heading breaks `#anchor` links
