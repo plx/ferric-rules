@@ -143,8 +143,10 @@ js_test(
         "--test",
         "--experimental-test-coverage",
         "--test-coverage-exclude=test/**",
-        # Loaded into every process by rules_js.
+        # Loaded into every process by rules_js. `**` does not match a directory
+        # like ~/.cache, where Bazel keeps it by default.
         "--test-coverage-exclude=**/js/private/node-bootstrap/**",
+        "--test-coverage-exclude=/**/.*/**/js/private/node-bootstrap/**",
         "--test-coverage-lines=100",
         "--test-coverage-branches=100",
         "--test-coverage-functions=100",
