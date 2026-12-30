@@ -13,7 +13,8 @@ for `bazel test --target_pattern_file`, and reports `mode` as a step output:
     none  nothing is impacted, and the file is empty
 
 For each --tag there is an output of that name: `true` when a selected target
-has the tag.
+has the tag. The output `dependencies` is `true` when the change can lock another
+dependency, so that new advisories are a matter of this change.
 
 Every doubt selects everything. An unneeded target costs a cache lookup; a
 missed one lets a regression through.
@@ -28,10 +29,26 @@ import subprocess
 import sys
 import tempfile
 
+# Files that decide which packages are locked. `*` also matches `/`.
+DEPENDENCIES = (
+    "*Cargo.lock",
+    "*Cargo.toml",
+    "*go.mod",
+    "*go.sum",
+    "*package-lock.json",
+    "*package.json",
+    "*pnpm-lock.yaml",
+    "*pnpm-workspace.yaml",
+    "*pyproject.toml",
+    "*uv.lock",
+)
+
 # Files that change how targets are built without appearing in the target graph.
 # bazel-diff reads that graph with `bazel query`, which resolves no toolchains,
-# so it reports no impact for a new Rust or LLVM version. `*` also matches `/`.
+# so it reports no impact for a new Rust or LLVM version. Nor does it notice a
+# file that only a module extension reads.
 FULL_RUN = (
+    *DEPENDENCIES,
     ".bazelrc",
     ".bazelversion",
     "MODULE.bazel",
@@ -43,6 +60,7 @@ FULL_RUN = (
     ".github/actions/*",
     ".github/workflows/ci.yml",
     "rustfmt.toml",  # named by a flag in .bazelrc
+    "site/chromium.json",
 )
 
 # Implicit dependencies pull the sources of LLVM and the macOS SDK into the
@@ -59,13 +77,25 @@ def git(*arguments):
     return run("git", *arguments, stdout=subprocess.PIPE).stdout.strip()
 
 
-def full_run_reason(changed):
-    """Why this list of changed paths needs a full run, or None."""
-    for path in changed:
-        for pattern in FULL_RUN:
-            if fnmatch.fnmatchcase(path, pattern):
-                return f"{path} affects every target"
-    return None
+def matching(paths, patterns):
+    """The paths that match any of the patterns."""
+    return [
+        path
+        for path in paths
+        if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+    ]
+
+
+def changed_paths(base):
+    return git("diff", "--name-only", "--no-renames", base, "HEAD").splitlines()
+
+
+def dependencies_changed(base):
+    """Whether HEAD can lock other packages than the base commit."""
+    try:
+        return bool(base and matching(changed_paths(base), DEPENDENCIES))
+    except (OSError, subprocess.CalledProcessError):
+        return True
 
 
 def generate(bazel_diff, out, previous=None):
@@ -152,10 +182,8 @@ def select(arguments):
         module = ["git", "cat-file", "-e", f"{base}:MODULE.bazel"]
         if subprocess.run(module, check=False).returncode:
             return everything("the base commit has no Bazel build")
-        changed = git("diff", "--name-only", "--no-renames", base, "HEAD")
-        reason = full_run_reason(changed.splitlines())
-        if reason:
-            return everything(reason)
+        for path in matching(changed_paths(base), FULL_RUN):
+            return everything(f"{path} affects every target")
         with tempfile.TemporaryDirectory() as directory:
             scratch = pathlib.Path(directory)
             targets, tags = impacted(arguments, scratch), []
@@ -197,7 +225,11 @@ def main():
     mode, patterns, tags, reason = select(arguments)
     pathlib.Path(arguments.patterns).write_text("".join(f"{p}\n" for p in patterns))
     print(f"mode={mode}: {reason}")
-    outputs = {"mode": mode, **{tag: str(tag in tags).lower() for tag in arguments.tag}}
+    outputs = {
+        "mode": mode,
+        "dependencies": str(dependencies_changed(arguments.base)).lower(),
+        **{tag: str(tag in tags).lower() for tag in arguments.tag},
+    }
     for variable, text in (
         ("GITHUB_OUTPUT", "".join(f"{k}={v}\n" for k, v in outputs.items())),
         ("GITHUB_STEP_SUMMARY", f"**Targets:** {mode} ({reason})\n\n"),

@@ -2,7 +2,8 @@
 
 # `[workspace] members` in the root Cargo.toml, with its globs expanded. A glob
 # cannot cross Bazel packages, so the members are listed; Cargo refuses a graph
-# in which one is missing that Cargo.toml names.
+# in which one is missing that Cargo.toml names, and
+# examples/users-guide/BUILD.bazel checks those that it only names by a glob.
 CARGO_MEMBERS = [
     "//crates/ferric-rules",
     "//crates/ferric-rules-bench-gen",
@@ -35,19 +36,27 @@ CARGO_MEMBERS = [
 ]
 
 def _sources_used_impl(name, visibility, sources):  # buildifier: disable=unused-variable
-    used = {
-        src.removeprefix(":"): True
-        for rule in native.existing_rules().values()
-        if rule["kind"] != "filegroup"  # such as `cargo_files`, which has every file
-        for attribute in ["srcs", "crate_root", "compile_data"]
-        for src in _strings(rule.get(attribute))
-    }
-    unused = [src for src in sources if src not in used]
+    used = {}
+    roots = {}
+    for rule in native.existing_rules().values():
+        if rule["kind"] == "filegroup":  # such as `cargo_files`, which has every file
+            continue
+        srcs = _files(rule, "srcs")
+        root = _files(rule, "crate_root") or (srcs if len(srcs) == 1 else [])
+        used.update({src: True for src in srcs + root + _files(rule, "compile_data")})
+        roots.update({src: True for src in root})
+    unused = [
+        src
+        for src in sources
+        # The glob of a library or program has the other programs of the crate too.
+        if src not in (roots if src.startswith("src/bin/") else used)
+    ]
     if unused:
         fail("in no target of {}: {}".format(native.package_name(), ", ".join(unused)))
 
-def _strings(value):
-    return [value] if type(value) == "string" else [v for v in value or [] if type(v) == "string"]
+def _files(rule, attribute):
+    value = rule.get(attribute) or []
+    return [v.removeprefix(":") for v in ([value] if type(value) == "string" else value) if type(v) == "string"]
 
 # A finalizer runs after the whole BUILD file, wherever it is called.
 _sources_used = macro(

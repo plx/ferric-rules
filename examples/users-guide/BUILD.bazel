@@ -1,3 +1,13 @@
+# Cargo.toml names these members by a glob, and a Bazel glob does not look into
+# packages, so a match is an example that Bazel would never build.
+[
+    fail("{} needs a BUILD.bazel".format(manifest))
+    for manifest in glob(
+        ["*/Cargo.toml"],
+        allow_empty = True,
+    )
+]
+
 filegroup(
     name = "sources",
     srcs = [

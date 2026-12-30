@@ -2,6 +2,8 @@
 
 `requires-network` opens the sandbox for one test. `external` tells Bazel never
 to reuse a result: advisories are published without a change in this repository.
+CI finds these tests by the tag `advisories`, to keep them from failing a pull
+request that does not change the locked dependencies.
 """
 
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
@@ -10,7 +12,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 _CARGO = "@rules_rust//cargo:current_cargo_toolchain"
 _RUSTC = "@rules_rust//rust/toolchain:current_rustc_files"
 _INPUTS = ["//bazel/cargo:graph", "//:cargo_policy"]
-_LIVE = ["external", "requires-network"]
+_LIVE = ["advisories", "external", "requires-network"]
 
 # How to reach the network from here, for a machine behind a proxy with a
 # certificate of its own. Only tests that use the network see these: a variable

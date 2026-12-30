@@ -100,11 +100,33 @@ class SelectTest(unittest.TestCase):
                 self.assertEqual(self.select(), ("none", [], []))
 
     def test_runs_everything_when_the_graph_cannot_show_the_change(self):
-        for path in ("bazel/rust.MODULE.bazel", ".bazelrc", "tools/ci/x.py"):
+        for path in (
+            "bazel/rust.MODULE.bazel",
+            ".bazelrc",
+            "tools/ci/x.py",
+            "crates/a/Cargo.toml",
+            "site/package.json",
+        ):
             with self.subTest(path=path):
                 base = select_targets.git("rev-parse", "HEAD")
                 self.commit(path)
                 self.assertEqual(self.select(base), self.everything)
+
+    def test_recognizes_changes_of_locked_dependencies(self):
+        for path, expected in (
+            ("Cargo.lock", True),
+            ("crates/a/Cargo.toml", True),
+            ("packages/a/package-lock.json", True),
+            ("bazel/rust/defs.bzl", False),
+            ("crates/a/src/lib.rs", False),
+        ):
+            with self.subTest(path=path):
+                base = select_targets.git("rev-parse", "HEAD")
+                self.commit(path)
+                changed = select_targets.dependencies_changed(base)
+                self.assertEqual(changed, expected)
+        self.assertFalse(select_targets.dependencies_changed(""))
+        self.assertTrue(select_targets.dependencies_changed("0" * 40))
 
     def test_runs_everything_when_a_rule_uses_the_target_by_default(self):
         self.commit("a/lib.rs")

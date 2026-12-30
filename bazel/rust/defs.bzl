@@ -172,6 +172,19 @@ def ferric_rust_library(
         crate_features = cargo["crate_features"],
     )
 
+def _lint_tests(name, target):
+    """The lints for a target that `--config=lint //...` skips."""
+    rust_clippy_test(
+        name = name + "_clippy_test",
+        size = "small",
+        targets = [target],
+    )
+    rustfmt_test(
+        name = name + "_rustfmt_test",
+        size = "small",
+        targets = [target],
+    )
+
 def ferric_rust_build_script(name, cargo, deps, data = [], rust_version = RUST_VERSION, **kwargs):
     """The crate's `build.rs`, linted.
 
@@ -197,18 +210,8 @@ def ferric_rust_build_script(name, cargo, deps, data = [], rust_version = RUST_V
         **kwargs
     )
 
-    # The program is a target tagged `manual`, which `--config=lint //...` skips.
-    program = [":{}_".format(name)]
-    rust_clippy_test(
-        name = name + "_clippy_test",
-        size = "small",
-        targets = program,
-    )
-    rustfmt_test(
-        name = name + "_rustfmt_test",
-        size = "small",
-        targets = program,
-    )
+    # The program is a target tagged `manual`.
+    _lint_tests(name, name + "_")
 
 def ferric_rust_proc_macro(
         name,
@@ -218,7 +221,7 @@ def ferric_rust_proc_macro(
         rustc_env = {},
         rustc_flags = [],
         **kwargs):
-    """A proc-macro crate, with its docs. The arguments are those of `ferric_rust_library`."""
+    """A proc-macro crate, with its docs and unit tests. The arguments are those of `ferric_rust_library`."""
     rust_proc_macro(
         name = name,
         **(dict(
@@ -232,6 +235,16 @@ def ferric_rust_proc_macro(
            kwargs)
     )
     _docs(name, cargo, cargo_features, rustc_flags)
+    ferric_rust_test(
+        name = "unit_tests",
+        size = "small",
+        cargo = cargo,
+        cargo_features = cargo_features,
+        crate = name,
+        rust_version = rust_version,
+        rustc_env = rustc_env,
+        rustc_flags = rustc_flags,
+    )
 
 def ferric_rust_static_library(
         name,
@@ -368,17 +381,19 @@ def ferric_rust_test(
       test_rule: `rust_test`, or a variant such as `opt_rust_test`.
       **kwargs: passed to `test_rule`.
     """
-    test_rule(
-        name = name,
-        crate = crate,
-        # Cargo builds every test with the features of its package. rules_rust
-        # does not take them from `crate`: without them here, tests behind a
-        # `cfg(feature)` would vanish and the target would still pass.
-        **(dict(crate_features = cargo["crate_features"]) |
-           (dict() if crate else dict(edition = EDITION, version = VERSION)) |
-           _cargo_attrs(cargo, cargo_features, rust_version, rustc_env, rustc_flags) |
-           kwargs)
-    )
+
+    # Cargo builds every test with the features of its package. rules_rust does
+    # not take them from `crate`: without them here, tests behind a `cfg(feature)`
+    # would vanish and the target would still pass.
+    attrs = dict(crate = crate, crate_features = cargo["crate_features"]) | (
+        dict() if crate else dict(edition = EDITION, version = VERSION)
+    ) | _cargo_attrs(cargo, cargo_features, rust_version, rustc_env, rustc_flags) | kwargs
+    test_rule(name = name, **attrs)
+    if test_rule != rust_test:
+        # The lints do not see through a variant.
+        plain = name + "_plain"
+        rust_test(name = plain, **(attrs | {"tags": ["manual"]}))
+        _lint_tests(name, plain)
 
 def ferric_rust_integration_tests(
         name,

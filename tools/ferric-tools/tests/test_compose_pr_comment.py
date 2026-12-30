@@ -46,7 +46,11 @@ def compose(tmp_path):
 
     def call(report_text, existing=""):
         report = tmp_path / "compat-diff-report.md"
-        report.write_text(report_text, encoding="utf-8")
+        if report_text is None:
+            result = ["--unchanged"]
+        else:
+            report.write_text(report_text, encoding="utf-8")
+            result = ["--compat-report", str(report), "--compat-status", "success"]
         environment = {
             **os.environ,
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
@@ -62,10 +66,7 @@ def compose(tmp_path):
                 str(repo_root() / "scripts/compose-pr-comment.sh"),
                 "--pr",
                 "7",
-                "--compat-report",
-                str(report),
-                "--compat-status",
-                "success",
+                *result,
             ],
             env=environment,
             capture_output=True,
@@ -73,8 +74,10 @@ def compose(tmp_path):
             timeout=30,
         )
         assert result.returncode == 0, result.stderr
-        action = body.with_name(body.name + ".action").read_text().strip()
-        return body.read_text(encoding="utf-8"), action
+        action = body.with_name(body.name + ".action")
+        if not action.exists():
+            return None, "none"
+        return body.read_text(encoding="utf-8"), action.read_text().strip()
 
     return call
 
@@ -115,3 +118,14 @@ def test_small_report_is_posted_whole(compose):
     assert body.startswith(MARKER)
     assert report in body
     assert "Report truncated" not in body
+
+
+def test_unchanged_replaces_an_old_report(compose):
+    body, action = compose(None, existing="99")
+    assert action == "updated"
+    assert body.startswith(MARKER)
+    assert "does not change the CLIPS compatibility" in body
+
+
+def test_unchanged_writes_no_new_comment(compose):
+    assert compose(None) == (None, "none")

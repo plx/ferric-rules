@@ -12,8 +12,10 @@ on:
     branches: [main]
   # No path filter: the branch ruleset requires the `linux` job's check, so the
   # job has to run, and pass, even when nothing is impacted.
+  # `edited` is what happens when the base of a stacked pull request merges.
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
   schedule:
     - cron: '23 6 * * 0'
   # dependency-update.yml dispatches this, because pull requests opened with
@@ -50,7 +52,8 @@ jobs:
     timeout-minutes: 60
     outputs:
       swift: ${{ steps.select.outputs.requires-macos }}
-      compat-report: ${{ steps.compat.outputs.changed }}
+      compat-changed: ${{ steps.compat.outputs.changed }}
+      compat-status: ${{ steps.compat.outcome }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -117,8 +120,12 @@ jobs:
 
       # ── Build and test ─────────────────────────────────────────────────────
       - name: Build and test
+        id: test
         if: steps.select.outputs.mode != 'none'
         env:
+          # Advisories appear without any change here, so they do not fail this
+          # job, except for a pull request that changes the locked dependencies.
+          SKIP: ${{ steps.select.outputs.dependencies != 'true' && '--test_tag_filters=-advisories' || '' }}
           MODE: ${{ steps.select.outputs.mode }}
           SWIFT: ${{ steps.select.outputs.requires-macos }}
           # The weekly run repeats every test, to find the flaky ones and the
@@ -129,7 +136,7 @@ jobs:
             printf '%s\n' //bindings/swift:stage //bindings/swift:artifacts_test >> "$RUNNER_TEMP/targets"
           fi
           status=0
-          bazel test --config=lint ${RERUN:+"$RERUN"} \
+          bazel test --config=lint ${SKIP:+"$SKIP"} ${RERUN:+"$RERUN"} \
             --target_pattern_file="$RUNNER_TEMP/targets" \
             --build_event_json_file="$RUNNER_TEMP/bazel/events.json" \
             --profile="$RUNNER_TEMP/bazel/profile.gz" || status=$?
@@ -163,11 +170,9 @@ jobs:
             bazel-out/*/testlogs/**/test.log
             bazel-out/*/testlogs/**/test.outputs/**
 
-      # Advisories appear without any change here, so this runs every time. It
-      # does not fail a pull request that leaves the locked dependencies alone;
-      # one that changes them has these tests among its targets above.
+      # dependency-policy.yml fails when there are any.
       - name: Scan for new advisories
-        if: ${{ !cancelled() && steps.select.outputs.mode != 'all' }}
+        if: ${{ !cancelled() && steps.select.outputs.dependencies != 'true' }}
         continue-on-error: true
         run: bazel test //tools/dependency-policy:advisories
 
@@ -219,7 +224,9 @@ jobs:
       # Only what depends on that flag runs here again.
       - name: Test exactly what ships
         if: ${{ !cancelled() && steps.base.outputs.sha == '' }}
-        run: bazel test --config=lint --config=shipped --target_pattern_file="$RUNNER_TEMP/targets"
+        run: |
+          bazel test --config=lint --config=shipped --test_tag_filters=-advisories \
+            --target_pattern_file="$RUNNER_TEMP/targets"
       - name: Test the release builds of the Python and Go bindings
         if: ${{ !cancelled() && github.event_name == 'schedule' }}
         run: |
@@ -256,8 +263,11 @@ jobs:
         with:
           path: ~/.cache/bazel-disk
           key: bazel-disk-v1-${{ runner.os }}-${{ github.sha }}
+      # After a failure some may be missing, and this key is never written again.
       - name: Save downloads
-        if: ${{ !cancelled() && steps.trim.outcome == 'success' && steps.setup.outputs.downloads-hit != 'true' }}
+        if: >-
+          !cancelled() && steps.trim.outcome == 'success' && steps.test.outcome == 'success' &&
+          steps.setup.outputs.downloads-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/bazel-repo
@@ -308,24 +318,23 @@ jobs:
           name: swift-artifacts
       - name: Test the package
         env:
-          STAGED: ${{ github.event_name != 'schedule' && '--config=staged-swift-artifacts' || '' }}
+          CONFIG: ${{ github.event_name == 'schedule' && 'shipped' || 'staged-swift-artifacts' }}
         run: |
-          if [[ -n "$STAGED" ]]; then tar -xzf swift-artifacts.tar.gz; fi
+          if [[ "$CONFIG" == staged-swift-artifacts ]]; then tar -xzf swift-artifacts.tar.gz; fi
           XCODE_BUILD_VERSION="$(xcodebuild -version | tail -1)"
           export XCODE_BUILD_VERSION
-          bazel test ${STAGED:+"$STAGED"} //bindings/swift/... \
+          bazel test --config="$CONFIG" //bindings/swift/... \
             //tests/bindings-conformance:conformance_swift_test
 
-  # Runs only when the assessment of the pull request differs from its base's.
-  # A separate job, so that the build never sees the write token. A fork's token
-  # could not comment.
+  # Comments when the assessment of the pull request differs from its base's, and
+  # otherwise corrects a comment of an earlier push. A separate job, so that the
+  # build never sees the write token. A fork's token could not comment.
   comment:
     name: Post PR Comment
     needs: linux
     if: >-
       !cancelled() && github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.linux.outputs.compat-report == 'true'
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
@@ -334,6 +343,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
+        if: needs.linux.outputs.compat-changed == 'true' || needs.linux.outputs.compat-status == 'failure'
         with:
           name: compat-report
           path: ${{ runner.temp }}/compat
@@ -341,7 +351,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.number }}
-          STATUS: ${{ needs.linux.result }}
+          STATUS: ${{ needs.linux.outputs.compat-status }}
         run: |
-          bash scripts/compose-pr-comment.sh --pr "$PR" \
-            --compat-report "$RUNNER_TEMP/compat/report/compat-diff-report.md" --compat-status "$STATUS"
+          report="$RUNNER_TEMP/compat/report/compat-diff-report.md"
+          if [[ -f "$report" || "$STATUS" == failure ]]; then
+            bash scripts/compose-pr-comment.sh --pr "$PR" --compat-report "$report" --compat-status "$STATUS"
+          else
+            bash scripts/compose-pr-comment.sh --pr "$PR" --unchanged
+          fi
