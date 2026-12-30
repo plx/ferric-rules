@@ -2,6 +2,14 @@
 
 load("@aspect_rules_js//js:defs.bzl", "js_test")
 
+# The site is built and tested with Node 24. Everything else uses the default
+# toolchain, which is the oldest release line that @ferric-rules/node supports.
+NODE24 = select({
+    "//bazel/node:linux_aarch64": "@node24_linux_arm64//:node_toolchain",
+    "//bazel/node:linux_x86_64": "@node24_linux_amd64//:node_toolchain",
+    "//bazel/node:macos_aarch64": "@node24_darwin_arm64//:node_toolchain",
+})
+
 def npm_lock_test(name = "npm_lock_test"):
     """Checks that Bazel's npm packages are the ones in package-lock.json.
 

@@ -1,3 +1,10 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library", "js_run_binary", "js_test")
+load("@npm_site//:defs.bzl", "npm_link_all_packages")
+load("@npm_site//site:@playwright/test/package_json.bzl", playwright = "bin")
+load("@npm_site//site:cspell/package_json.bzl", cspell = "bin")
+load("@npm_site//site:prettier/package_json.bzl", prettier = "bin")
+load("//bazel/node:defs.bzl", "NODE24", "npm_lock_test")
+
 exports_files(
     [
         "package.json",
@@ -15,4 +22,198 @@ filegroup(
         "src/pages/index.astro",
     ],
     visibility = ["//tools/users-guide-sync:__pkg__"],
+)
+
+npm_link_all_packages(name = "node_modules")
+
+# Every source file belongs to exactly one js_library. Rules that name a raw
+# source file each declare a copy action for it, and those conflict when the
+# rules carry different execution tags.
+_CONFIGURATION = [
+    "astro.config.mjs",
+    "package.json",
+    "tsconfig.json",
+]
+
+js_library(
+    name = "sources",
+    srcs = glob([
+        "public/**",
+        "src/**",
+    ]) + _CONFIGURATION,
+)
+
+js_library(
+    name = "browser_test_sources",
+    srcs = ["playwright.config.ts"] + glob(["tests/**"]),
+)
+
+_PROGRAMS = {
+    "build_program": "tools/build.mjs",
+    "check_dist": "tools/check-dist.mjs",
+    "chromium_pin": "tools/chromium-pin.mjs",
+    "typecheck": "tools/typecheck.mjs",
+}
+
+[
+    js_library(
+        name = name,
+        srcs = [src],
+    )
+    for name, src in _PROGRAMS.items()
+]
+
+js_library(
+    name = "tool_sources",
+    srcs = ["chromium.json"],
+    deps = _PROGRAMS.keys(),
+)
+
+js_library(
+    name = "text_sources",
+    srcs = [
+        ".prettierignore",
+        "README.md",
+        "REVIEW.md",
+        "cspell.json",
+        "pnpm-workspace.yaml",
+    ],
+    deps = [
+        ":browser_test_sources",
+        ":sources",
+        ":tool_sources",
+    ],
+)
+
+js_binary(
+    name = "build",
+    data = [":build_program"],
+    entry_point = ":build_program",
+    env = {"ASTRO_TELEMETRY_DISABLED": "1"},
+    node_toolchain = NODE24,
+)
+
+js_run_binary(
+    name = "dist",
+    srcs = [
+        ":node_modules/@astrojs/starlight",
+        ":node_modules/astro",
+        ":sources",
+    ],
+    args = [
+        "dist",
+        "public",
+        "src",
+    ] + _CONFIGURATION,
+    chdir = package_name(),
+    mnemonic = "AstroBuild",
+    out_dirs = ["dist"],
+    # The patches hide from Node that an input is a symbolic link, and the
+    # program could not replace it with a copy.
+    patch_node_fs = False,
+    tool = ":build",
+)
+
+js_test(
+    name = "dist_test",
+    size = "small",
+    chdir = package_name(),
+    data = [":dist"],
+    entry_point = ":check_dist",
+)
+
+# A js_test leaves out src/env.d.ts unless it asks for declaration files.
+prettier.prettier_test(
+    name = "format_test",
+    size = "small",
+    args = [
+        "--check",
+        ".",
+    ],
+    chdir = package_name(),
+    data = [":text_sources"],
+    include_transitive_types = True,
+    node_toolchain = NODE24,
+)
+
+cspell.cspell_test(
+    name = "spelling_test",
+    size = "small",
+    args = [
+        ".",
+        "--no-progress",
+        # The launcher of this test is below its working directory.
+        "--exclude=*_test_/**",
+    ],
+    chdir = package_name(),
+    data = [":text_sources"],
+    include_transitive_types = True,
+    node_toolchain = NODE24,
+)
+
+js_test(
+    name = "types_test",
+    size = "small",
+    chdir = package_name(),
+    data = [
+        ":browser_test_sources",
+        ":node_modules",
+        ":sources",
+        ":tool_sources",
+    ],
+    entry_point = ":typecheck",
+    env = {"ASTRO_TELEMETRY_DISABLED": "1"},
+    include_transitive_types = True,
+    node_toolchain = NODE24,
+)
+
+js_test(
+    name = "chromium_pin_test",
+    size = "small",
+    chdir = package_name(),
+    data = [
+        ":node_modules/@playwright/test",
+        ":tool_sources",
+    ],
+    entry_point = ":chromium_pin",
+)
+
+playwright.playwright_test(
+    name = "browser_test",
+    size = "medium",
+    args = ["test"],
+    chdir = package_name(),
+    data = [
+        ":browser_test_sources",
+        ":dist",
+        ":node_modules/@axe-core/playwright",
+        ":node_modules/@playwright/test",
+        ":node_modules/vite",
+        ":sources",
+        "//bazel/node:chromium_binary",
+        "//bazel/node:chromium_files",
+    ],
+    env = {"SITE_CHROMIUM": "../$(rootpath //bazel/node:chromium_binary)"},
+    no_copy_to_bin = [
+        "//bazel/node:chromium_binary",
+        "//bazel/node:chromium_files",
+    ],
+    node_toolchain = NODE24,
+    # Without a network the test also has port 4321 to itself.
+    tags = [
+        "block-network",
+        "cpu:2",
+    ],
+)
+
+npm_lock_test()
+
+js_binary(
+    name = "update_chromium_pin",
+    args = ["--update"],
+    data = [
+        ":node_modules/@playwright/test",
+        ":tool_sources",
+    ],
+    entry_point = ":chromium_pin",
 )
