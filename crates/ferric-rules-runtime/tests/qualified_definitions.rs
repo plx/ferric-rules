@@ -179,8 +179,8 @@ fn qualified_and_unqualified_definitions_are_the_same_callable() {
     let mut engine = engine(
         "(deffunction MAIN::f () 1) (deffunction f () 2)
          (deffunction g () 1) (deffunction MAIN::g () 2)
-         (deffunction caller () (h)) (deffunction MAIN::h () (caller-2))
-         (deffunction caller-2 () 3)",
+         (deffunction caller-2 () 3) (deffunction MAIN::h () (caller-2))
+         (deffunction caller () (h))",
     );
     assert_eq!(print(&mut engine, "(f) (g) (caller)"), "223");
     for (conflict, expected) in [

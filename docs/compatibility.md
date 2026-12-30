@@ -33,7 +33,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1923
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1932
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `bazel test //crates/ferric-rules:compat_corpus` runs all of them. A conforming
 program must reproduce its golden byte for byte, and again after a CBOR snapshot
@@ -290,10 +290,10 @@ whether one `load_str` call supplies them all or each has its own. An assertion
 runs before the next form, a rule is installed before the next form, and a
 rejected form does not stop the ones after it. Static slot defaults, defglobal initializers and
 salience expressions therefore see exactly what precedes them, including the
-effects of earlier assertions, and an assertion, deffacts definition,
-initializer, default or salience expression that calls a function defined later
-is a load error (`[EXPRNPSR3]`). So is naming a defglobal that is defined later,
-except to read it in a deffacts field or a dynamic default, which happens only
+effects of earlier assertions. Every form that calls a function defined later in the
+source is a load error (`[EXPRNPSR3]`), even a rule, deffunction or method that would
+not run before that function is defined. So is naming a defglobal that is defined
+later, except to read it in a deffacts field or a dynamic default, which happens only
 when a fact is made. Each form belongs to the module that is current at its
 position, which a `defmodule` or a
 [module-qualified construct name](#module-qualified-names) selects.
@@ -308,19 +308,15 @@ before it rejects them; Ferric takes in only the first pattern and none of the
 values. An unbalanced parenthesis or an invalid character rejects the whole source
 instead.
 
-Known difference: CLIPS 6.30 also rejects a deffunction, defmethod or defrule
-that calls a function defined later. Ferric accepts it if a later form of the
-same load defines that function: it sets the caller aside and defines it right
-after that form, as if it had been written there. Nothing evaluated in between
-can use the caller, or a relation that only the caller names after the missing
-function, but a `defmodule` can import it by name. A previous deffunction of its name is dropped at once as for a
-[rejected body](#rejected-redefinitions), and a rule set aside this way is
-installed after the rules it was written before. If another form defines the
-same deffunction, defrule or method while one is set aside, the newer definition
-stands, as in CLIPS. `ferric run` scripts and the REPL load each form
-separately, so there it is an error. Source for both engines should declare the
-function first with an empty body, `(deffunction name (?x))`, and define it
-later.
+A function can call itself. For functions that call each other, declare one first,
+with its parameters and an empty body or, if it has methods, with
+`(defgeneric name)`, and define it after its caller:
+
+```clips
+(deffunction is-odd (?n))
+(deffunction is-even (?n) (if (= ?n 0) then TRUE else (is-odd (- ?n 1))))
+(deffunction is-odd (?n) (if (= ?n 0) then FALSE else (is-even (- ?n 1))))
+```
 
 ### initial-fact
 
@@ -1767,8 +1763,8 @@ removes the topmost entry of the rule's module from the
 
 Loop bodies support `break`, which exits their nearest loop and continues the
 current call. Unknown function calls in deffunction and method bodies are
-load errors; see [Source Order](#source-order) for calls to a function that is
-defined later.
+load errors, and so are calls to a function that is defined later; see
+[Source Order](#source-order) for how to declare it first.
 
 The number of arguments of a deffunction call is checked when the call is
 loaded, in every construct and in `eval` and `assert-string` source, and a wrong

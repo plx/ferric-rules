@@ -79,11 +79,13 @@ fn parameter_order_belongs_to_the_definition_even_after_clear() {
 }
 
 #[test]
-fn functions_and_methods_resolve_forward_calls_and_mutual_recursion() {
+fn functions_and_methods_call_each_other_once_declared() {
     let mut engine = Engine::new(EngineConfig::default());
     engine
         .load_str(
             r"
+            (deffunction twice (?x))
+            (deffunction odd (?n))
             (deffunction top (?x) (twice ?x))
             (deffunction even (?n) (if (= ?n 0) then TRUE else (odd (- ?n 1))))
             (deffunction odd (?n) (if (= ?n 0) then FALSE else (even (- ?n 1))))
@@ -131,9 +133,9 @@ fn invalid_new_callable_invalidates_its_callers_without_removing_valid_definitio
     assert!(engine
         .load_str(
             r"
-            (deffunction first () (second))
-            (deffunction second () (third))
             (deffunction third () (missing))
+            (deffunction second () (third))
+            (deffunction first () (second))
             (deffunction independent () 7)
             "
         )

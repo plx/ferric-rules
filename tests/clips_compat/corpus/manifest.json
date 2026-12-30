@@ -13132,6 +13132,117 @@
       "error": "load"
     },
     {
+      "path": "procedural/453_function_late_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "deffunction",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_method_late_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "deffunction",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_method_query_late_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "deffunction",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_rhs_late_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "deffunction",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_condition_late_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "deffunction",
+        "test",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_predicate_late_function_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defrule",
+        "deffunction",
+        "predicate-constraint",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_late_generic_rejected.clp",
+      "level": "boundary",
+      "covers": [
+        "defmethod",
+        "deffunction",
+        "implicit-generic",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_mutual_recursion_rejected.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "recursion",
+        "unknown-call",
+        "source-order",
+        "compile-time-validation"
+      ],
+      "error": "load"
+    },
+    {
+      "path": "procedural/453_mutual_recursion_declared_first.clp",
+      "level": "interaction",
+      "covers": [
+        "deffunction",
+        "defgeneric",
+        "defmethod",
+        "recursion",
+        "forward-reference",
+        "source-order"
+      ]
+    },
+    {
       "path": "agenda/481_salience_sees_earlier_rules.clp",
       "level": "interaction",
       "covers": [

@@ -33,7 +33,6 @@ use ferric_rules_parser::{
 use crate::actions::{CompiledRuleInfo, CompiledTestCondition};
 use crate::engine::{Engine, EngineError};
 use crate::field_scanner::ScanNotice;
-use crate::forward_references::ForwardReferences;
 use crate::functions::{
     insert_module_entry, remove_module_entry, CallableEntry, MethodPlacement, RegisteredMethod,
     UserFunction,
@@ -393,21 +392,6 @@ fn count_conjuncts<'a>(constraints: impl IntoIterator<Item = &'a Constraint>) ->
         .sum()
 }
 
-/// A construct that CLIPS rejects unless every function it calls is declared.
-pub(crate) enum CallingConstruct {
-    Callable(CallableDefinition),
-    Rule(Box<RuleConstruct>),
-}
-
-impl CallingConstruct {
-    pub(crate) fn source(&self) -> Source<'_> {
-        match self {
-            Self::Callable(callable) => Source::Callable(callable),
-            Self::Rule(rule) => Source::Rule(rule),
-        }
-    }
-}
-
 pub(crate) enum CallableDefinition {
     Function(Box<FunctionConstruct>),
     Method(Box<MethodConstruct>),
@@ -423,7 +407,7 @@ impl CallableDefinition {
 }
 
 /// What [`Engine::withdraw_callable`] needs to undo a declaration.
-pub(crate) enum DeclaredCallable {
+enum DeclaredCallable {
     Function {
         replaced: Option<Arc<CallableEntry<UserFunction>>>,
     },
@@ -433,12 +417,11 @@ pub(crate) enum DeclaredCallable {
 }
 
 /// State shared by the forms of one [`Engine::load_str`] call.
-pub(crate) struct SourceLoad<'a> {
+struct SourceLoad<'a> {
     source: &'a str,
-    pub(crate) expansion_budget: crate::source_limits::LoadBudget,
-    pub(crate) forward: ForwardReferences<'a>,
+    expansion_budget: crate::source_limits::LoadBudget,
     result: LoadResult,
-    pub(crate) errors: Vec<LoadError>,
+    errors: Vec<LoadError>,
 }
 
 /// The keyword of a supported construct form, such as `defrule`.
@@ -468,7 +451,7 @@ fn default_expressions(slot: &SlotDefinition) -> &[ActionExpr] {
 
 /// A deffunction form's name and parameters, if both are valid. The body is
 /// left out and may be malformed.
-pub(crate) fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
+fn deffunction_header(form: &SExpr) -> Option<FunctionConstruct> {
     let items = form.as_list()?;
     if items.first()?.as_symbol()? != "deffunction" {
         return None;
@@ -767,25 +750,13 @@ pub struct LoadResult {
 }
 
 impl Engine {
-    /// Define a deffunction, defmethod or defrule in `module`. A rejected
-    /// construct leaves the engine as it was.
-    pub(crate) fn define_calling_construct(
+    /// Define a deffunction or defmethod in `module`. A rejected one leaves the
+    /// engine as it was.
+    fn define_callable(
         &mut self,
-        construct: &CallingConstruct,
+        callable: &CallableDefinition,
         module: crate::modules::ModuleId,
-        load: &mut SourceLoad<'_>,
     ) -> Result<(), LoadError> {
-        let callable = match construct {
-            CallingConstruct::Callable(callable) => callable,
-            CallingConstruct::Rule(rule) => {
-                let current = self.module_registry.current_module();
-                self.module_registry.set_current_module(module);
-                let compiled =
-                    self.compile_rule_construct(rule, load.source, &mut load.expansion_budget);
-                self.module_registry.set_current_module(current);
-                return compiled.map(|_| ());
-            }
-        };
         let declared = self.declare_callable(callable, module)?;
         let installed = self
             .validate_callable(callable, module)
@@ -862,7 +833,7 @@ impl Engine {
 
     /// Publish a deffunction, or the generic of a defmethod, so that its own
     /// body can call it.
-    pub(crate) fn declare_callable(
+    fn declare_callable(
         &mut self,
         callable: &CallableDefinition,
         module: crate::modules::ModuleId,
@@ -897,17 +868,14 @@ impl Engine {
         }
     }
 
-    /// Refuse a name that conflicts with an import or export, or with a callable
-    /// of the other kind. The name can have become a conflict while the construct
-    /// waited for a function that it calls.
+    /// Refuse the name of a callable of the other kind in this module.
     pub(crate) fn check_callable_name(
         &self,
         callable: &CallableDefinition,
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        let (construct, owner, other, exists, span) = match callable {
+        let (construct, other, exists, span) = match callable {
             CallableDefinition::Function(function) => (
-                "deffunction",
                 "deffunction",
                 "defgeneric",
                 self.generics.contains(module, &function.name),
@@ -915,13 +883,11 @@ impl Engine {
             ),
             CallableDefinition::Method(method) => (
                 "defmethod",
-                "defgeneric",
                 "deffunction",
                 self.functions.contains(module, &method.name),
                 &method.span,
             ),
         };
-        self.check_definition(owner, module, callable.name(), span)?;
         if exists {
             return Err(Self::construct_conflict_error(
                 construct,
@@ -934,7 +900,7 @@ impl Engine {
     }
 
     /// Undo [`Self::declare_callable`].
-    pub(crate) fn withdraw_callable(
+    fn withdraw_callable(
         &mut self,
         callable: &CallableDefinition,
         module: crate::modules::ModuleId,
@@ -964,7 +930,7 @@ impl Engine {
 
     /// Check a declared callable's body and method queries against the
     /// callables visible from its module.
-    pub(crate) fn validate_callable(
+    fn validate_callable(
         &self,
         callable: &CallableDefinition,
         module: crate::modules::ModuleId,
@@ -1160,7 +1126,6 @@ impl Engine {
         let mut load = SourceLoad {
             source,
             expansion_budget: crate::source_limits::LoadBudget::default(),
-            forward: ForwardReferences::new(&forms),
             result: LoadResult::default(),
             errors: Vec::new(),
         };
@@ -1176,12 +1141,11 @@ impl Engine {
 
         // As in CLIPS, each form takes effect before the next one is read, and
         // a rejected form does not stop the ones after it.
-        for (position, form) in forms.iter().enumerate() {
+        for form in &forms {
             // The engine takes no more forms once it cannot match them.
             if self.check_match_limits().is_err() {
                 break;
             }
-            load.forward.start_form(position);
             // A condition that cannot be evaluated for the facts of one form
             // stops neither the later forms nor the actions that load them.
             let halted = std::mem::take(&mut self.halted_by_condition);
@@ -1241,7 +1205,6 @@ impl Engine {
                 load.errors.push(LoadError::Compile(reason));
             } else {
                 let module = self.module_registry.current_module();
-                self.redefine_function(form, module, load);
                 if let Err(error) = self.load_construct(form, load) {
                     load.errors.push(error);
                     if let Some(function) = deffunction_header(form) {
@@ -1249,12 +1212,9 @@ impl Engine {
                     }
                 }
             }
-            self.resume_deferred(form, load);
             self.source_load_depth -= 1;
         } else if items.first().and_then(SExpr::as_symbol) == Some("assert") {
-            let asserted = self.noting_builds(load, |engine, load| {
-                engine.load_assertion(form, &items[1..], &mut load.result)
-            });
+            let asserted = self.load_assertion(form, &items[1..], &mut load.result);
             load.errors.extend(asserted.err());
         } else {
             // Unknown top-level form
@@ -1371,7 +1331,7 @@ impl Engine {
     /// it: an empty function with the new parameters remains if anything calls
     /// it, and otherwise nothing. Other constructs keep their previous
     /// definition, which for a defmethod is what CLIPS does.
-    pub(crate) fn drop_previous_function(
+    fn drop_previous_function(
         &mut self,
         module: crate::modules::ModuleId,
         rejected: &FunctionConstruct,
@@ -1461,7 +1421,7 @@ impl Engine {
                     load.result.globals.push(global);
                 }
                 Construct::Module(module) => {
-                    self.define_module(&module, &load.forward)?;
+                    self.define_module(&module)?;
                     load.result.modules.push(module);
                 }
                 Construct::Generic(generic) => self.load_generic(generic, load)?,
@@ -1598,11 +1558,7 @@ impl Engine {
 
     /// Define a module and make it current. A rejected definition changes
     /// neither the module it names nor the current one.
-    fn define_module(
-        &mut self,
-        module: &ModuleConstruct,
-        forward: &ForwardReferences<'_>,
-    ) -> Result<(), LoadError> {
+    fn define_module(&mut self, module: &ModuleConstruct) -> Result<(), LoadError> {
         if !self.module_registry.can_define(&module.name) {
             return Err(Self::compile_error_at(
                 &module.span,
@@ -1612,7 +1568,7 @@ impl Engine {
                 ),
             ));
         }
-        self.check_imports(module, forward)?;
+        self.check_imports(module)?;
         let id = self.module_registry.register(
             &module.name,
             module.exports.clone(),
@@ -1631,30 +1587,29 @@ impl Engine {
         self.evaluate_rule_salience(&mut rule, module)?;
         // As in CLIPS, the rule belongs to the module that its salience leaves current.
         let module = self.module_registry.current_module();
-        let declared = self.template_declarations.len();
+        let written = rule.clone();
+        crate::variable_validation::resolve_slot_references(&mut rule.actions);
         self.reading(Source::Rule(&rule), module, |engine| {
-            for action in &rule.actions {
+            for action in &written.actions {
                 engine.check_facts_of_action(&action.call, module)?;
             }
             // Query restrictions must exist where the rule is written;
             // later declarations must not make an invalid query loadable.
-            for action in &rule.actions {
+            for action in &written.actions {
                 for expr in crate::effects::evaluated_arguments(engine, module, &action.call) {
                     engine.validate_expression_query_declarations(expr, module, None)?;
                 }
             }
-            for action in &rule.actions {
+            for action in &written.actions {
                 let expressions = crate::effects::evaluated_arguments(engine, module, &action.call);
                 engine.validate_global_references(expressions.clone(), module, true)?;
                 Self::validate_fact_mutation(&action.call, false)?;
                 engine.validate_fact_mutations(expressions, module, false)?;
             }
-            Ok(())
+            engine.compile_rule_construct(&rule, load.source, &mut load.expansion_budget)
         })?;
-        load.result.rules.push(rule.clone());
-        crate::variable_validation::resolve_slot_references(&mut rule.actions);
-        let rule = CallingConstruct::Rule(Box::new(rule));
-        self.define_or_defer(rule, module, declared, load)
+        load.result.rules.push(written);
+        Ok(())
     }
 
     fn load_template(
@@ -1683,7 +1638,6 @@ impl Engine {
         let written = function.clone();
         function.name = name;
         let callable = CallableDefinition::Function(Box::new(function));
-        let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
             engine.prepare_callable_expressions(
                 &written.body.iter().collect::<Vec<_>>(),
@@ -1695,11 +1649,11 @@ impl Engine {
                 &written.body,
                 written.parameters.iter().chain(&written.wildcard_parameter),
                 module,
-            )
+            )?;
+            engine.define_callable(&callable, module)
         })?;
         load.result.functions.push(written);
-        let callable = CallingConstruct::Callable(callable);
-        self.define_or_defer(callable, module, declared, load)
+        Ok(())
     }
 
     fn load_generic(
@@ -1755,7 +1709,6 @@ impl Engine {
             self.declare_part(Source::Callable(&callable), module, usize::MAX);
             return Err(error);
         }
-        let declared = self.template_declarations.len();
         self.reading(Source::Callable(&callable), module, |engine| {
             let expressions: Vec<_> = method_queries(&written).chain(&written.body).collect();
             engine.prepare_callable_expressions(&expressions, &written.span, module)?;
@@ -1768,11 +1721,11 @@ impl Engine {
                     .map(|parameter| &parameter.name)
                     .chain(&written.wildcard_parameter),
                 module,
-            )
+            )?;
+            engine.define_callable(&callable, module)
         })?;
         load.result.methods.push(written);
-        let callable = CallingConstruct::Callable(callable);
-        self.define_or_defer(callable, module, declared, load)
+        Ok(())
     }
 
     /// Check what in a callable's body and queries does not depend on other
@@ -2776,7 +2729,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn validate_rule_action_callables(
+    fn validate_rule_action_callables(
         &self,
         rule: &RuleConstruct,
         current_module: crate::modules::ModuleId,
@@ -3648,8 +3601,8 @@ impl Engine {
         Ok(())
     }
 
-    // Templates must exist where the expression is written, also for a
-    // construct that is defined later because of a forward reference.
+    /// Check the queries and calls of an expression, but not whether the functions
+    /// that a query calls are declared.
     fn validate_expression_query_structure(
         &self,
         expr: &ActionExpr,

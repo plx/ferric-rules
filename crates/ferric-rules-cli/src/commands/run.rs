@@ -41,7 +41,7 @@ pub fn execute(json_mode: bool, file_path: &Path) -> i32 {
     }
     let mut session = ReplSession::with_engine(engine, Some(json_mode));
     if construct_only {
-        // Keep one load for ordinary files, including its forward declarations.
+        // An ordinary file is one load, which reports the errors of all its forms.
         if session.load_source(&source).is_err()
             || session.cmd_reset().is_err()
             || session.cmd_run(None).is_err()

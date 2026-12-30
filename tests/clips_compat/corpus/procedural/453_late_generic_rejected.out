@@ -1,0 +1,7 @@
+
+[EXPRNPSR3] Missing function declaration for size.
+
+ERROR:
+(deffunction MAIN::total
+   (?a ?b)
+   (+ (size

@@ -1,0 +1,22 @@
+
+[EXPRNPSR3] Missing function declaration for is-odd.
+
+ERROR:
+(deffunction MAIN::is-even
+   (?n)
+   (if (= ?n 0)
+      then
+      TRUE
+      else
+      (is-odd
+
+[EXPRNPSR3] Missing function declaration for is-even.
+
+ERROR:
+(deffunction MAIN::is-odd
+   (?n)
+   (if (= ?n 0)
+      then
+      FALSE
+      else
+      (is-even

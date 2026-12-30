@@ -1,0 +1,7 @@
+
+[EXPRNPSR3] Missing function declaration for square.
+
+ERROR:
+(defmethod MAIN::area
+   ((?x INTEGER))
+   (square

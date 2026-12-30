@@ -50,7 +50,7 @@ pub(crate) fn check_source_size(bytes: usize) -> Result<(), LoadError> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(crate) struct LoadBudget {
     nodes: usize,
     bytes: usize,

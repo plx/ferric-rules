@@ -138,7 +138,7 @@ impl Engine {
     /// Of the relations that the rejected `source` declared, all after the first
     /// `declared` declarations, keep those that CLIPS reads before the error, and
     /// return the error if it is known here.
-    pub(crate) fn forget_unread(
+    fn forget_unread(
         &mut self,
         source: Source<'_>,
         module: ModuleId,

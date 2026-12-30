@@ -275,9 +275,10 @@ test("snapshot file constructors preserve typed errors and bound sparse inputs",
 
 test("requested recursion limits retain the effective 32-call native ceiling", () => {
   for (const [depth, expected] of [[8, HaltReason.AgendaEmpty], [40, HaltReason.ActionError]] as const) {
+    // Each function calls the one that is defined before it.
     const functions = Array.from({ length: depth }, (_, index) =>
-      `(deffunction hop${index} () ${index + 1 < depth ? `(hop${index + 1})` : "42"})`).join("\n");
-    const engine = Engine.fromSource(`${functions} (defrule once => (assert (answer (hop0))))`, { maxCallDepth: 256 });
+      `(deffunction hop${index} () ${index > 0 ? `(hop${index - 1})` : "42"})`).join("\n");
+    const engine = Engine.fromSource(`${functions} (defrule once => (assert (answer (hop${depth - 1}))))`, { maxCallDepth: 256 });
     try {
       assert.equal(engine.run().haltReason, expected);
       if (depth === 8) assert.deepEqual(engine.findFacts("answer")[0].fields, [42]);
