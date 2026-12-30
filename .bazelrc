@@ -64,15 +64,6 @@ common:ci --skip_incompatible_explicit_targets
 # CI caches downloads, not the several times larger unpacked repositories.
 common:ci --repo_contents_cache=
 
-# ── Remote cache (optional) ──────────────────────────────────────────────────
-# Reads need `--remote_header=x-buildbuddy-api-key=KEY` in .bazelrc.user.
-common:remote --remote_cache=grpcs://remote.buildbuddy.io
-common:remote --remote_cache_compression
-common:remote --remote_timeout=10m
-common:remote --noremote_upload_local_results
-common:remote-write --config=remote
-common:remote-write --remote_upload_local_results
-
 # ── Swift ────────────────────────────────────────────────────────────────────
 # Tests the native libraries in bindings/swift/Artifacts, which
 # `bazel run //bindings/swift:stage` put there, instead of building them.
