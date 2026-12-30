@@ -121,8 +121,7 @@ fn repl_exit_command() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let bin = env!("CARGO_BIN_EXE_ferric");
-    let mut child = Command::new(bin)
+    let mut child = Command::new(ferric_program())
         .args(["repl"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -143,8 +142,7 @@ fn repl_quit_command() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let bin = env!("CARGO_BIN_EXE_ferric");
-    let mut child = Command::new(bin)
+    let mut child = Command::new(ferric_program())
         .args(["repl"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -164,7 +162,7 @@ fn repl_quit_command() {
 fn repl_eof_exits_zero() {
     use std::process::{Command, Stdio};
 
-    let bin = env!("CARGO_BIN_EXE_ferric");
+    let bin = ferric_program();
     let child = Command::new(bin)
         .args(["repl"])
         .stdin(Stdio::piped())
@@ -183,8 +181,7 @@ fn repl_define_and_run_rule() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let bin = env!("CARGO_BIN_EXE_ferric");
-    let mut child = Command::new(bin)
+    let mut child = Command::new(ferric_program())
         .args(["repl"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -214,8 +211,7 @@ fn repl_facts_command() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let bin = env!("CARGO_BIN_EXE_ferric");
-    let mut child = Command::new(bin)
+    let mut child = Command::new(ferric_program())
         .args(["repl"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -250,7 +246,7 @@ fn repl_assert_evaluates_ordered_and_template_fields() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ferric"))
+    let mut child = Command::new(ferric_program())
         .args(["repl"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -287,7 +283,7 @@ fn repl_assert_errors_preserve_completed_facts_and_continue() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ferric"))
+    let mut child = Command::new(ferric_program())
         .args(["repl"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -326,7 +322,7 @@ fn repl_reset_reports_deffacts_expression_error() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ferric"))
+    let mut child = Command::new(ferric_program())
         .args(["repl"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

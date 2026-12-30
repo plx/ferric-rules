@@ -34,8 +34,8 @@ test("worker and pool limits reject unsafe numbers and accumulated progress cann
   } finally { await Promise.all([engine.close(), pool.close()]); }
 });
 
-
-test("worker constructors reject invalid numeric configuration and snapshot selectors", { timeout: 10000 }, async () => {
+// Starts more than a dozen workers, one after another.
+test("worker constructors reject invalid numeric configuration and snapshot selectors", { timeout: 30000 }, async () => {
   for (const options of [{ maxCallDepth: -1 }, { maxCallDepth: 1.5 }, { maxPartialMatches: 0 }, { maxSplitAttempts: 0 }, { strategy: 2 ** 32 }, { encoding: 0.5 }]) {
     await assert.rejects(EngineHandle.create(options), /maxCallDepth|maxPartialMatches|maxSplitAttempts|strategy|encoding/);
     // Pools instantiate named engines lazily on first use.

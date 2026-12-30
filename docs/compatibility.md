@@ -35,18 +35,18 @@ evidence boundary.
 The broadest evidence for the language behavior in this document is
 [`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1923
 small programs, each with the exact output of CLIPS 6.30 as its golden.
-`cargo test --workspace` runs all of them. A conforming program must reproduce
-its golden byte for byte, and again after a CBOR snapshot round trip (and a
-JSON one, unless it holds a non-finite float). When its deffacts precede its
-rules, it must also print the same lines with the rules loaded after `reset`,
-in any order, since CLIPS orders those activations differently. A program that
-CLIPS rejects must fail in Ferric at the same stage (load or run).
-`just compat-corpus-reference` rechecks every golden against the pinned CLIPS
-6.30 Docker image. The standalone and PR comparison reports lead with the
+`bazel test //crates/ferric-rules:compat_corpus` runs all of them. A conforming
+program must reproduce its golden byte for byte, and again after a CBOR snapshot
+round trip (and a JSON one, unless it holds a non-finite float). When its deffacts
+precede its rules, it must also print the same lines with the rules loaded after
+`reset`, in any order, since CLIPS orders those activations differently. A program
+that CLIPS rejects must fail in Ferric at the same stage (load or run).
+`bazel test //tests/compat:gate_test` rechecks every golden against the pinned
+CLIPS 6.30. The comparison reports of pull requests lead with the
 manifest's declared case, conformance (including expected-error), and known-gap
 counts. They separately show whether matching Ferric and reference runs
 verified that revision; a manifest declaration or historical verification
-stamp alone is not a passed run. Main CI verifies the goldens automatically.
+stamp alone is not a passed run. CI verifies the goldens automatically.
 
 A known difference is recorded on its case as a `gap` entry holding Ferric's
 exact current output, so the test fails if the behavior changes in either

@@ -1,0 +1,19 @@
+load(":defs.bzl", "bindings_conformance_tests")
+
+filegroup(
+    name = "corpus",
+    srcs = ["corpus.json"] + glob(["fixtures/*.clp"]),
+    visibility = ["//visibility:public"],
+)
+
+bindings_conformance_tests(
+    name = "conformance",
+    adapters = {
+        "c": "//tests/bindings-conformance/adapters/c:adapter",
+        "go": "//bindings/go/cmd/bindings-conformance",
+        "node": "//packages/ferric:bindings_conformance_adapter",
+        "python": "//crates/ferric-rules-python:bindings_conformance_adapter",
+        "rust": "//tools/bindings-conformance-adapter",
+        "swift": "//bindings/swift:conformance_adapter",
+    },
+)

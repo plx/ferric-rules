@@ -1,0 +1,17 @@
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+# CI starts these with the runner's python3, before Bazel, so they use only the
+# standard library.
+py_library(
+    name = "select_targets",
+    srcs = ["select_targets.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "select_targets_test",
+    size = "small",
+    srcs = ["select_targets_test.py"],
+    deps = [":select_targets"],
+)

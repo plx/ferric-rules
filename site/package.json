@@ -13,10 +13,10 @@
     "format:check": "prettier --check .",
     "spellcheck": "cspell . --no-progress",
     "lint": "npm run format:check && npm run check && npm run typecheck && npm run spellcheck",
-    "test": "playwright test",
-    "test:headed": "playwright test --headed",
+    "test": "npm run build && playwright test",
+    "test:headed": "npm run build && playwright test --headed",
     "test:report": "playwright show-report",
-    "validate": "npm run lint && npm run build && npm run test"
+    "validate": "npm run lint && npm run test"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.4",

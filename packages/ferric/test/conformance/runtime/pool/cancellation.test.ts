@@ -172,8 +172,9 @@ test("E-005 evaluate in-execution abort uses cooperative halt", async () => {
   );
   try {
     const ac = new AbortController();
-    // Abort after a short delay.
-    setTimeout(() => ac.abort(), 50);
+    // The loop never ends by itself, so the delay only has to be long enough
+    // for a rule to fire on a busy machine.
+    setTimeout(() => ac.abort(), 250);
 
     const result = await pool.evaluate("test", {
       facts: [{ kind: "ordered", relation: "counter", fields: [0] }],

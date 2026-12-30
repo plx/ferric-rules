@@ -492,7 +492,7 @@ def _omitted_rows_line(total: int, files: str) -> list[str]:
     omitted = total - MARKDOWN_DETAIL_ROWS
     if omitted <= 0:
         return []
-    return ["", f"\u2026 {omitted} more rows in {files} in the `compat-diff-report` artifact."]
+    return ["", f"\u2026 {omitted} more rows in {files} in the `compat-report` artifact."]
 
 
 def format_scanner_markdown(

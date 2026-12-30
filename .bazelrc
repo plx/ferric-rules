@@ -1,0 +1,75 @@
+# Settings for every Bazel command in this repository. A personal
+# `.bazelrc.user` (ignored by git) is read last.
+
+common --enable_platform_specific_config
+
+# ── Hermeticity ──────────────────────────────────────────────────────────────
+# Compilers come from MODULE.bazel, never from the host, so that a cache entry
+# means the same thing on a laptop and on every CI runner.
+common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+common --sandbox_default_allow_network=false
+
+# ── Caching ──────────────────────────────────────────────────────────────────
+# One cache for all checkouts and worktrees of this repository. Bazel trims it
+# while the server is idle.
+common --disk_cache=~/.cache/ferric-rules/bazel-disk
+common --experimental_disk_cache_gc_max_size=20G
+common --experimental_disk_cache_gc_max_age=30d
+
+# ── Rust ─────────────────────────────────────────────────────────────────────
+# Lint levels come from [lints] in each Cargo.toml; warnings are errors.
+common --@rules_rust//rust/settings:rustfmt.toml=//:rustfmt.toml
+common --@rules_rust//rust/settings:clippy_flag=-Dwarnings
+common --@rules_rust//rust/settings:extra_rustc_flag=-Dwarnings
+# Nothing on Linux links for macOS, so do not download Apple's SDK.
+common:linux --@rules_rust//rust/settings:use_hermetic_macos_sdkroot=false
+
+# `--config=lint` adds clippy and rustfmt to whatever is being built or tested.
+common:lint --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+common:lint --aspects=@rules_rust//rust:defs.bzl%rustfmt_aspect
+common:lint --output_groups=+clippy_checks,+rustfmt_checks
+
+# Cargo's `release` profile for a whole command, such as `bazel run` of a bench.
+# //bazel/rust:profiles.bzl does the same for single targets.
+common:release --compilation_mode=opt
+common:release --@rules_rust//rust/settings:lto=fat
+common:release --@rules_rust//rust/settings:codegen_units=1
+common:release --@rules_rust//rust/settings:extra_rustc_flag=-Cstrip=symbols
+
+# Tests exactly what ships, which takes longer; see //bazel/rust:shipped.
+common:shipped --//bazel/rust:shipped=release
+
+# ── Go ───────────────────────────────────────────────────────────────────────
+# Go code here is only built to be tested. This is a flag and not an attribute of
+# go_test, whose transition would build the C++ toolchain's runtimes once more.
+common --@rules_go//go/config:race
+
+# ── Tests ────────────────────────────────────────────────────────────────────
+common --test_output=errors
+common --test_summary=terse
+
+# ── CI ───────────────────────────────────────────────────────────────────────
+# .github/actions/setup-bazel turns this on through ~/.bazelrc.
+common:ci --lockfile_mode=error
+common:ci --keep_going
+common:ci --verbose_failures
+common:ci --color=yes
+common:ci --curses=no
+common:ci --show_progress_rate_limit=30
+common:ci --test_summary=short_uncached
+# Thousands of links for tests whose results come from the cache.
+common:ci --nobuild_runfile_links
+# bazel-diff also selects targets for other platforms.
+common:ci --skip_incompatible_explicit_targets
+# CI caches downloads, not the several times larger unpacked repositories.
+common:ci --repo_contents_cache=
+
+# ── Swift ────────────────────────────────────────────────────────────────────
+# Tests the native libraries in bindings/swift/Artifacts, which
+# `bazel run //bindings/swift:stage` put there, instead of building them.
+common:staged-swift-artifacts --//bindings/swift:staged
+
+# ── This machine ─────────────────────────────────────────────────────────────
+# Written by `just setup` when the disk is small; see scripts/small-disk.sh.
+try-import %workspace%/small-disk.bazelrc
+try-import %workspace%/.bazelrc.user

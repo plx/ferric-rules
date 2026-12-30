@@ -4,8 +4,6 @@
  * Valid-engine failures must publish the same current text to the engine
  * snapshot and the thread-local global fallback. Pre-handle failures can
  * update only the global channel. Interleaved engines must remain isolated.
- *
- * Run through `just ffi-c-harness`.
  */
 
 #include <inttypes.h>

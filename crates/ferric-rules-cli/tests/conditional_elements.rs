@@ -1,6 +1,10 @@
 //! CLI consumers receive actionable, located conditional-element diagnostics.
 
+mod program;
+
 use std::process::Command;
+
+use program::ferric_program;
 
 #[test]
 fn unsupported_conditional_elements_are_located_in_text_and_json() {
@@ -21,7 +25,7 @@ fn unsupported_conditional_elements_are_located_in_text_and_json() {
         .unwrap();
         for command in ["run", "check"] {
             for json in [false, true] {
-                let mut invocation = Command::new(env!("CARGO_BIN_EXE_ferric"));
+                let mut invocation = Command::new(ferric_program());
                 invocation.arg(command);
                 if json {
                     invocation.arg("--json");
@@ -86,7 +90,7 @@ fn nested_bindings_disjunction_and_quantified_tests_execute_through_cli() {
     ] {
         std::fs::write(&path, source).unwrap();
         for command in ["check", "run"] {
-            let output = Command::new(env!("CARGO_BIN_EXE_ferric"))
+            let output = Command::new(ferric_program())
                 .arg(command)
                 .arg(&path)
                 .output()

@@ -1,0 +1,28 @@
+exports_files(
+    [
+        "Cargo.lock",
+        "Cargo.toml",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "README.md",
+        "THIRD_PARTY_NOTICES.md",
+        "justfile",
+        "rust-toolchain.toml",
+        "rustfmt.toml",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# What decides which dependencies and licenses are acceptable.
+filegroup(
+    name = "cargo_policy",
+    srcs = [
+        "THIRD_PARTY_NOTICES.md",
+        "about.toml",
+        "deny.toml",
+        "licenses/third-party-notices.hbs",
+        "//crates/ferric-rules-python:LICENSE-APACHE",
+        "//crates/ferric-rules-python:LICENSE-MIT",
+    ],
+    visibility = ["//tools/dependency-policy:__pkg__"],
+)

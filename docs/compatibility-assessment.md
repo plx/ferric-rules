@@ -1,6 +1,6 @@
 # Compatibility assessment oracles
 
-The `just compat-*` pipeline reports two separate evidence sets: the granular
+The assessment in `//tests/compat` reports two separate evidence sets: the granular
 CLIPS compatibility corpus and the legacy example oracles. Reports lead with
 the corpus's declared counts and the actual Ferric/reference verification
 status. Static example inventory is not execution evidence. Matching process
@@ -18,21 +18,29 @@ known-gap characterizations, and expected load/run errors. Expected errors are
 a subset of conformance, while an accepted known gap remains a gap. Neither
 case counts nor the manifest's historical reference stamp prove a current run.
 
-After building the pinned reference image, capture and verify the full corpus:
+Verify the full corpus, and write the evidence for the checked-out commit to a
+directory:
 
 ```console
-just compat-corpus-evidence "$PWD/.ferric-compat/corpus-evidence"
-just compat-report --corpus-summary "$PWD/.ferric-compat/corpus-evidence/summary.json"
+bazel test //tests/compat:gate_test
+bazel run //tests/compat:bind -- .ferric-compat/evidence
 ```
 
-The evidence recipe records the actual checkout revision, dirty state, fresh
-run ID, manifest digest, and each case's source/input/execution-contract and
-golden digests. It runs the Ferric corpus tests and all registered cases against
-the pinned CLIPS container. Reference calls use a positive 120-second timeout,
-including image/version probes, with four case workers. Reference provenance
-includes the immutable image ID and observed CLIPS version.
+Bazel collects the evidence as build outputs and caches it, so an unchanged
+corpus costs nothing. `//tests/compat:goldens` runs every registered case in
+pinned CLIPS, and `//tests/compat:corpus` runs them in Ferric; both record the
+manifest digest and each case's source/input/execution-contract and golden
+digests. Reference calls use a positive 120-second timeout, including the version
+probe, with four case workers. Reference provenance includes a digest of every
+file that runs and the observed CLIPS version.
 
-`summary.json` retains declared counts separately from selected, reported, and
+A cached result names no commit, because it depends on its inputs only: it holds
+the all-zero revision. `bind` compares the recorded digests with the checkout,
+and the recorded Ferric executable with the one it was given. Only when they
+agree does it write the revision and the dirty state into `corpus.json` and
+`compat-manifest.json`; otherwise it refuses.
+
+`corpus.json` retains declared counts separately from selected, reported, and
 accepted results, command exit codes, failures, and infrastructure errors.
 Complete matching Ferric and reference results are required for verification;
 a filtered pass, old raw observations without a verdict sidecar, or missing
@@ -40,13 +48,17 @@ reference evidence stays partial or unavailable. A dirty checkout is explicitly
 reported as working-tree evidence. Replay and host-test counts are separate
 from the corpus case count.
 
-Compare captured revisions without rereading an unrelated checkout:
+Compare the checked-out revision with another one:
 
 ```console
-just compat-diff BASE_MANIFEST HEAD_MANIFEST \
-  --base-corpus-summary BASE_EVIDENCE/summary.json \
-  --head-corpus-summary HEAD_EVIDENCE/summary.json
+tools/ci/compare_compat.sh BASE_REVISION .ferric-compat/comparison
 ```
+
+The script assesses the base in the same checkout with the base's own tools,
+unless `.ferric-compat/comparison/base` already holds its evidence, and then
+compares the two directories without rereading either revision's sources. It
+refuses a base in which an engine failed on a program: that program has no outcome
+there, so the head could not lose one.
 
 A gap-to-conformance change is verified only with matching scenario/golden
 identity and successful evidence on both sides. Reports distinguish declaration
@@ -90,8 +102,7 @@ No normalizer is applied globally. Duplicate facts and values remain
 significant.
 
 When a fixture or generated harness changes, update both digests in its
-declaration. `just compat-scan` rejects a stale declaration before an engine is
-started.
+declaration. The scan rejects a stale declaration before an engine is started.
 
 Version 2 adds a strict, digest-bound scenario for regressions that cannot be
 represented by one `load`, `reset`, `run` sequence. Its ordered `sources` array
@@ -170,35 +181,60 @@ whether they become a diagnostic; fixture text alone cannot create one.
 Diagnostic payloads are length-framed so native messages containing delimiters
 or newlines remain exact.
 
-The native observer is built into `ferric-rules/clips-reference:latest` from
-`docker/clips-reference/`. Rebuild that local image after changing the
-observer:
+The reference consists of pinned Debian files and the observer that Bazel builds
+from `docker/clips-reference/`. It runs in one of two ways:
+
+- **Without a container**, on Linux. Debian's own dynamic loader starts CLIPS or
+  the observer directly on the host, with an empty environment and only the
+  declared libraries. `ferric-clips-confine` first takes away every right to
+  change a file, with Landlock, which needs Linux 5.13 or later. All of
+  `//tests/compat` does this, inside Bazel's sandbox, which blocks the network.
+  The programs that `bazel run` starts are not in that sandbox.
+- **In a container**, `ferric-rules/clips-reference:latest`, on other hosts:
+  no network, no capabilities, a read-only root and a read-only workspace.
+  `bazel run //docker/clips-reference:load` puts the image into the local Docker
+  daemon; it publishes nothing.
+
+`//docker/clips-reference:runtime_matches_image_test` checks that both are the
+same bytes. `//tools/ferric-tools:test_clips_reference_container`, which needs a
+Docker daemon and must be named to run, checks that they behave the same.
+
+Without the container, a fixture can read files of the host. No secret of the
+protocol is among them: the per-run key reaches the observer on its standard input
+only.
+
+Bazel can block the network only where it may create user namespaces, and says
+nothing when it cannot. The actions that run engines therefore fail when they find
+a route to the network. Ubuntu 24.04 needs this setting:
 
 ```console
-docker build -t ferric-rules/clips-reference:latest docker/clips-reference
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 ```
 
-Run `just compat-observer-test` after the image is available when changing the
-observer. The live regression checks imported facts are emitted only once and
-same-named private templates retain their actual modules. It also checks that
-capture adds no fixture output or diagnostics. CI runs this test before the
-pinned compatibility assessment.
+`//tools/ferric-tools:test_clips_reference_integration` covers the observer
+itself. It checks that imported facts are emitted only once, that same-named
+private templates retain their actual modules, that capture adds no fixture output
+or diagnostics, that the observer reads only regular files of its workspace, and
+that no program can change a file.
 
-Do not use `just clips-build` for a local-only rebuild: that recipe publishes
-unless invoked with its explicitly local options.
+To run a program in the pinned CLIPS:
 
-The image pins Debian by manifest digest and CLIPS by package version. Before
-execution, the runner obtains one strict provenance record containing the
-engine/package versions, platform, measured CLIPS executable and library
-SHA-256 digests, base-image digest, and local image ID. That record is stored as
-top-level manifest `reference` evidence.
+```console
+bazel run //tools/ferric-tools:clips-reference -- run --quiet --file FILE
+```
 
-The runner also hashes the exact release-mode Ferric executable before and
-after assessment and records the explicitly supplied 40-character revision
-SHA. Hosted gates establish that mapping by building from a clean checkout of
-the recorded revision; the executable digest remains the authoritative byte
-identity for local assessments of a dirty tree. The resulting top-level
-`candidate` record contains both values. A stale manifest identity, unreadable
+`bazel/containers.MODULE.bazel` pins Debian by manifest digest and every package
+by its version and SHA-256. Before execution, the runner obtains one strict
+provenance record containing the engine/package versions, platform, measured CLIPS
+executable and library SHA-256 digests, base-image digest, and an identity: the
+local image ID, or without a container a digest of every file that runs. That
+record is stored as top-level manifest `reference` evidence.
+
+The runner also hashes the exact Ferric executable before and after assessment and
+records the supplied 40-character revision SHA, which `bind` replaces as described
+above. The executable digest remains the authoritative byte identity for local
+assessments of a dirty tree. The resulting top-level `candidate` record contains
+both values. A stale manifest identity, unreadable
 or symlinked executable, or executable that changes during the run fails before
 the result can be accepted.
 
@@ -255,27 +291,39 @@ improvements.
 Run the assessment from the repository root:
 
 ```console
-just assess-compatibility
+bazel test //tests/compat:gate_test
 ```
 
-That recipe builds the pinned reference image and release Ferric candidate,
-verifies the complete granular corpus, checks the native observer, scans the
-legacy inventory, generates and verifies selected oracle library harnesses
-inside `.ferric-compat/`, runs every structured oracle through both engines,
-enforces the reviewed policy, and reports both evidence sets. The lower-level
-equivalent is:
+That test is the blocking verdict on evidence that these targets collect:
+
+| Target | Runs | Depends on |
+| --- | --- | --- |
+| `//tests/compat:goldens` | the granular corpus in CLIPS | corpus, reference |
+| `//tests/compat:corpus` | the granular corpus in Ferric | corpus, engine |
+| `//tests/compat:plan` | legacy scan, harness generation and its check | examples, tools |
+| `//tests/compat:examples` | every structured oracle in both engines, then the reviewed policy | plan, engine, reference |
+
+Evidence is a build output and the verdict is a test: a collecting action succeeds
+even when an engine fails, so the failure is retained, and `gate_test` rejects it.
+The action itself fails when the examples and their registry do not fit together,
+and when CLIPS or its observer gave no result for a program, which says nothing
+about Ferric and must not be cached. `bind` writes the evidence of a rejected
+commit as well, with the composed inputs of failed runs in `failures/`. It refuses a
+checkout in which a fixture is a symlink, because Bazel would assess the target of the
+link, which no diff shows.
+
+`//tests/compat:ferric` is the assessed program. By default, and in pull requests,
+it is the optimized build that other tests share. With `--config=shipped` it is
+exactly the released program, with link-time optimization and without optional
+features. Runs on `main` assess both. The default is the one of the flag
+`//bazel/rust:shipped`.
+
+To diagnose one fixture, run the steps by hand. They write to the checkout:
 
 ```console
-cargo build --release -p ferric-rules-cli
-docker build -t ferric-rules/clips-reference:latest docker/clips-reference/
-just compat-corpus-evidence "$PWD/.ferric-compat/corpus-evidence"
-just compat-observer-test
-just compat-scan
-just harness-gen
-just harness-gen --check
-just compat-run --all --require-selected --candidate-sha "$(git rev-parse HEAD)"
-just compat-ci-gate --expected-commit-sha "$(git rev-parse HEAD)"
-just compat-report --corpus-summary "$PWD/.ferric-compat/corpus-evidence/summary.json"
+bazel run //tools/ferric-tools:compat-scan
+bazel run //tools/ferric-tools:harness-gen
+bazel run //tools/ferric-tools:compat-run -- --file ferric-semantic/fr-rete-005.clp
 ```
 
 `--require-selected` makes a zero-fixture or declaration-free selection an
@@ -294,16 +342,9 @@ harness control as equivalent from raw engine observations, verifies complete
 candidate/reference provenance and manifest totals, and rejects every missing,
 partial, vacuous, or unexplained result.
 
-The semantic matrix also has an exact policy gate:
-
-```console
-just compat-semantic-lane
-```
-
-`compat-semantic-lane` rescans, runs every `ferric-semantic` scenario against
-both engines, and then enforces
-`tests/examples/compat-semantic-policy.json`. Every required scenario ID must be
-present exactly once. The current matrix contains 57 scenarios; the separate
+The semantic matrix also has an exact policy gate, which `compat-ci-gate` includes.
+It enforces `tests/examples/compat-semantic-policy.json`. Every required scenario ID
+must be present exactly once. The current matrix contains 57 scenarios; the separate
 empty-output control brings the legacy lane to 58 oracle identities.
 Equivalence is accepted only with valid, mismatch-free evidence. A temporary known divergence
 must match its issue-linked reason,
@@ -315,15 +356,10 @@ digests for the active platform.
 `compat-report` exposes declaration, lifecycle, effect, oracle version,
 normalization, diagnostic phase/category/continuation, and process termination
 evidence. Legacy improvements also require a stable source/composed identity and
-oracle contract; changed expectations are identified as oracle changes. Compare
-legacy manifests alone with:
+oracle contract; changed expectations are identified as oracle changes.
 
-```console
-just compat-diff BASE_MANIFEST HEAD_MANIFEST
-```
-
-The PR compatibility workflow also retains a scanner-only comparison. It
-captures each revision's manifest immediately after `compat-scan`, before
+`tools/ci/compare_compat.sh` also retains a scanner-only comparison of each
+revision's `scan.json`, the manifest as `compat-scan` wrote it, before
 `compat-run` can replace the scanner's classification and reason with runtime
 results. The Markdown and TSV summaries compare `features`,
 `unsupported_features`, classification, reason, runability, and structured scan
@@ -331,27 +367,15 @@ status and issues. The JSON artifact additionally retains the complete
 `feature_scan` detections, reasons, issues, and exact spans for every reported
 file. A base manifest without `feature_scan` is identified as legacy evidence
 instead of reporting every file as changed. Scanner changes are review evidence
-and do not fail CI; failure to generate the retained artifacts does fail the
-workflow.
+and do not fail CI; failure to generate the retained artifacts does.
 
-The standalone (push to `main`) and pull-request comparison jobs run the full
-pinned-reference corpus check with 120-second per-call limits, followed by the
-legacy scan → selected harness generation → harness verification → dual-engine
-run → policy-gate lane. Standalone and head checks are blocking. The comparison
-workflow uses head Python assessment tooling on the base checkout, but never overlays head
-Rust sources into the base binary. The base corpus summary explicitly records
-the resulting dirty checkout; an older base without a verdict sidecar remains
-unverified rather than borrowing head evidence. A failed base corpus run is
-retained and reported while the comparison continues to the strict head gate;
-this lets a corrected head pass without changing the base's evidence. A failed
-base cannot establish a verified before/after fix. Base capture and legacy
-assessment failures still stop the job. Report finalization and artifact
-upload use GitHub Actions `always()` handling, so a missing reference image,
-harness failure, state/output divergence, or policy violation still produces a
-manifest or explicit fallback status plus candidate/reference provenance and
-retained failure inputs; those postmortem steps do not change the failed job
-conclusion. Pull requests expose the stable `PR Compatibility Gate` aggregation
-context for repository rules.
+In CI, two checks block a pull request: `gate_test` on the head, and
+`tools/ci/compare_compat.sh`, which fails when the head lost a compatible outcome
+that the base has. The base is assessed by its own tools, so that its evidence is
+what main's run stored; a change to the tools can therefore appear as a difference
+in the report, and the readers of manifests must keep accepting the previous
+schema. The base's evidence cannot make the head's gate pass. A failed base cannot
+establish a verified before/after fix.
 
 The blocking gates reject unverified claimed oracle outcomes and required
 evidence-coverage loss for both supported manifest schemas. Scanner-only label

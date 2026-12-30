@@ -95,25 +95,29 @@ than elsewhere.
   `engine.rs`). Changing the field order or width of `FerricValue` or
   `FerricConfig` breaks the ABI.
 - **Generated header location.** `build.rs` writes `ferric.h` only into
-  `OUT_DIR`, and only `just generate-ffi-header` copies it into the tracked
-  `ferric.h` and the Go copy. A build script that writes into the source tree
+  `OUT_DIR`, and only `bazel run //crates/ferric-rules-ffi:update_header` copies it
+  into the tracked `ferric.h` and the Go copy. A build script that writes into the source tree
   rewrites tracked files on ordinary builds, breaks read-only and vendored
   builds, and races between parallel profile builds. CI cannot see this, because
   the bytes it writes match the committed header. The script also tells Cargo
-  which files decide the header (`rerun-if-changed`). Without an entry for a new
-  input, `check` and `generate` use an old header in a tree that is built.
+  which files decide the header (`rerun-if-changed`). A new input also goes into the
+  `data` of `:build_script`, or Bazel tests an old header.
 - **Test-only panic injection.** `maybe_inject_test_panic` in `src/boundary.rs`
-  stays behind `cfg(ferric_ffi_test_panic_injection)`. `build.rs` sets that cfg
-  only when `FERRIC_FFI_TEST_PANIC_INJECTION_BUILD=1`, as
-  `scripts/ffi-panic-harness.sh` does. If the gate is removed, any process with
-  `FERRIC_FFI_TEST_PANIC` set makes the named export fail with its panic
-  sentinel.
+  stays behind `cfg(ferric_ffi_test_panic_injection)`, which only
+  `:ferric_rules_ffi_static_panic_injection` sets. If the gate is removed, any
+  process with `FERRIC_FFI_TEST_PANIC` set makes the named export fail with its
+  panic sentinel.
+- **C tests that check nothing.** The C programs run under ASan, LSan and UBSan, or
+  under TSan with an instrumented Rust library. `canary_*_test` proves that each
+  sanitizer reports a real bug. `panic_containment_c_test` runs on an unoptimized
+  library, and `panic_containment_shipped_c_test` on an optimized one, which is the
+  release build on `main`.
 
 ## Always check
 
 - **Adding or removing an export.**
   - Update the export count asserted in `src/tests/header.rs` and in
-    `scripts/ffi-panic-harness.sh`.
+    `tests/exports_test.sh`.
   - Add `BOUNDS_ANNOTATIONS` entries in `build.rs` for NUL-terminated and
     pointer-plus-length parameters.
   - A new return category needs:
@@ -138,9 +142,9 @@ than elsewhere.
 - **Contract text.** The five copies of the contract text must agree with each
   other and must not promise more than the code does. Overclaims have been
   caught here before.
-- **C harness wiring.** A new `tests/c/*.c` file must be listed in exactly one
-  of `scripts/ffi-c-harness.sh`, `scripts/ffi-tsan-harness.sh` or
-  `scripts/ffi-panic-harness.sh`. Otherwise it never runs.
+- **C harness wiring.** A new `tests/c/*.c` file must be named in `BUILD.bazel`, in
+  the list of `c_asan_ubsan_test` or in a `c_tsan_test`. In a plain `cc_test`, no
+  sanitizer sees it.
 - **New exported `unsafe fn`.** It needs a `# Safety` section.
 
 ## Evidence required

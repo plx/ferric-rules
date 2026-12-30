@@ -18,37 +18,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build ferric-rules site
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: site
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-          fi
-      - name: Build
-        run: npm run build
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site/dist
-
   deploy:
-    name: Deploy to GitHub Pages
-    needs: build
+    name: Build and deploy to GitHub Pages
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-bazel
+      - run: |
+          bazel build //site:dist
+          cp -RL bazel-bin/site/dist "$RUNNER_TEMP/dist"
+          chmod -R u+w "$RUNNER_TEMP/dist"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/dist
       - id: deployment
         uses: actions/deploy-pages@v5

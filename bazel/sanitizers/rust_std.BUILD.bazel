@@ -1,0 +1,21 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_rust//rust:rust_stdlib_filegroup.bzl", "rust_stdlib_filegroup")
+
+package(default_visibility = ["//visibility:public"])
+
+_RUNTIME = glob(["lib/rustlib/*/lib/librustc-stable_rt.*.a"])
+
+rust_stdlib_filegroup(
+    name = "rust_std",
+    srcs = glob(
+        ["lib/rustlib/*/lib/*"],
+        exclude = _RUNTIME,
+    ),
+)
+
+# LLVM's runtime for the sanitizer, as Rust builds and ships it.
+cc_import(
+    name = "runtime",
+    alwayslink = True,
+    static_library = _RUNTIME[0],
+)

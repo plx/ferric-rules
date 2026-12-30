@@ -1,10 +1,10 @@
 # Cross-binding semantic conformance
 
 `corpus.json` is the language-neutral contract shared by the Rust, C, Go,
-Node, Python, and Swift adapters. `just bindings-conformance` runs every
-required case through every adapter, compares normalized JSON observations,
-and fails on missing results, unknown drift, or a deviation that has become
-stale.
+Node, Python, and Swift adapters. `bazel test //tests/bindings-conformance/...`
+has one test per binding. Each runs every required case through its adapter,
+compares normalized JSON observations, and fails on missing results, unknown
+drift, or a deviation that has become stale.
 
 | Binding | Adapter |
 | --- | --- |
@@ -15,13 +15,10 @@ stale.
 | Python | `crates/ferric-rules-python/tests/bindings_conformance_adapter.py` |
 | Swift | `bindings/swift/Sources/BindingsConformance` |
 
-The Swift package builds only on macOS with Apple Silicon and Xcode, so Swift is
-required there and left out elsewhere; the runner then prints `NOT RUN swift`
-with the number of deviations it did not check. Every other binding is required
-on every platform, and an adapter that is missing or cannot start is an error.
-`ferric-bindings-conformance --binding rust --binding swift` runs only the named
-adapters. The Swift CI job (`swift.yml`) uses that form after
-`scripts/build-swift.sh` and `scripts/build-bindings-conformance-swift.sh`.
+The Swift package builds only on macOS with Apple Silicon and Xcode, so Bazel
+skips `conformance_swift_test` elsewhere. Every other binding is required on
+every platform, an adapter that is missing or cannot start is an error, and
+`bindings_conformance_tests` in `defs.bzl` refuses a list without all six.
 
 The canonical result is the intended shared engine semantic. A binding may
 temporarily or deliberately differ only through an exact `deviations` entry

@@ -50,21 +50,43 @@ Important**, even if every test still passes.
 
   Removing a gap case is never a "fix".
 
-- **Container isolation.** The corpus reference run (`run_reference` in
-  `compat/corpus.py`) keeps
-  `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`
-  and force-removes its named container on timeout. The other fixture-executing
-  `docker run` calls (`scripts/clips-reference.sh` for `compat/run.py`, and
-  `perf/collect.py`) lack these flags, so moving a corpus run onto them weakens
-  isolation.
-- **Head tooling runs against the base checkout.** `compat-compare.yml` and
-  `perf-compare.yml` run this package from the PR head against the base
-  revision. Hard-coded crate names, paths or manifest schemas that break on an
-  older base are Important. `perf/collect.py` handles both crate layouts, and
-  both v3 and v4 manifests must still parse.
+- **Fixture isolation** (`compat/reference.py`). Everything that starts CLIPS goes
+  through its two runtimes, except the timing runs of `perf/collect.py`.
+  - `DockerRuntime` keeps
+    `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`
+    and the `:ro` workspace, and force-removes its named container on timeout.
+  - `NativeRuntime` keeps the empty environment, `--inhibit-cache` and the exact
+    library path, and starts everything through `ferric-clips-confine`, which
+    denies writes. Bazel's sandbox denies the network: the evidence actions keep
+    `block-network`, and their commands refuse to run where that had no effect.
+  - The nonce and the authentication key reach the observer on stdin only, never
+    in an argument list or the environment: a native fixture can read `/proc`.
+- **Evidence is not a verdict** (`compat/evidence.py`).
+  - The commands that run engines record every exit code and never turn a failure into a
+    missing field. `verify` rejects failed, missing and unfinished steps alike.
+  - Flag a change that drops one of these steps or options, or makes it conditional:
+    - `plan-examples` runs the harness generator again with `--check`, which compares
+      the written harnesses with the plan;
+    - `collect-examples` runs `compat.run` with `--all --require-selected`, for which
+      an empty selection is an error;
+    - it then runs `compat.ci_gate` with `--expected-commit-sha`, also after a failed
+      run.
+  - An action must fail, not record, when the result says something about the
+    machine instead of an engine: Bazel would cache it.
+  - Evidence from Bazel holds the all-zero commit. Only `bind` replaces it, after
+    it compared the corpus digests and the program's digest with the checkout, and
+    found no fixture that is a symlink.
+  - `compare` accepts a base only when all its engines ran. Otherwise a head could
+    lose an outcome that the base evidence does not have.
+- **Other revisions' evidence must stay readable.** `compare` reads what the base
+  revision's own tools wrote, and `perf-compare.yml` runs this package from the PR
+  head against the base revision. Hard-coded crate names, paths or manifest schemas
+  that break on an older base are Important. `perf/collect.py` handles both crate
+  layouts, and both v3 and v4 manifests must still parse.
 - **Paths and records.**
-  - Files passed to `scripts/clips-reference.sh` stay inside the repository,
-    under `.ferric-compat/`.
+  - Files that CLIPS loads are regular files inside the workspace; composed inputs
+    stay under `.ferric-compat/`. The evidence commands copy Bazel's inputs into
+    such a workspace instead of relaxing the symlink checks.
   - Relative `--ferric-bin` paths are resolved before any change of working
     directory.
   - A run killed by timeout or signal before the observer finished any
@@ -97,7 +119,14 @@ Important**, even if every test still passes.
 
   Scenario size limits must also stay identical across the three.
 
-- **Lockfile.** `uv.lock` stays current; CI uses `--locked`.
+- **Lockfile.** `uv.lock` stays current; `//tools/dependency-policy:ferric_tools_lock_test`
+  fails when it is not.
+- **New modules and programs.** A new package below `src/ferric_tools/` needs its
+  `py_library`, and a new program its `py_binary`, in `BUILD.bazel`; tests in a
+  subdirectory of `tests/` have no target, and only the ones directly in `tests/` are
+  reported when they lack one.
+- **What ran.** `gate_test` prints how many cases and outcomes it accepted. They
+  equal the cases of the corpus manifest and of the policies.
 
 ## Evidence required
 

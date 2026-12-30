@@ -63,11 +63,12 @@ contract" is normative.
     features) and in the workspace `pyo3` dependency in the root `Cargo.toml`.
   - Adding `locked` to `[tool.maturin]` breaks sdist builds (see the comment in
     `pyproject.toml`).
-  - `testing` never becomes a default feature. The consumer smoke asserts that
-    the wheel has no `engine_instance_count`.
+  - `testing` never becomes a default feature. `packaging/consumer_test.py`
+    asserts that the wheel has no `engine_instance_count`.
   - `PYO3_USE_ABI3_FORWARD_COMPATIBILITY` is forbidden.
-    `tests/test_support_contract.py` checks only the `justfile`, so look for it
-    in workflows and scripts too.
+    `tests/test_support_contract.py` checks only the `justfile` and
+    `bazel/python.MODULE.bazel`, so look for it in workflows, scripts and
+    `bazel/python/maturin_dist.py` too.
   - `#[pymodule(gil_used = true)]` stays, because free-threaded CPython is not
     supported.
 - **`halt()` and close cancellation.** `halt()` only sets the token that
@@ -85,8 +86,11 @@ contract" is normative.
   - `requires-python` and the classifiers;
   - `uv.lock`;
   - `SUPPORTED_MINORS` in `tests/test_support_contract.py`;
-  - the Python matrix in `.github/workflows/ci.yml`;
-  - the `cp312-abi3` wheel glob in `scripts/python-consumer-smoke.sh`;
+  - the interpreters and pip hubs in `bazel/python.MODULE.bazel`, the default
+    interpreter in `bazel/tools.MODULE.bazel`, and `PYTHON_VERSIONS` in
+    `bazel/python/defs.bzl`. A minor missing from the last one is not tested,
+    and nothing fails;
+  - the `cp312-abi3` wheel tag in `packaging/consumer_test.py`;
   - the README ("Supported Python and platforms" and the wheel tag under
     "Building from source") and the Python entry in `docs/users-guide.md`.
 - **Public name added or removed:** update `tests/test_public_surface.py` and
@@ -96,17 +100,29 @@ contract" is normative.
 - **GIL release list:** an operation that starts or stops releasing the GIL
   updates the README list (which says it is exact) and
   `tests/test_gil_release.py`.
-- **PyO3 bumps** keep `rust-version = "1.83"`, the `python-msrv` CI job, the
+- **PyO3 bumps** keep `rust-version = "1.83"`, `_RUST_VERSION` in `BUILD.bazel`,
+  `python_msrv_1_83_test` in `bazel/cargo/BUILD.bazel`, the
   README's Rust requirement and `THIRD_PARTY_NOTICES.md` (regenerated with
-  `just license-notices`) consistent.
-- **Python dependency changes** update `uv.lock`. CI runs `uv --locked`, and
-  `scripts/dependency-check.sh` runs `pip-audit` against the lockfile.
-- **`testing`-feature tests.** Only the "Exercise deterministic GIL and shutdown
-  observations" step in `.github/workflows/ci.yml` builds with
-  `--features testing`, and it runs only `tests/test_gil_release.py`,
-  `tests/test_threading.py` and `tests/test_public_surface.py`. A test gated on
-  `engine_instance_count` or `engine_run_active` in any other file is always
-  skipped in CI unless that step lists the file.
+  `just update-generated`) consistent.
+- **Python dependency changes** update `uv.lock`, from which Bazel takes pytest
+  and Maturin. `//tools/dependency-policy` checks that it matches
+  `pyproject.toml` and runs `pip-audit` against it.
+- **`testing`-feature tests.** `instrumented_bindings_test` runs the whole suite
+  with `testing`; `bindings_test` skips the tests that need it.
+  `FERRIC_REQUIRE_TESTING` in `BUILD.bazel` makes the first one fail if the
+  feature is off, and must stay.
+- **One build for all interpreters.** `_any_interpreter` in
+  `bazel/python/defs.bzl` keeps the extension out of the tests' per-interpreter
+  configurations. A rule that builds Rust below a `python_version` test and does
+  not use it compiles the engine once per interpreter.
+- **Interpreters that build.** `maturin_dist` builds the wheel with the oldest
+  supported interpreter and the sdist with the newest. Those between only install
+  the results, because Maturin gives PyO3 the same `abi3-py312` configuration
+  under all of them. If the build starts to depend on the interpreter, for example
+  without the stable ABI, build with each one.
+- **Files that a test reads** are in its `data`. `Path(__file__).resolve()` leads
+  into the source tree, where an undeclared file is found and the cached result
+  survives its next change; use `absolute()`.
 
 ## Evidence required
 

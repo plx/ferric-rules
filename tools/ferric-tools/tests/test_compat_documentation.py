@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
+from ferric_tools._paths import repo_root
+
+ROOT = repo_root()
 POLICY = ROOT / "tests" / "examples" / "compat-semantic-policy.json"
 PUBLIC_COMPATIBILITY_DOCS = (
     ROOT / "docs" / "compatibility.md",

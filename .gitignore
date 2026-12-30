@@ -24,9 +24,6 @@ __pycache__/
 .venv/
 *.egg-info/
 
-# Local tool binaries (e.g. golangci-lint)
-bin/
-
 # napi-rs build artifacts
 crates/ferric-rules-napi/*.node
 crates/ferric-rules-napi/node_modules/
@@ -44,5 +41,7 @@ tests/examples/compat-manifest.json
 # Former default harness directory, still written by older checkouts
 tests/harnesses/
 
-# Dependency policy evidence (generated)
-/dependency-policy-evidence/
+# Bazel
+/bazel-*
+/.bazelrc.user
+/small-disk.bazelrc

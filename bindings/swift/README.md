@@ -7,39 +7,34 @@ and Apple Silicon iOS simulators. Intel slices are not currently provided.
 
 ## Build and use a local package
 
-Install Xcode with its macOS and iOS SDKs and the Rust toolchain declared in the
-repository. Select Xcode with `xcode-select`, or set `DEVELOPER_DIR` in the shell
-running these commands (for example, `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`).
-From the repository root:
+The package needs native libraries in `bindings/swift/Artifacts`, which Git
+ignores. Install [Bazelisk](https://github.com/bazelbuild/bazelisk) and run this
+from the repository root, on a Mac or on Linux:
 
 ```sh
-scripts/build-swift.sh
-swift test --package-path bindings/swift -Xswiftc -strict-concurrency=complete
-scripts/swift-consumer-smoke.sh
+bazel run --config=shipped //bindings/swift:stage
 ```
 
-To compare the package with the other bindings on the shared semantic corpus, run
-`scripts/build-bindings-conformance-swift.sh` and then
-`uv run --project tools/ferric-tools ferric-bindings-conformance --binding rust --binding swift`,
-or `just bindings-conformance` for every binding. See
-[the corpus README](../../tests/bindings-conformance/README.md).
+It builds the three static libraries with `serde` and the optimizations of the
+`ffi-release` profile, and writes `Artifacts/CFerric.xcframework`. It uses neither
+Xcode nor an installed Rust toolchain. If iOS is unnecessary, this is faster:
 
-`scripts/build-swift.sh` builds the three native static libraries with `serde` and the
-optimized `ffi-release` profile, then generates
-`bindings/swift/Artifacts/CFerric.xcframework`. It installs the three Rust target
-components when needed. `scripts/build-swift.sh --macos-only` is a faster local
-option when iOS is unnecessary. The build retains symbols to avoid an observed
-Xcode 27 rejection of stripped Rust proc-macro libraries; optimization and LTO
-are unchanged.
+```sh
+bazel run --config=shipped --//bazel/apple:slices=macos-arm64 //bindings/swift:stage
+```
+
+Everything else needs a Mac and Xcode with its macOS and iOS SDKs. Select Xcode
+with `xcode-select`, or set `DEVELOPER_DIR` in the shell running these commands
+(for example, `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`).
 
 Add `bindings/swift` as a local package in Xcode, or use
 `.package(path: "/path/to/ferric-rules/bindings/swift")` and depend on the `Ferric`
 product in a Swift package. After building, the entire `bindings/swift` directory
 can be copied elsewhere: it contains the Swift source, headers, and native
 artifact needed by consumers, with license texts and third-party notices in
-`Artifacts`. The external smoke test does exactly this and
-runs without paths back into the repository. Generated artifacts are ignored by
-Git; no registry or signing account is required.
+`Artifacts`. `//bindings/swift:consumer_test` does exactly this and
+runs without paths back into the repository. No registry or signing account is
+required.
 
 ```swift
 import Ferric
@@ -173,19 +168,35 @@ retraction, limited execution, meaningful snapshot continuation, and errors.
 Both the tests and external consumer use the canonical
 [`examples/embedding/launch-selection.clp`](../../examples/embedding/launch-selection.clp):
 three candidates deterministically select `sign-in` at most once for a session,
-including after pending and completed snapshot/resume. Build and smoke scripts
-reject fixture drift.
+including after pending and completed snapshot/resume.
+`//bindings/swift:launch_fixture_test` rejects fixture drift, and
+`bazel run //bindings/swift:launch_fixture` updates the copy.
 
-The iOS wrapper can also be checked without signing or launching an app:
+On a Mac, this runs the package's tests, compiles the wrapper for iOS devices and
+simulators, and runs the external consumer in [`tests/swift-consumer`](../../tests/swift-consumer):
 
 ```sh
-swift build --package-path bindings/swift --triple arm64-apple-ios18.0 \
-  --sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
-  -Xswiftc -strict-concurrency=complete
-swift build --package-path bindings/swift --triple arm64-apple-ios18.0-simulator \
-  --sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  -Xswiftc -strict-concurrency=complete
+XCODE_BUILD_VERSION="$(xcodebuild -version | tail -1)" bazel test //bindings/swift/...
 ```
 
-The Swift CI job checks all three native slices, both iOS wrapper builds, macOS
-tests, and the external macOS consumer. It does not claim device execution.
+Bazel cannot see which Xcode is installed; the variable keeps it from reusing the
+results of another one. The command builds the native libraries first. With
+`--config=staged-swift-artifacts` it tests those in `Artifacts` instead. Each test
+runs SwiftPM on a copy of the package; for quick iteration, use the package itself:
+
+```sh
+swift test --package-path bindings/swift -Xswiftc -strict-concurrency=complete
+```
+
+No check runs on an iOS device or simulator. Other systems skip all of these
+except the fixture check.
+
+`bazel test //bindings/swift:artifacts_test` reads the three native libraries, on a
+Mac or on Linux: each must be for the right platform and oldest system, define
+every function of the C header and link. It is the only check of the iOS ones.
+Name it: `//bindings/swift/...` leaves it out, because on Linux nothing else there
+builds the libraries.
+
+`//bindings/swift:conformance_adapter` is the package's program for the semantic
+corpus that all bindings share; see
+[the corpus README](../../tests/bindings-conformance/README.md).

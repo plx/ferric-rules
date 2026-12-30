@@ -1,6 +1,10 @@
 //! Match-time expression failures are visible even when no rule activates.
 
+mod program;
+
 use std::process::Command;
+
+use program::ferric_program;
 
 #[test]
 fn lhs_evaluation_diagnostics_survive_load_and_reset_boundaries() {
@@ -18,7 +22,7 @@ fn lhs_evaluation_diagnostics_survive_load_and_reset_boundaries() {
         )
         .unwrap();
         for json in [false, true] {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_ferric"));
+            let mut command = Command::new(ferric_program());
             command.arg("run");
             if json {
                 command.arg("--json");

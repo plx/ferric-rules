@@ -1,0 +1,309 @@
+load("@bazel_skylib//rules:native_binary.bzl", "native_binary", "native_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load(":defs.bzl", "ferric_pytest", "ferric_pytest_inventory")
+
+exports_files(
+    [
+        "pyproject.toml",
+        "uv.lock",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+_CLI = [
+    "@ferric_tools_pip//rich",
+    "@ferric_tools_pip//typer",
+]
+
+py_library(
+    name = "core",
+    srcs = glob(["src/ferric_tools/_*.py"]),
+    imports = ["src"],
+)
+
+py_library(
+    name = "compat",
+    srcs = glob(["src/ferric_tools/compat/*.py"]),
+    imports = ["src"],
+    visibility = ["//tests/compat:__pkg__"],
+    deps = [":core"] + _CLI,
+)
+
+py_library(
+    name = "bat",
+    srcs = glob(["src/ferric_tools/bat/*.py"]),
+    imports = ["src"],
+    deps = [
+        ":compat",
+        ":core",
+    ] + _CLI,
+)
+
+py_library(
+    name = "perf",
+    srcs = glob(["src/ferric_tools/perf/*.py"]),
+    imports = ["src"],
+    deps = [":core"] + _CLI,
+)
+
+py_library(
+    name = "bindings_conformance",
+    srcs = ["src/ferric_tools/bindings_conformance.py"],
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+    deps = [":core"] + _CLI,
+)
+
+# Command line programs: bazel run //tools/ferric-tools:compat-scan -- --help
+[
+    py_binary(
+        name = name,
+        main_module = "ferric_tools." + module,
+        visibility = ["//visibility:public"],
+        deps = [":" + module.split(".")[0]],
+    )
+    for name, module in {
+        "bat-analyze": "bat.analyze",
+        "bat-convert": "bat.convert",
+        "bat-extract": "bat.extract",
+        "compat-diff": "compat.diff",
+        "compat-report": "compat.report",
+        "compat-scan": "compat.scan",
+        "compat-semantic-gate": "compat.semantic_gate",
+        "harness-gen": "bat.harness",
+        "perf-collect": "perf.collect",
+        "perf-diff": "perf.diff",
+        "perf-report": "perf.report",
+        "segment-check": "bat.segment",
+    }.items()
+]
+
+# The pinned CLIPS for a program that `bazel run` starts. Elsewhere than on
+# Linux, the programs start it in its container, which
+# `bazel run //docker/clips-reference:load` provides.
+_CLIPS_RUNTIME = "//docker/clips-reference:runtime"
+
+_CLIPS_DATA = select({
+    "@platforms//os:linux": [_CLIPS_RUNTIME],
+    "//conditions:default": [],
+})
+
+_CLIPS_ENV = select({
+    "@platforms//os:linux": {"FERRIC_CLIPS_RUNTIME": "$(rootpath %s)" % _CLIPS_RUNTIME},
+    "//conditions:default": {},
+})
+
+# bazel run //tools/ferric-tools:clips-reference -- run --file FILE
+py_binary(
+    name = "clips-reference",
+    data = _CLIPS_DATA,
+    env = _CLIPS_ENV,
+    main_module = "ferric_tools.compat.reference",
+    visibility = ["//visibility:public"],
+    deps = [":compat"],
+)
+
+# Checks goldens of the corpus, also a few of them: -- --filter queries/
+py_binary(
+    name = "compat-corpus-reference",
+    data = _CLIPS_DATA,
+    env = _CLIPS_ENV,
+    main_module = "ferric_tools.compat.corpus",
+    deps = [":compat"],
+)
+
+[
+    py_binary(
+        name = name,
+        data = ["//tests/compat:ferric"] + _CLIPS_DATA,
+        env = {"FERRIC_BIN": "$(rootpath //tests/compat:ferric)"} | _CLIPS_ENV,
+        main_module = "ferric_tools." + module,
+        deps = [":compat"],
+    )
+    for name, module in {
+        "compat-ci-gate": "compat.ci_gate",
+        "compat-run": "compat.run",
+    }.items()
+]
+
+# The steps behind //tests/compat, and the comparison of two commits.
+py_binary(
+    name = "compat-evidence",
+    main_module = "ferric_tools.compat.evidence",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":bat",
+        ":compat",
+    ],
+)
+
+[
+    ferric_pytest(
+        name = name,
+        deps = deps,
+    )
+    for name, deps in {
+        "test_bat_analyze": [":bat"],
+        "test_clips_oracle": [":compat"],
+        "test_clips_parser": [":core"],
+        "test_compat_corpus": [":compat"],
+        "test_compat_corpus_reporting": [":compat"],
+        "test_compat_diff": [":compat"],
+        "test_compat_evidence": [":compat"],
+        "test_compat_oracle": [":compat"],
+        "test_compat_projection": [":compat"],
+        "test_compat_reference": [":compat"],
+        "test_compat_report": [":compat"],
+        "test_compat_run": [":compat"],
+        "test_compat_semantic_gate": [":compat"],
+        "test_corpus_reference_reports": [":compat"],
+        "test_formatting": [":core"],
+        "test_manifest": [":core"],
+        "test_perf_collect": [":perf"],
+        "test_perf_diff": [":perf"],
+        "test_subprocess": [":core"],
+    }.items()
+]
+
+[
+    ferric_pytest(
+        name = name,
+        data = data,
+        deps = deps,
+    )
+    for name, deps, data in [
+        (
+            "test_bench_audit",
+            [":core"],
+            ["//scripts:bench-audit.py"],
+        ),
+        (
+            "test_bindings_conformance",
+            [":bindings_conformance"],
+            ["//tests/bindings-conformance:corpus"],
+        ),
+        (
+            "test_compat_ci_gate",
+            [":compat"],
+            ["//tests/examples:compat-ci-policy.json"],
+        ),
+        (
+            "test_compat_documentation",
+            [":core"],
+            [
+                "//docs:compatibility.md",
+                "//site:src/content/docs/docs/compatibility.md",
+                "//tests/examples:compat-semantic-policy.json",
+            ],
+        ),
+        (
+            "test_compat_scan",
+            [
+                ":bat",
+                ":compat",
+            ],
+            [],
+        ),
+        (
+            "test_compose_pr_comment",
+            [":core"],
+            ["//scripts:compose-pr-comment.sh"],
+        ),
+        (
+            "test_corpus_summary",
+            [":compat"],
+            ["//tests/clips_compat:corpus"],
+        ),
+        (
+            "test_paths",
+            [":core"],
+            ["//:Cargo.toml"],
+        ),
+        (
+            "test_segment_check",
+            [":bat"],
+            ["//tests/generated:test_suite_segments"],
+        ),
+    ]
+]
+
+# The ruff release is the one locked in uv.lock.
+native_binary(
+    name = "ruff",
+    src = "@ferric_tools_pip//ruff:data",
+    out = "ruff_/ruff",
+)
+
+filegroup(
+    name = "python_sources",
+    srcs = glob([
+        "src/**/*.py",
+        "tests/**/*.py",
+    ]),
+)
+
+[
+    native_test(
+        name = name,
+        size = "small",
+        src = "@ferric_tools_pip//ruff:data",
+        out = name + "_/ruff",
+        args = args + [
+            "--no-cache",
+            "tools/ferric-tools/src",
+            "tools/ferric-tools/tests",
+        ],
+        data = [
+            "pyproject.toml",
+            ":python_sources",
+        ],
+    )
+    for name, args in {
+        "ruff_check_test": ["check"],
+        "ruff_format_test": [
+            "format",
+            "--check",
+        ],
+    }.items()
+]
+
+# The only test here that a change to the engine can affect.
+ferric_pytest(
+    name = "test_harness_execution",
+    data = ["//crates/ferric-rules-cli:ferric"],
+    env = {"FERRIC_BIN": "$(rootpath //crates/ferric-rules-cli:ferric)"},
+    deps = [":core"],
+)
+
+ferric_pytest(
+    name = "test_clips_reference_integration",
+    data = [_CLIPS_RUNTIME],
+    env = {"FERRIC_CLIPS_RUNTIME": "$(rootpath %s)" % _CLIPS_RUNTIME},
+    deps = [":compat"],
+)
+
+# Loads the image into the Docker daemon, whose answers are no declared input.
+ferric_pytest(
+    name = "test_clips_reference_container",
+    size = "medium",
+    data = [
+        "//docker/clips-reference:docker_archive",
+        "//tests/clips_compat:corpus",
+        "//tests/examples:ferric-oracle/empty-output-state.clp",
+        _CLIPS_RUNTIME,
+    ],
+    env = {
+        "FERRIC_CLIPS_IMAGE_ARCHIVE": "$(rootpath //docker/clips-reference:docker_archive)",
+        "FERRIC_CLIPS_RUNTIME": "$(rootpath %s)" % _CLIPS_RUNTIME,
+    },
+    env_inherit = ["DOCKER_HOST"],
+    tags = [
+        "external",
+        "local",
+        "manual",
+        "requires-docker",
+    ],
+    deps = [":compat"],
+)
+
+ferric_pytest_inventory(glob(["tests/test_*.py"]))

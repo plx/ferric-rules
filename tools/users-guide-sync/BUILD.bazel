@@ -1,0 +1,37 @@
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
+load("@crates//users-guide-sync:data.bzl", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "ferric_rust_binary", "ferric_rust_test")
+
+cargo_package()
+
+ferric_rust_binary(
+    name = "users-guide-sync",
+    srcs = glob(["src/**/*.rs"]),
+    cargo = crate_data(),
+    deps = all_crate_deps(normal = True),
+)
+
+_PUBLISHED = [
+    "//docs:users-guide.md",
+    "//examples/users-guide:sources",
+    "//site:published_examples",
+]
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = [],
+    crate = ":users-guide-sync",
+    data = _PUBLISHED,
+)
+
+# The code published in the guide and on the site is the code of the examples.
+native_test(
+    name = "published_examples_test",
+    size = "small",
+    src = ":users-guide-sync",
+    out = "published_examples_test_bin",
+    args = ["check"],
+    data = _PUBLISHED,
+)

@@ -22,17 +22,20 @@ only for the functions it links, and only within its bounds.
 
 ## Running the proofs
 
-Install the pinned tools with `scripts/install-verification-tools.sh`. It
-installs Kani and downloads a Verus release; each tool pins its own Rust
-toolchain, independent of `rust-toolchain.toml`. Put Verus on `PATH` (or set
-`VERUS`), as the script prints. Then:
-
 | Command | What it runs |
 | --- | --- |
-| `just verify` | Every Kani harness and every Verus proof |
+| `just verify-verus` | Every file under `verification/verus/` |
 | `just verify-kani [crate] [filter]` | All Kani harnesses, one crate's, or those whose path contains `filter` |
 | `just verify-kani-harness <crate> <harness>` | One Kani harness, e.g. `just verify-kani-harness ferric-rules-core ordered_set::kani_refinement::promotion_refines_spec` |
-| `just verify-verus` | Every file under `verification/verus/` |
+
+Each Verus file is a Bazel test, for example
+`//verification/verus:match_memory_proof`. Bazel fetches the pinned Verus, and CI
+runs these tests like any other. They need x86-64 Linux; Bazel skips them elsewhere.
+
+CI does not run Kani, which uses Cargo. `scripts/install-verification-tools.sh`
+installs the pinned release, and a Verus release for running `verus` by hand or on
+other systems. Each tool pins its own Rust toolchain, independent of
+`rust-toolchain.toml`.
 
 Verus checks each file in seconds (about 10 s for the largest). Kani harnesses
 range from under a second to roughly 20 minutes, and the heaviest need about

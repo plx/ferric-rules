@@ -1,0 +1,10 @@
+load("@with_cfg.bzl", "original_settings")
+
+original_settings(name = "go_asan_original_settings")
+
+exports_files([
+    "go_command_link.sh",
+    "go_command_test.sh.tpl",
+    "golangci_lint.sh",
+    "module_env.sh",
+])

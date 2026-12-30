@@ -1,0 +1,63 @@
+# Configures the preinstalled Bazelisk and restores the caches that the last run
+# of ci.yml on main wrote. It never writes a cache.
+name: Set up Bazel
+description: Configure Bazel and restore its caches
+
+inputs:
+  disk-cache:
+    description: Restore the disk cache
+    default: "true"
+
+outputs:
+  downloads-hit:
+    description: Whether the restored downloads are the ones of these lockfiles
+    value: ${{ steps.downloads.outputs.cache-hit }}
+  downloads-key:
+    description: The cache key of the downloads
+    value: ${{ steps.downloads.outputs.cache-primary-key }}
+  disk-cache-key:
+    description: The cache key of the disk cache, without the commit at its end
+    value: ${{ steps.configure.outputs.disk-cache-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Configure Bazel
+      id: configure
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          # Ubuntu 24.04 and later deny user namespaces to ordinary programs.
+          # Bazel would then use, without an error, a sandbox that hides
+          # neither the network nor undeclared files.
+          sudo sysctl --quiet --write kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user --net true
+        fi
+        cat >> "$HOME/.bazelrc" <<EOF
+        common --config=ci
+        common --disk_cache=$HOME/.cache/bazel-disk
+        common --repository_cache=$HOME/.cache/bazel-repo
+        EOF
+        mkdir -p "$HOME/.cache/bazel-disk" "$HOME/.cache/bazel-repo" "$RUNNER_TEMP/bazel"
+        echo "disk-cache-key=bazel-disk-v1-$RUNNER_OS-" >> "$GITHUB_OUTPUT"
+
+    - name: Restore downloads
+      id: downloads
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-repo
+        # Every file that names something to download.
+        key: >-
+          bazel-repo-v1-${{ runner.os }}-${{ hashFiles('.bazelversion',
+          'MODULE.bazel', 'MODULE.bazel.lock', 'bazel/*.MODULE.bazel',
+          'tools/multitool.lock.json', '**/pnpm-lock.yaml', '**/uv.lock', '**/go.sum',
+          'site/chromium.json') }}
+        restore-keys: bazel-repo-v1-${{ runner.os }}-
+
+    - name: Restore the disk cache
+      if: inputs.disk-cache == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ~/.cache/bazel-disk
+        key: ${{ steps.configure.outputs.disk-cache-key }}${{ github.sha }}
+        restore-keys: ${{ steps.configure.outputs.disk-cache-key }}

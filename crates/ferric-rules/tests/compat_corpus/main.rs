@@ -969,14 +969,11 @@ impl CorpusStatus {
         // An early manifest/read/selection panic leaves an explicitly incomplete file.
         status.write();
         if status.path.is_some() {
-            let output = std::process::Command::new("git")
-                .args(["rev-parse", "HEAD"])
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
-                .output()
-                .expect("read corpus candidate revision");
-            assert!(output.status.success(), "read corpus candidate revision");
-            let revision = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-            status.value["revision"] = revision.clone().into();
+            // The caller vouches for it: under Bazel there is no checkout to ask.
+            // `compat/evidence.py` compares the digests below with a checkout's.
+            status.value["revision"] = std::env::var("FERRIC_CORPUS_REVISION")
+                .expect("a status file needs FERRIC_CORPUS_REVISION")
+                .into();
             let bytes = std::fs::read(corpus_root().join("manifest.json")).unwrap();
             status.value["manifest_sha256"] = format!("{:x}", Sha256::digest(bytes)).into();
             let mut files = serde_json::Map::new();
@@ -996,12 +993,6 @@ impl CorpusStatus {
             status.value["files_sha256"] =
                 format!("{:x}", Sha256::digest(serde_json::to_vec(&files).unwrap())).into();
             status.write();
-            if let Ok(expected) = std::env::var("FERRIC_CORPUS_REVISION") {
-                assert_eq!(
-                    revision, expected,
-                    "corpus checkout differs from requested revision"
-                );
-            }
         }
         status
     }

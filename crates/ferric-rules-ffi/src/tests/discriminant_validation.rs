@@ -5,9 +5,9 @@
 //! Every API that reads a caller-populated `FerricValue` must reject unknown
 //! discriminants with `FerricError::InvalidArgument` — at top level and
 //! nested inside multifields — and the resource-freeing paths must never
-//! interpret an unknown tag. The companion C harness
-//! (`tests/c/discriminant_abuse.c`, run via `just ffi-c-harness`) exercises
-//! the same contract from a real C subprocess under ASan/UBSan.
+//! interpret an unknown tag. The companion C program
+//! (`tests/c/discriminant_abuse.c`, run by `:discriminant_abuse_c_test`)
+//! exercises the same contract from a real C process under ASan/UBSan.
 
 use std::ffi::CString;
 use std::ptr;

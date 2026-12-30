@@ -80,7 +80,7 @@ constructs.
   `tests/clips_compat/corpus/manifest.json`. A gap that starts matching CLIPS
   fails the corpus test until its entry is removed.
 - **Error message or span changes.** Gap observations store Ferric's exact
-  located load errors, so `just compat-corpus` fails until the affected
+  located load errors, so `//crates/ferric-rules:compat_corpus` fails until the affected
   `observed` entries in `tests/clips_compat/corpus/manifest.json` are updated by
   hand.
 - **Re-exports.** Removing or renaming a re-export in `src/lib.rs` breaks

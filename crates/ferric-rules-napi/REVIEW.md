@@ -63,7 +63,8 @@ wins.
   - `EngineHandle`;
   - `docs/typescript-binding-api.md`;
   - the committed napi-generated `index.d.ts`, regenerated with `npm run build`.
-    CI does not diff that file, so check it by hand.
+    CI does not diff that file, so check it by hand. Bazel builds the addon
+    without the napi CLI; the npm packages are only for this step.
 - **Methods that accept a `ClipsValue`** need marshalling in
   `packages/ferric/native/index.js` (`marshalValue`). napi class instances lose
   their native pointer inside `Vec<JsUnknown>`.

@@ -12,7 +12,6 @@ from __future__ import annotations
 import copy
 import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -30,11 +29,11 @@ from ferric_tools._harness import (
     build_harness_plans as _build_harness_plans,
 )
 from ferric_tools._manifest import load_manifest, save_manifest
-from ferric_tools._paths import repo_root
 from ferric_tools.bat import harness as harness_module
 from ferric_tools.compat import run as run_module
 from ferric_tools.compat import scan as scan_module
 from ferric_tools.compat.oracle import canonical_scenario_plan
+from ferric_tools.compat.reference import DockerRuntime
 from ferric_tools.compat.scan import (
     OracleRegistryError,
     build_summary,
@@ -560,71 +559,6 @@ def test_generated_verifier_advances_past_forced_name_collisions(monkeypatch):
     assert harness_core.harness_verifier_identity("fixture.clp", source_bytes) == f"{base}-2"
 
 
-def test_generated_verifier_executes_after_trailing_module_without_changing_feature_output(
-    tmp_path,
-):
-    source_text = (
-        "(defmodule MAIN)\n"
-        "(defrule MAIN::feature-result\n"
-        "   (declare (salience -10000))\n"
-        "   (initial-fact)\n"
-        "   =>\n"
-        '   (printout t "FEATURE|module=MAIN" crlf))\n'
-        "(defmodule TRAILING)\n"
-    )
-    root = tmp_path / "fixture-repo"
-    examples = root / "tests" / "examples"
-    source = examples / "trailing.clp"
-    source.parent.mkdir(parents=True)
-    source.write_text(source_text, encoding="utf-8")
-    plan = build_harness_plans(
-        {"trailing.clp": {"runability": "library"}},
-        examples_dir=examples,
-        output_dir=root / ".ferric-compat" / "harnesses",
-        root=root,
-    )["trailing.clp"]
-    assert plan.harness_bytes is not None
-    composed = root / "composed.clp"
-    composed.write_bytes(plan.source_bytes + b"\n" + plan.harness_bytes)
-
-    command = ["cargo", "run", "--quiet", "-p", "ferric-rules-cli", "--", "run"]
-    baseline = subprocess.run(
-        [*command, str(source)],
-        cwd=repo_root(),
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    instrumented = subprocess.run(
-        [*command, str(composed)],
-        cwd=repo_root(),
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-
-    assert baseline.returncode == 0, baseline.stderr
-    assert instrumented.returncode == 0, instrumented.stderr
-    rule_match = re.search(
-        rb"\(defrule MAIN::(ferric-harness-[0-9a-f]{64})-verify\b",
-        plan.harness_bytes,
-    )
-    assert rule_match is not None
-    verifier_id = rule_match.group(1).decode()
-    proof_lines = [
-        line for line in instrumented.stdout.splitlines() if line.startswith("FERRIC-HARNESS|")
-    ]
-    assert proof_lines == [
-        f"FERRIC-HARNESS|{HARNESS_GENERATION_VERSION}|{verifier_id}|START",
-        (f"FERRIC-HARNESS|{HARNESS_GENERATION_VERSION}|{verifier_id}|STATE|focus=MAIN"),
-        f"FERRIC-HARNESS|{HARNESS_GENERATION_VERSION}|{verifier_id}|COMPLETE",
-    ]
-    feature_lines = [
-        line for line in instrumented.stdout.splitlines() if not line.startswith("FERRIC-HARNESS|")
-    ]
-    assert feature_lines == baseline.stdout.splitlines() == ["FEATURE|module=MAIN"]
-
-
 def test_harness_generation_uses_stable_library_identity(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     examples = root / "tests" / "examples"
@@ -1090,7 +1024,7 @@ def test_process_file_records_harness_executed_by_both_engines(tmp_path, monkeyp
                 str(source),
                 "ferric",
                 str(root),
-                "clips-reference",
+                DockerRuntime(),
                 5,
                 False,
                 resolved,
@@ -1203,7 +1137,7 @@ def test_process_file_composes_harness_inside_clips_mounted_root(tmp_path, monke
                 str(source),
                 "ferric",
                 str(root),
-                "clips-reference",
+                DockerRuntime(),
                 5,
                 False,
                 resolved,

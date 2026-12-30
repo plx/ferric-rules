@@ -6,7 +6,8 @@ this directory. The Kani harnesses live inside the crates
 are in the root file's "Formal verification" bullet under "Always check
 (repo-wide)".
 
-CI runs neither Kani nor Verus, so review is the only gate. Treat any change
+CI proves every model (`//verification/verus/...`, on x86-64 Linux), but nothing
+checks what a model claims about the code, and CI never runs Kani. Treat any change
 that makes `docs/verification.md` (or a model's header comment) claim more than
 is actually proved as Important: a false claim of formal assurance is worse than
 none.
@@ -48,10 +49,9 @@ none.
   - the header's "What is proved", trusted base and known gaps;
   - the `docs/verification.md` tables.
 - **Tool upgrades.** A model change made for a new Verus release comes with the
-  `VERUS_RELEASE` bump in `scripts/install-verification-tools.sh` and updates
-  the Verus version named in the trusted base (today in `match_memory.rs`).
-- **Verification output.** Ask for `just verify-verus` output, since CI will not
-  produce it.
+  bumps in `bazel/checks.MODULE.bazel` and `scripts/install-verification-tools.sh`
+  and updates the Verus version named in the trusted base (today in
+  `match_memory.rs`).
 
 ## Evidence required
 

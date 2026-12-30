@@ -43,8 +43,8 @@ This site intentionally avoids publishing headline "X× faster than CLIPS" numbe
 Release-profile benchmarks (`lto = true`, `codegen-units = 1`) live under [`crates/ferric-rules/benches/`](https://github.com/plx/ferric-rules/tree/main/crates/ferric-rules/benches) and smaller crate-level benches, covering classic production-system benchmarks (**Waltz** line labeling and **Manners** seating) alongside targeted micro- and component-level benchmarks for beta joins, negation, `exists`, `forall`, retraction cascades, fact churn, alpha fanout, conflict strategies, modules, fact queries, rule compilation, and CBOR serialization:
 
 ```sh
-just bench-waltz
-just bench-join
+just bench waltz
+just bench join
 cargo bench -p ferric-rules
 ```
 

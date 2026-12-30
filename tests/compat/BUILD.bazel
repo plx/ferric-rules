@@ -1,0 +1,96 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("//bazel/compat:defs.bzl", "assessed_program", "corpus_evidence", "corpus_goldens", "examples_evidence", "examples_plan")
+
+package(default_visibility = ["//visibility:public"])
+
+# ── What the gate assesses ──────────────────────────────────────────────────
+
+# The released program has no optional feature. The fast one is the build that
+# other tests of the optimized engine use as well.
+assessed_program(
+    name = "ferric",
+    program = select({
+        "//bazel/rust:shipped_release": "//crates/ferric-rules-cli:ferric_bare",
+        "//conditions:default": "//crates/ferric-rules-cli:ferric",
+    }),
+)
+
+# ── Evidence ────────────────────────────────────────────────────────────────
+
+_REPOSITORY = ["//:Cargo.toml"]
+
+_CORPUS = _REPOSITORY + [
+    # The corpus test finds the corpus from its crate's directory.
+    "//crates/ferric-rules:Cargo.toml",
+    "//tests/clips_compat:corpus",
+]
+
+corpus_goldens(
+    name = "goldens",
+    srcs = _CORPUS,
+    runtime = "//docker/clips-reference:runtime",
+)
+
+corpus_evidence(
+    name = "corpus",
+    # The engine side is a Rust test program.
+    testonly = True,
+    srcs = _CORPUS,
+    ferric_corpus = "//crates/ferric-rules:compat_corpus",
+    goldens = ":goldens",
+)
+
+examples_plan(
+    name = "plan",
+    srcs = _REPOSITORY + ["//tests/examples"],
+)
+
+examples_evidence(
+    name = "examples",
+    srcs = _REPOSITORY + ["//tests/examples"],
+    ferric = ":ferric",
+    plan = ":plan",
+    runtime = "//docker/clips-reference:runtime",
+)
+
+# ── Verdict ─────────────────────────────────────────────────────────────────
+
+py_test(
+    name = "gate_test",
+    size = "small",
+    args = [
+        "verify",
+        "--corpus $(rootpath :corpus)",
+        "--examples $(rootpath :examples)",
+    ],
+    data = [
+        ":corpus",
+        ":examples",
+    ],
+    main_module = "ferric_tools.compat.evidence",
+    deps = ["//tools/ferric-tools:compat"],
+)
+
+# bazel run //tests/compat:bind -- DIRECTORY
+#
+# Writes the evidence for the checked-out commit to DIRECTORY, also when the
+# gate rejects it. tools/ci/compare_compat.sh compares two such directories.
+py_binary(
+    name = "bind",
+    testonly = True,
+    args = [
+        "bind",
+        "--ferric $(rootpath :ferric)",
+        "--corpus $(rootpath :corpus)",
+        "--plan $(rootpath :plan)",
+        "--examples $(rootpath :examples)",
+    ],
+    data = [
+        ":corpus",
+        ":examples",
+        ":ferric",
+        ":plan",
+    ],
+    main_module = "ferric_tools.compat.evidence",
+    deps = ["//tools/ferric-tools:compat"],
+)

@@ -1,0 +1,54 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+load("//bazel/go:asan.bzl", "go_asan_test")
+load("//bazel/go:go_command_test.bzl", "go_command_test")
+load("//bazel/go:golangci_lint.bzl", "golangci_lint_test")
+load("//bazel/go:module_srcs.bzl", "go_module_srcs")
+
+go_library(
+    name = "go",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    importpath = "github.com/plx/ferric-rules/bindings/go",
+    visibility = ["//visibility:public"],
+    deps = ["//bindings/go/internal/ffi"],
+)
+
+[
+    test(
+        name = name,
+        size = "small",
+        timeout = "moderate",
+        srcs = glob(["*_test.go"]),
+        embed = [":go"],
+        env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
+        deps = [
+            "//bindings/go/internal/ffi",
+            "@go_modules//:github.com/stretchr/testify/require",
+            "@go_modules//:pgregory.net/rapid",
+        ],
+    )
+    for name, test in [
+        ("go_test", go_test),
+        ("go_asan_test", go_asan_test),
+    ]
+]
+
+go_module_srcs()
+
+golangci_lint_test(
+    name = "golangci_lint_test",
+    size = "small",
+    srcs = [":module_srcs"],
+)
+
+# As a user of the module builds it, against the library that they install.
+go_command_test(
+    name = "go_command_test",
+    size = "small",
+    timeout = "moderate",
+    srcs = [":module_srcs"],
+    library = "//crates/ferric-rules-ffi:ferric_rules_ffi_static_shipped",
+    library_path = "internal/ffi/lib/libferric_rules_ffi.a",
+)

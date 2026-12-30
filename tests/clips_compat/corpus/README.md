@@ -21,39 +21,40 @@ is changed by this suite.
 ## Run
 
 ```sh
-# Ordinary Rust/CI run: no Docker dependency, includes known-gap assertions.
-just compat-corpus
+# All programs in Ferric; includes known-gap assertions.
+bazel test //crates/ferric-rules:compat_corpus
 
 # One feature or one program; an unmatched filter fails.
-FERRIC_CORPUS_FILTER=patterns/010 just compat-corpus -- --nocapture
+FERRIC_CORPUS_FILTER=patterns/010 bazel run //crates/ferric-rules:compat_corpus -- --nocapture
 
 # Progress through basic, boundary, and interaction cases separately.
-FERRIC_CORPUS_LEVEL=basic just compat-corpus -- --nocapture
+FERRIC_CORPUS_LEVEL=basic bazel run //crates/ferric-rules:compat_corpus -- --nocapture
 
-# Recheck the CLIPS goldens with an actual local CLIPS 6.30 Docker image.
-# Build the image first if needed:
-# docker build -t ferric-rules/clips-reference:latest docker/clips-reference/
-just compat-corpus-reference
-just compat-corpus-reference --filter queries/ --report /tmp/clips-reference.json
-just compat-corpus-reference --level boundary
+# Recheck the CLIPS goldens with actual CLIPS 6.30, all of them or a few.
+bazel run //tools/ferric-tools:compat-corpus-reference
+bazel run //tools/ferric-tools:compat-corpus-reference -- --filter queries/ --report /tmp/clips-reference.json
+bazel run //tools/ferric-tools:compat-corpus-reference -- --level boundary
 
-# Capture declarations and verify both full runs with retained evidence.
-just compat-corpus-evidence /tmp/ferric-corpus-evidence
+# Verify both full runs, and retain the evidence for the checked-out commit.
+bazel test //tests/compat:gate_test
+bazel run //tests/compat:bind -- /tmp/ferric-evidence
 
 # Capture Ferric observations for diagnosis (does not update expectations).
-FERRIC_CORPUS_REPORT=/tmp/ferric-corpus.json just compat-corpus -- --nocapture
+FERRIC_CORPUS_REPORT=/tmp/ferric-corpus.json bazel run //crates/ferric-rules:compat_corpus -- --nocapture
 ```
 
-`cargo test --workspace` automatically runs
-[`crates/ferric-rules/tests/compat_corpus/`](../../../crates/ferric-rules/tests/compat_corpus/main.rs).
-Its [`host.rs`](../../../crates/ferric-rules/tests/compat_corpus/host.rs) holds
+The Ferric side is
+[`crates/ferric-rules/tests/compat_corpus/`](../../../crates/ferric-rules/tests/compat_corpus/main.rs),
+which `cargo test -p ferric-rules --test compat_corpus` runs as well. Its
+[`host.rs`](../../../crates/ferric-rules/tests/compat_corpus/host.rs) holds
 a few host-driven lifecycles: top-level assertions and host fact operations
 between runs.
 The existing [semantic differential lane](../../examples/ferric-semantic/README.md)
 and [Ferric regression suite](../../../crates/ferric-rules/tests/ferric_semantic_regressions.rs)
 provide complementary coverage and retain their own execution protocols.
-The reference command requires Docker and CLIPS 6.30; it fails instead of falling
-back to a Ferric-only run. Goldens are never regenerated automatically.
+On Linux, the reference command starts the pinned CLIPS files directly. Elsewhere
+it needs Docker and the image that `bazel run //docker/clips-reference:load`
+provides. It fails instead of falling back to a Ferric-only run. Goldens are never regenerated automatically.
 
 Standalone and PR reports lead with this corpus's declared case, conformance,
 and gap counts. Verification is reported separately using the selected paths,
@@ -66,8 +67,8 @@ A gap becoming conformant changes the headline count. Reports distinguish that
 declaration change from added coverage, removed cases, or changed scenarios and
 goldens; verified before/after claims require matching execution evidence for
 both revisions. Snapshot and late-rule replays remain separate tests, not extra
-source cases. Main CI and the comparison workflow run the full reference check
-and retain failure artifacts as well as successful results.
+source cases. In CI, pull requests that affect the corpus and all runs on `main` do
+the full reference check.
 
 ## Corpus contract
 
@@ -213,10 +214,13 @@ Goldens must not depend on the reference host's architecture: CI verifies them
 on linux/amd64, local reference images are usually arm64, and the two print NaN
 signs differently.
 
-Every program gets a separate Docker container, a read-only source mount, a
-120-second default deadline, and a 1,000-firing bound. Image and version probes
-use the same configured deadline. Timed-out containers are
-removed explicitly. Load success, complete output/statistics frames, diagnostics,
+Every program gets a separate process with an empty environment, a 120-second
+default deadline, and a 1,000-firing bound, and cannot change any file. For
+`//tests/compat`, Bazel's sandbox also denies it the network. With `--runtime ''`,
+each process is in a Docker container of its own without a network. Otherwise the
+command above starts it directly on the host, with the network.
+Version probes use the same configured deadline. Timed-out containers are removed
+explicitly. Load success, complete output/statistics frames, diagnostics,
 and the firing bound are all checked before accepting output. During source
 loading, the specific warnings for redefining the built-in MAIN module or a
 deffunction, defglobal, deftemplate, or defrule (with the defrule warning's

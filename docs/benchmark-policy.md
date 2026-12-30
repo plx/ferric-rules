@@ -5,8 +5,8 @@
 Benchmark validation runs weekly (and on manual dispatch) in the `Benchmarks`
 workflow (`.github/workflows/benchmarks.yml`), not on every pull request:
 
-1. `bench-smoke` verifies benchmark targets compile and execute (`--test` mode).
-2. `bench-thresholds` runs Criterion measurements and enforces absolute
+1. The smoke tests run every benchmark once, which checks its results.
+2. The threshold check runs Criterion measurements and enforces absolute
    pass/fail thresholds for key workloads and selected microbenchmarks.
 
 The threshold gate is implemented by `scripts/bench-thresholds.sh`.
@@ -30,7 +30,7 @@ failing catastrophic regressions deterministically.
 
 ### Stress Benchmarks (no thresholds yet)
 
-The following stress-test suites are run by `bench-thresholds` for data collection
+The following stress-test suites are run by the threshold check for data collection
 but do not yet have enforced thresholds (pending baseline data):
 
 | Suite | Benchmarks | Target subsystem |
@@ -44,12 +44,14 @@ Thresholds will be added once baseline measurements are established.
 
 ## CI Integration
 
-| Job | Trigger | Mode | Blocking? |
-|-----|---------|------|-----------|
-| `bench-smoke` | Weekly / manual | `cargo bench -p ferric-rules -- --test` | No (not a PR check) |
-| `bench-thresholds` | Weekly / manual | `./scripts/bench-thresholds.sh` | No (not a PR check) |
+Both run weekly or on manual dispatch, never as a pull request check:
 
-`bench-thresholds` publishes:
+| Check | Command |
+|-------|---------|
+| Smoke tests | `bazel test` on the targets with the tag `bench-smoke` |
+| Thresholds | `scripts/bench-thresholds.sh` |
+
+The threshold check publishes:
 - `target/bench-threshold-report.json`
 - `target/bench-threshold-report.md`
 - selected Criterion `new/estimates.json` artifacts
@@ -59,14 +61,14 @@ Thresholds will be added once baseline measurements are established.
 Run the same threshold gate locally:
 
 ```sh
-./scripts/bench-thresholds.sh
+just bench-thresholds
 ```
 
 For deeper analysis of intentional performance work, use baseline comparisons:
 
 ```sh
-cargo bench -p ferric-rules --bench engine_bench -- --save-baseline before
-cargo bench -p ferric-rules --bench engine_bench -- --baseline before
+just bench engine --save-baseline before
+just bench engine --baseline before
 ```
 
 ## Anti-Flake Guidance

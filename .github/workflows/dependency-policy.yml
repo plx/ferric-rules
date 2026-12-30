@@ -1,20 +1,12 @@
-# Scans locked Rust/npm/Python dependencies for advisories and checks Rust
-# licenses and third-party notices. Runs on pull requests to main, pushes to
-# main, weekly (to catch newly published advisories), and on manual dispatch.
+# Scans the locked dependencies for newly published advisories. ci.yml runs the
+# same scan, and the license checks, on every pull request and push; this one
+# also runs weekly and when dependency-update.yml is about to merge.
 name: Dependency Policy
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: '19 7 * * 1'
-
-concurrency:
-  group: dependency-policy-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -28,18 +20,5 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.93.0
-      - name: Install Rust scanners
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.20.2,cargo-about@0.9.0
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22.18.0
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: 0.11.16
-      - name: Scan dependencies and licenses
-        run: ./scripts/dependency-check.sh
+      - uses: ./.github/actions/setup-bazel
+      - run: bazel test //tools/dependency-policy/...

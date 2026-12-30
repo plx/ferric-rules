@@ -1,0 +1,94 @@
+# Rust releases and tools that only some checks use. Nothing here is registered
+# as a toolchain, and none of it is downloaded before a check needs it.
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+cargo_sysroot = use_repo_rule("//bazel/cargo:repositories.bzl", "cargo_sysroot")
+
+cargo_vendor = use_repo_rule("//bazel/cargo:repositories.bzl", "cargo_vendor")
+
+# ── Oldest supported Rust ────────────────────────────────────────────────────
+# `rust-version` in the root Cargo.toml and in the Python crate's. rules_rs cannot
+# provision 1.75, and the check is about Cargo as much as about rustc.
+cargo_sysroot(
+    name = "cargo_1_75_linux_x86_64",
+    sha256s = {
+        "cargo": "6ac164e7da969a1d524f747f22792e9aa08bc7446f058314445a4f3c1d31a6bd",
+        "rust-std": "136b132199f7bbda2aa0bbff6d1e6ae7d5fca2994a2f2a432a5e99de224b6314",
+        "rustc": "2824ba4045acdddfa436da4f0bb72807b64a089aa2e7c9a66ca1a3a571114ce7",
+    },
+    version = "1.75.0",
+)
+
+cargo_sysroot(
+    name = "cargo_1_83_linux_x86_64",
+    sha256s = {
+        "cargo": "de834a4062d9cd200f8e0cdca894c0b98afe26f1396d80765df828880a39b98c",
+        "rust-std": "c88fe6cb22f9d2721f26430b6bdd291e562da759e8629e2b4c7eb2c7cad705f2",
+        "rustc": "6ec40e0405c8cbed3b786a97d374c144b012fc831b7c22b535f8ecb524f495ad",
+    },
+    version = "1.83.0",
+)
+
+cargo_vendor(
+    name = "cargo_vendor",
+    cargo_lock = "//:Cargo.lock",
+)
+
+# ── Sanitizers ───────────────────────────────────────────────────────────────
+# Rust ships its standard library instrumented for AddressSanitizer (since 1.95)
+# and ThreadSanitizer (since 1.96) as targets of their own. Once rust-toolchain.toml
+# is that new, rust_sanitizer can go and the default toolchain take its place.
+sanitizer_toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
+sanitizer_toolchains.toolchain(
+    name = "rust_sanitizer",
+    edition = "2021",
+    version = "1.99.1",
+)
+
+# //bazel/sanitizers uses the second one. Bazel's warning about it, and
+# `bazel mod tidy`, which removes it, are wrong.
+use_repo(sanitizer_toolchains, "rust_sanitizer", "rustc_linux_x86_64_1_99_1")
+
+http_archive(
+    name = "rust_std_gnuasan",
+    build_file = "//bazel/sanitizers:rust_std.BUILD.bazel",
+    sha256 = "60789a8b59aabd2fe5dc936fa02364717e73d8de015757d57ef91648542c88f6",
+    strip_prefix = "rust-std-1.99.1-x86_64-unknown-linux-gnuasan/rust-std-x86_64-unknown-linux-gnuasan",
+    url = "https://static.rust-lang.org/dist/rust-std-1.99.1-x86_64-unknown-linux-gnuasan.tar.xz",
+)
+
+http_archive(
+    name = "rust_std_gnutsan",
+    build_file = "//bazel/sanitizers:rust_std.BUILD.bazel",
+    sha256 = "cb84e53f2d5d6ae282ed225a23537cf91f048808a68ddfe738b05931ad22545a",
+    strip_prefix = "rust-std-1.99.1-x86_64-unknown-linux-gnutsan/rust-std-x86_64-unknown-linux-gnutsan",
+    url = "https://static.rust-lang.org/dist/rust-std-1.99.1-x86_64-unknown-linux-gnutsan.tar.xz",
+)
+
+# ── Verus ────────────────────────────────────────────────────────────────────
+# The release states the Rust version whose compiler libraries it is linked to.
+http_archive(
+    name = "verus_linux_x86_64",
+    build_file_content = """\
+exports_files(["rust_verify", "z3"])
+
+filegroup(
+    name = "release",
+    srcs = glob(["*"], exclude = ["BUILD.bazel"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "f3a0119292df8855e4435da8130bee1873b0e6a60c306accf81a08ea687bba3c",
+    strip_prefix = "verus-x86-linux",
+    url = "https://github.com/verus-lang/verus/releases/download/release/0.2026.11.02.8bf68ee/verus-0.2026.11.02.8bf68ee-x86-linux.zip",
+)
+
+cargo_sysroot(
+    name = "verus_rust_linux_x86_64",
+    sha256s = {
+        "rust-std": "109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958",
+        "rustc": "2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f",
+    },
+    version = "1.99.1",
+)

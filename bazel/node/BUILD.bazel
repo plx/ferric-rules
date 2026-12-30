@@ -1,0 +1,39 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+package(default_visibility = ["//visibility:public"])
+
+js_library(
+    name = "check_npm_lock",
+    srcs = ["check_npm_lock.mjs"],
+)
+
+[
+    config_setting(
+        name = "{}_{}".format(os, cpu),
+        constraint_values = [
+            "@platforms//cpu:" + cpu,
+            "@platforms//os:" + os,
+        ],
+    )
+    for os, cpu in [
+        ("linux", "aarch64"),
+        ("linux", "x86_64"),
+        ("macos", "aarch64"),
+    ]
+]
+
+# Chrome Headless Shell at the version that //site:chromium.json pins.
+[
+    alias(
+        name = "chromium_" + target,
+        actual = select({
+            ":linux_aarch64": "@chromium_linux_arm64//:" + target,
+            ":linux_x86_64": "@chromium_linux64//:" + target,
+            ":macos_aarch64": "@chromium_mac_arm64//:" + target,
+        }),
+    )
+    for target in [
+        "binary",
+        "files",
+    ]
+]

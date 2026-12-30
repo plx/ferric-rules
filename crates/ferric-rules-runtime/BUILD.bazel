@@ -1,0 +1,122 @@
+load("@crates//ferric-rules-runtime:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "TRACING", "ferric_rust_benches", "ferric_rust_integration_tests", "ferric_rust_library", "ferric_rust_test", "variant_deps")
+
+cargo_package()
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "serde",
+    "tracing",
+]
+
+_DEPS = all_crate_deps(normal = True)
+
+ferric_rust_library(
+    name = "ferric-rules-runtime",
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    optional_deps = [
+        dep
+        for dep in _DEPS
+        if dep.startswith(("@crates//ciborium-", "@crates//serde-", "@crates//serde_json-", "@crates//sha2-"))
+    ],
+    tracing_deps = ["@crates//tracing"],
+    deps = _DEPS,
+)
+
+_FIXTURES = glob(["tests/fixtures/**"])
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    compile_data = _FIXTURES + [
+        "tests/match_limits/mod.rs",
+        "//tests/clips_compat:expression_parity",
+    ],
+    crate = ":ferric-rules-runtime",
+    data = _FIXTURES + glob([
+        "proptest-regressions/**",
+        "src/**/*.rs",
+    ]),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+# Some tests of the evaluator exist only with tracing, and those of queries expect
+# other numbers with it.
+ferric_rust_test(
+    name = "unit_tests_tracing",
+    args = ["evaluator::"],
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    compile_data = _FIXTURES + [
+        "tests/match_limits/mod.rs",
+        "//tests/clips_compat:expression_parity",
+    ],
+    crate = ":ferric-rules-runtime_tracing",
+    crate_features = crate_data()["crate_features"] + ["tracing"],
+    data = _FIXTURES + glob([
+        "proptest-regressions/**",
+        "src/**/*.rs",
+    ]),
+    deps = all_crate_deps(normal_dev = True),
+)
+
+ferric_rust_integration_tests(
+    name = "integration_tests",
+    srcs = glob(
+        ["tests/*.rs"],
+        exclude = ["tests/tracing_smoke.rs"],
+    ),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    compile_data = _FIXTURES,
+    modules = {
+        "partial_match_limit": ["tests/match_limits/mod.rs"],
+        "split_attempt_limit": ["tests/match_limits/mod.rs"],
+    },
+    deps = [":ferric-rules-runtime"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+ferric_rust_test(
+    name = "compat_regressions",
+    srcs = glob(["tests/compat_regressions/*.rs"]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_root = "tests/compat_regressions/main.rs",
+    deps = [":ferric-rules-runtime"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+ferric_rust_test(
+    name = "tracing_smoke",
+    srcs = ["tests/tracing_smoke.rs"],
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = ["tracing"],
+    deps = variant_deps(
+        ["//crates/ferric-rules-runtime"] + all_crate_deps(
+            normal = True,
+            normal_dev = True,
+        ),
+        TRACING,
+    ),
+)
+
+ferric_rust_benches(
+    name = "benches",
+    srcs = glob(["benches/*.rs"]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    deps = [":ferric-rules-runtime"] + all_crate_deps(
+        normal = True,
+        normal_dev = True,
+    ),
+)

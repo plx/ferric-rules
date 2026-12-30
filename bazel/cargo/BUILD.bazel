@@ -1,0 +1,58 @@
+load(":cargo_test.bzl", "cargo_test")
+load(":package.bzl", "CARGO_MEMBERS")
+
+exports_files(["cargo_test.sh"])
+
+# The manifests and the lockfile: what Cargo needs to resolve the workspace.
+filegroup(
+    name = "graph",
+    srcs = [
+        "//:Cargo.lock",
+        "//:Cargo.toml",
+    ] + [member + ":Cargo.toml" for member in CARGO_MEMBERS],
+    visibility = [
+        "//crates/ferric-rules-ffi:__pkg__",
+        "//tools/dependency-policy:__pkg__",
+    ],
+)
+
+# All that Cargo may read of the workspace. It insists on the target files of
+# every member, whichever it builds.
+filegroup(
+    name = "workspace",
+    srcs = [
+        "//:Cargo.lock",
+        "//:Cargo.toml",
+        "//:README.md",
+    ] + [member + ":cargo_files" for member in CARGO_MEMBERS],
+    visibility = [
+        "//crates/ferric-rules:__pkg__",
+        "//crates/ferric-rules-ffi:__pkg__",
+        "//crates/ferric-rules-python:__pkg__",
+    ],
+)
+
+# Keep the versions in step with `rust-version` in Cargo.toml.
+cargo_test(
+    name = "msrv_1_75_test",
+    size = "large",
+    commands = [
+        "check --workspace --exclude ferric-rules-python",
+        "check --workspace --exclude ferric-rules-python --all-features",
+        # The one combination that no Bazel target has: tracing without serde.
+        "check -p ferric-rules-runtime --features tracing",
+    ],
+    repository = "cargo_1_75_linux_x86_64",
+)
+
+cargo_test(
+    name = "python_msrv_1_83_test",
+    size = "large",
+    commands = [
+        "check -p ferric-rules-python",
+        "check -p ferric-rules-python --all-features",
+    ],
+    # The stable ABI needs no interpreter to build against.
+    env = {"PYO3_NO_PYTHON": "1"},
+    repository = "cargo_1_83_linux_x86_64",
+)

@@ -1,0 +1,11 @@
+ignore_directories([
+    "**/node_modules",
+    "**/.venv",
+    "**/target",
+    "**/dist",
+    "**/.astro",
+    "**/.build",
+    "**/.swiftpm",
+    ".claude/worktrees",
+    ".ferric-compat",
+])

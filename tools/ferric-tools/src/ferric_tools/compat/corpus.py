@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import contextlib
 import json
 import math
 import os
@@ -22,6 +21,7 @@ from pathlib import Path
 
 from ferric_tools._paths import repo_root
 from ferric_tools.compat.corpus_summary import capture, write_json
+from ferric_tools.compat.reference import IMAGE, RUNTIME_VARIABLE, Runtime, select_runtime
 
 
 class ReferenceFailure(RuntimeError):
@@ -336,8 +336,8 @@ def batch_source(
     )
 
 
-def run_reference(root: Path, case: dict, image: str, timeout: float) -> str:
-    """One isolated container, read-only source mount, deadline and cleanup."""
+def run_reference(root: Path, case: dict, runtime: Runtime, timeout: float) -> str:
+    """One isolated process, read-only sources, deadline and cleanup."""
     token = uuid.uuid4().hex
     begin, end = f"CORPUS_BEGIN_{token}", f"CORPUS_END_{token}"
     name = f"ferric-corpus-{token}"
@@ -402,38 +402,21 @@ def run_reference(root: Path, case: dict, image: str, timeout: float) -> str:
         # is dropped, root cannot read a native Linux bind mount owned by the
         # host runner. Expose only this generated control file, read-only.
         Path(batch.name).chmod(0o444)
-        command = [
-            "docker",
-            "run",
-            "--rm",
-            "-i",
-            "--network",
-            "none",
-            "--read-only",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--name",
-            name,
-            "-v",
-            f"{root}:/workspace:ro",
-            "-w",
-            "/workspace",
-            image,
-            "-f2",
-            str(Path(batch.name).relative_to(root)),
-        ]
+        command = runtime.clips(
+            "-f2", str(Path(batch.name).relative_to(root)), root=root, name=name
+        )
         try:
             input_bytes = input_path.read_bytes() if input_path.exists() else b""
             process = subprocess.run(
-                command, input=input_bytes, capture_output=True, timeout=timeout
+                command,
+                input=input_bytes,
+                capture_output=True,
+                timeout=timeout,
+                cwd=root,
+                env=runtime.environment,
             )
         except subprocess.TimeoutExpired as error:
-            # Killing the Docker client alone can leave the container running.
-            subprocess.run(
-                ["docker", "rm", "-f", name], capture_output=True, check=False, timeout=10
-            )
+            runtime.remove(name)
             raise ReferenceFailure(f"reference timed out after {timeout}s") from error
     stdout, stderr = decode(process.stdout), decode(process.stderr)
     if process.returncode:
@@ -460,7 +443,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--filter", default="", help="Substring of the corpus-relative .clp path")
     parser.add_argument("--level", help="basic, boundary, or interaction")
-    parser.add_argument("--image", default="ferric-rules/clips-reference:latest")
+    parser.add_argument("--image", default=IMAGE)
+    parser.add_argument(
+        "--runtime",
+        default=os.environ.get(RUNTIME_VARIABLE),
+        help="Description of the native runtime; empty for the container",
+    )
     parser.add_argument("--timeout", default="120")
     parser.add_argument("--workers", default="4")
     parser.add_argument("--report", type=Path, help="Write reference provenance/results as JSON")
@@ -480,7 +468,11 @@ def main() -> None:
         "complete": False,
         "status": "incomplete",
         "error": None,
-        "provenance": {"requested_image": args.image, "image_id": None, "version": None},
+        "provenance": {
+            "requested_image": "native" if args.runtime else args.image,
+            "image_id": None,
+            "version": None,
+        },
     }
     report = {"version": None, "image_id": None, "results": {}, "evidence": evidence}
 
@@ -520,36 +512,30 @@ def main() -> None:
             raise ValueError("filter matched no cases")
         save()
         stage = "image"
-        # Resolve a mutable tag once; all programs in this run use the same image.
-        image = subprocess.run(
-            ["docker", "image", "inspect", args.image, "--format", "{{.Id}}"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=args.timeout,
-        ).stdout.strip()
+        image = select_runtime(args.runtime, args.image).identity(args.timeout)
         report["image_id"] = image
         evidence["provenance"]["image_id"] = image
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
             raise ReferenceFailure(f"expected immutable Docker image ID, got {image!r}")
+        # A tag is mutable; every program in this run uses the same image.
+        runtime = select_runtime(args.runtime, image)
         stage = "version"
         # Name the probe so a timed-out Docker client cannot leave a container behind.
         probe = "ferric-corpus-version-" + uuid.uuid4().hex
         try:
             version = subprocess.run(
-                ["docker", "run", "--rm", "--name", probe, "-i", image],
+                runtime.clips(root=root, name=probe),
                 input="(exit)\n",
                 capture_output=True,
                 text=True,
                 check=True,
                 timeout=args.timeout,
+                cwd=root,
+                env=runtime.environment,
             ).stdout.strip()
         except subprocess.TimeoutExpired:
             # Preserve the timed-out probe as the primary failure.
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
-                    ["docker", "rm", "-f", probe], capture_output=True, check=False, timeout=10
-                )
+            runtime.remove(probe)
             raise
         report["version"] = version
         evidence["provenance"]["version"] = version
@@ -559,7 +545,7 @@ def main() -> None:
 
         def verify(case: dict) -> tuple[str, dict]:
             try:
-                output = run_reference(root, case, image, args.timeout)
+                output = run_reference(root, case, runtime, args.timeout)
                 expected = decode((corpus / case["path"]).with_suffix(".out").read_bytes())
                 return case["path"], {"matches": output == expected, "output": output}
             except (ReferenceFailure, OSError, subprocess.SubprocessError) as error:

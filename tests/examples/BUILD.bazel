@@ -1,0 +1,22 @@
+exports_files(
+    [
+        "compat-ci-policy.json",
+        "compat-semantic-policy.json",
+        "ferric-oracle/empty-output-state.clp",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "examples",
+    # The program compat-scan writes the excluded file, which git ignores as well.
+    srcs = glob(
+        ["**"],
+        exclude = [
+            "**/*.md",
+            "BUILD.bazel",
+            "compat-manifest.json",
+        ],
+    ),
+    visibility = ["//visibility:public"],
+)

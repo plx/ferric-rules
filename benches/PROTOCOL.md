@@ -4,19 +4,21 @@
 
 ### Full benchmark run
 ```sh
-cargo bench -p ferric-rules
+for name in crates/ferric-rules/benches/*_bench.rs; do
+    just bench "$(basename "$name" _bench.rs)"
+done
 ```
 
 ### Smoke test (CI/quick validation)
 ```sh
-cargo bench -p ferric-rules -- --test
+bazel test $(bazel query 'attr(tags, bench-smoke, //...)')
 ```
 
 ### No-plot run (CI-friendly, suppresses HTML report generation)
 ```sh
-cargo bench -p ferric-rules --bench engine_bench -- --noplot
-cargo bench -p ferric-rules --bench waltz_bench -- --noplot
-cargo bench -p ferric-rules --bench manners_bench -- --noplot
+just bench engine --noplot
+just bench waltz --noplot
+just bench manners --noplot
 ```
 
 ### Paired comparisons for selected workloads
@@ -153,13 +155,13 @@ historical comparisons discovered by correctness oracles.
 To save a named baseline for comparison:
 
 ```sh
-cargo bench -p ferric-rules --bench engine_bench -- --save-baseline phase6-start
+just bench engine --save-baseline phase6-start
 ```
 
 To compare against a saved baseline:
 
 ```sh
-cargo bench -p ferric-rules --bench engine_bench -- --baseline phase6-start
+just bench engine --baseline phase6-start
 ```
 
 ## Output Artifacts
@@ -174,11 +176,12 @@ cargo bench -p ferric-rules --bench engine_bench -- --baseline phase6-start
 
 The weekly `Benchmarks` workflow (`.github/workflows/benchmarks.yml`, also
 manually dispatchable) runs:
-- `bench-smoke`: `cargo bench -p ferric-rules -- --test`
-- `bench-thresholds`: `./scripts/bench-thresholds.sh`
-- `bench-compare`: `./scripts/bench-compare.sh --quick`
+- the smoke tests of all benchmarks
+- `scripts/bench-thresholds.sh`
+- `scripts/bench-compare.sh --quick`
+- the standalone performance report of `//tools/ferric-tools:perf-collect`
 
-The threshold job publishes `target/bench-threshold-report.json` and
+The threshold check publishes `target/bench-threshold-report.json` and
 `target/bench-threshold-report.md` artifacts, plus selected Criterion estimate
 JSON files. See `docs/benchmark-policy.md` for threshold values and policy.
 
@@ -210,7 +213,7 @@ the Criterion benchmarks.  All `.clp` files use only syntax both engines support
 # Prerequisites: hyperfine, clips, jq
 ./scripts/bench-compare.sh            # full run (all workloads, 10 runs)
 ./scripts/bench-compare.sh --quick    # CI mode (small workloads, 3 runs)
-./scripts/bench-compare.sh --docker --quick    # macOS: runs inside container
+./scripts/bench-compare.sh --docker --quick    # macOS: runs inside container; needs docker and bazel
 ```
 
 ### Output

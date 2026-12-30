@@ -1,0 +1,27 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+[
+    sh_test(
+        name = proof.removesuffix(".rs") + "_proof",
+        srcs = ["verus_test.sh"],
+        args = ["$(rootpath {})".format(proof)],
+        data = [
+            proof,
+            "@verus_linux_x86_64//:release",
+            "@verus_linux_x86_64//:rust_verify",
+            "@verus_linux_x86_64//:z3",
+            "@verus_rust_linux_x86_64//:bin/rustc",
+            "@verus_rust_linux_x86_64//:sysroot",
+        ],
+        env = {
+            "RUSTC": "$(rootpath @verus_rust_linux_x86_64//:bin/rustc)",
+            "RUST_VERIFY": "$(rootpath @verus_linux_x86_64//:rust_verify)",
+            "Z3": "$(rootpath @verus_linux_x86_64//:z3)",
+        },
+        target_compatible_with = [
+            "@platforms//cpu:x86_64",
+            "@platforms//os:linux",
+        ],
+    )
+    for proof in glob(["*.rs"])
+]

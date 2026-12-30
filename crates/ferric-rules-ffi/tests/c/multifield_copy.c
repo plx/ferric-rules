@@ -7,10 +7,10 @@
  * payload pointers, and return a tree that ferric_value_free can release using
  * Ferric's allocator provenance.
  *
- * Intended to run under AddressSanitizer + UndefinedBehaviorSanitizer via
- * `just ffi-c-harness`. Repeated late failures exercise partial-allocation
- * cleanup so LeakSanitizer, where supported (including Linux CI), detects any
- * abandoned Ferric-owned values.
+ * Intended to run under AddressSanitizer + UndefinedBehaviorSanitizer, as
+ * `:multifield_copy_c_test` does. Repeated late failures exercise
+ * partial-allocation cleanup, so that LeakSanitizer detects any abandoned
+ * Ferric-owned values.
  */
 
 #include <stdint.h>

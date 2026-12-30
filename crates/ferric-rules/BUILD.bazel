@@ -1,0 +1,135 @@
+load("@crates//ferric-rules:data.bzl", "aliases", "all_crate_deps", "crate_data")
+load("//bazel/cargo:package.bzl", "cargo_package")
+load("//bazel/rust:defs.bzl", "ferric_rust_benches", "ferric_rust_binary", "ferric_rust_library", "ferric_rust_test")
+load("//bazel/rust:profiles.bzl", "opt_rust_test")
+
+cargo_package()
+
+# Declared in Cargo.toml.
+_FEATURES = [
+    "serde",
+    "tracing",
+]
+
+ferric_rust_library(
+    name = "ferric-rules",
+    aliases = aliases(),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    deps = all_crate_deps(normal = True),
+)
+
+ferric_rust_test(
+    name = "unit_tests",
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate = ":ferric-rules",
+)
+
+_TEST_DEPS = [":ferric-rules"] + all_crate_deps(
+    normal = True,
+    normal_dev = True,
+)
+
+ferric_rust_test(
+    name = "bench_workloads",
+    srcs = ["tests/bench_workloads.rs"] + glob([
+        "benches/support/*.rs",
+        "tests/bench_workloads/*.rs",
+    ]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_root = "tests/bench_workloads.rs",
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_test(
+    name = "compat_corpus",
+    # Replays the whole corpus three times: as is, through snapshots, and with
+    # the rules loaded late.
+    timeout = "long",
+    srcs = glob(["tests/compat_corpus/*.rs"]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_root = "tests/compat_corpus/main.rs",
+    data = [
+        "Cargo.toml",
+        "//tests/clips_compat:corpus",
+    ],
+    visibility = ["//tests/compat:__pkg__"],
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_test(
+    name = "ferric_semantic_regressions",
+    srcs = ["tests/ferric_semantic_regressions.rs"],
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    data = glob(["tests/fixtures/**"]),
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_benches(
+    name = "benches",
+    srcs = glob(["benches/*.rs"]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_features = ["serde"],
+    shared_srcs = glob([
+        "benches/query_bench/*.rs",
+        "benches/support/*.rs",
+    ]),
+    deps = _TEST_DEPS,
+)
+
+# See benches/README.md.
+ferric_rust_binary(
+    name = "allocation_probe",
+    testonly = True,
+    srcs = glob([
+        "benches/support/*.rs",
+        "examples/allocation_probe/**/*.rs",
+    ]),
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    crate_name = "allocation_probe",
+    doc = False,
+    deps = _TEST_DEPS,
+)
+
+ferric_rust_test(
+    name = "msrv_metadata",
+    size = "small",
+    srcs = ["tests/msrv_metadata.rs"],
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    data = [
+        "//bazel/cargo:workspace",
+        "@rules_rust//cargo:current_cargo_toolchain",
+    ],
+    # A path that is valid where the test starts, which is where it runs Cargo.
+    rustc_env = {"CARGO": "$(rootpath @rules_rust//cargo:current_cargo_toolchain)"},
+    deps = [
+        "@crates//serde",
+        "@crates//serde_json",
+    ],
+)
+
+# Asserts how the time of core operations grows with their input. Those tests are
+# `#[ignore]`d for Cargo, because they need an optimized engine.
+ferric_rust_test(
+    name = "scaling_tests",
+    size = "large",
+    srcs = ["tests/scaling_tests.rs"],
+    args = [
+        "--include-ignored",
+        "--test-threads=1",
+    ],
+    cargo = crate_data(),
+    cargo_features = _FEATURES,
+    # It measures CPU time and tolerates load, see the top of the file. If it ever
+    # fails on a busy machine, replace this with "exclusive".
+    tags = ["cpu:2"],
+    test_rule = opt_rust_test,
+    deps = _TEST_DEPS,
+)

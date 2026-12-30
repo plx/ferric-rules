@@ -1,0 +1,208 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_img//img:image.bzl", "image_manifest")
+load("@rules_img//img:layer.bzl", "file_metadata", "image_layer")
+load("@rules_img//img:load.bzl", "image_load")
+load("@rules_img//img:test.bzl", "image_structure_test")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_test.bzl", "py_test")
+load("//docker:defs.bzl", "LINUX", "LINUX_PLATFORM_OF_HOST")
+load(":defs.bzl", "clips_runtime", "image_index_file")
+
+package(default_visibility = ["//visibility:public"])
+
+# ── Programs ────────────────────────────────────────────────────────────────
+
+_COPTS = [
+    "-std=c11",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+
+cc_import(
+    name = "libclips",
+    shared_library = "@debian_libclips//:libclips.so.6",
+    deps = ["@debian_libclips_dev//:headers"],
+)
+
+cc_import(
+    name = "libcrypto",
+    shared_library = "@debian_libssl3//:libcrypto.so.3",
+    deps = ["@debian_libssl_dev//:headers"],
+)
+
+cc_binary(
+    name = "ferric-clips-observer",
+    srcs = ["ferric-clips-observer.c"],
+    # Debian's clips_config.h contains nested comments.
+    copts = _COPTS + ["--system-header-prefix=clips/"],
+    linkopts = [
+        "-lm",
+        # libcrypto needs glibc 2.34, which the image has; the toolchain links
+        # against an older one.
+        "-Wl,--allow-shlib-undefined",
+    ],
+    target_compatible_with = LINUX,
+    deps = [
+        ":libclips",
+        ":libcrypto",
+    ],
+)
+
+# The runtime without a container is started through this program instead.
+cc_binary(
+    name = "ferric-clips-confine",
+    srcs = ["ferric-clips-confine.c"],
+    copts = _COPTS,
+    target_compatible_with = LINUX,
+)
+
+cc_binary(
+    name = "ferric-clips-launcher",
+    srcs = ["ferric-clips-launcher.c"],
+    copts = _COPTS,
+    target_compatible_with = LINUX,
+)
+
+# ── Provenance ──────────────────────────────────────────────────────────────
+
+image_index_file(
+    name = "base_index",
+    image = "@debian_bookworm_slim//:image",
+)
+
+py_binary(
+    name = "write_provenance",
+    srcs = ["write_provenance.py"],
+)
+
+genrule(
+    name = "provenance",
+    srcs = [
+        ":base_index",
+        "@debian_clips//:clips",
+        "@debian_libclips//:libclips.so.6.30",
+    ],
+    outs = ["provenance.txt"],
+    cmd = "$(execpath :write_provenance)" +
+          " --clips $(execpath @debian_clips//:clips)" +
+          " --library $(execpath @debian_libclips//:libclips.so.6.30)" +
+          " --base-index $(execpath :base_index)" +
+          " --base-name debian:bookworm-slim" +
+          " --package-version 6.30-4.1" +
+          " --output $@ --platform " + select({
+        "@platforms//cpu:aarch64": "linux/arm64",
+        "@platforms//cpu:x86_64": "linux/amd64",
+    }),
+    tools = [":write_provenance"],
+)
+
+# ── Without a container ─────────────────────────────────────────────────────
+
+_RUNTIME_FILES = [
+    ":ferric-clips-observer",
+    ":provenance.txt",
+    "@debian_clips//:clips",
+    "@debian_libc6//:libc.so.6",
+    "@debian_libc6//:libm.so.6",
+    "@debian_libc6//:loader",
+    "@debian_libclips//:libclips.so.6",
+    "@debian_libssl3//:libcrypto.so.3",
+]
+
+# Exactly the files of the image, for the tests that Bazel caches.
+clips_runtime(
+    name = "runtime",
+    clips = "@debian_clips//:clips",
+    confine = ":ferric-clips-confine",
+    libraries = [
+        "@debian_libc6//:libc.so.6",
+        "@debian_libc6//:libm.so.6",
+        "@debian_libclips//:libclips.so.6",
+        "@debian_libssl3//:libcrypto.so.3",
+    ],
+    loader = "@debian_libc6//:loader",
+    observer = ":ferric-clips-observer",
+    provenance = ":provenance",
+    target_compatible_with = LINUX,
+)
+
+# ── Image ───────────────────────────────────────────────────────────────────
+
+image_layer(
+    name = "clips_layer",
+    srcs = {
+        "/usr/bin/clips": "@debian_clips//:clips",
+        "/usr/lib/libclips.so.6.30": "@debian_libclips//:libclips.so.6.30",
+        # For the observer; bookworm-slim has none.
+        "/usr/lib/libcrypto.so.3": "@debian_libssl3//:libcrypto.so.3",
+    },
+    default_metadata = file_metadata(mode = "0644"),
+    file_metadata = {"/usr/bin/clips": file_metadata(mode = "0755")},
+    symlinks = {"/usr/lib/libclips.so.6": "libclips.so.6.30"},
+)
+
+image_layer(
+    name = "observer_layer",
+    srcs = {
+        "/usr/local/bin/ferric-clips-launcher": ":ferric-clips-launcher",
+        "/usr/local/bin/ferric-clips-observer": ":ferric-clips-observer",
+        "/usr/local/share/ferric-clips-reference/provenance": ":provenance",
+    },
+    empty_dirs = ["/workspace"],
+    file_metadata = {
+        "/usr/local/share/ferric-clips-reference/provenance": file_metadata(mode = "0444"),
+    },
+    include_runfiles = False,
+)
+
+image_manifest(
+    name = "image",
+    base = "@debian_bookworm_slim//:image",
+    entrypoint = ["/usr/local/bin/ferric-clips-launcher"],
+    labels = {
+        "org.ferric-rules.clips.engine-version": "6.30",
+        "org.ferric-rules.clips.package-version": "6.30-4.1",
+    },
+    layers = [
+        ":clips_layer",
+        ":observer_layer",
+    ],
+    platform = LINUX_PLATFORM_OF_HOST,
+    working_dir = "/workspace",
+)
+
+image_structure_test(
+    name = "image_structure_test",
+    size = "small",
+    configs = ["structure.yaml"],
+    image = ":image",
+)
+
+# bazel run //docker/clips-reference:load
+image_load(
+    name = "load",
+    image = ":image",
+    # With its registry, the name is canonical; Docker's containerd store hides
+    # other names. `docker run ferric-rules/clips-reference` finds it as well.
+    registry = "docker.io",
+    repository = "ferric-rules/clips-reference",
+    tag = "latest",
+)
+
+filegroup(
+    name = "docker_archive",
+    srcs = [":load"],
+    output_group = "tarball",
+)
+
+py_test(
+    name = "runtime_matches_image_test",
+    size = "small",
+    srcs = ["runtime_matches_image_test.py"],
+    args = ["$(rootpath :docker_archive)"] + ["$(rootpath %s)" % label for label in _RUNTIME_FILES],
+    data = [":docker_archive"] + _RUNTIME_FILES,
+    target_compatible_with = LINUX,
+)

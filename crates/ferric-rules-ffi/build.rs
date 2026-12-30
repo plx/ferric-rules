@@ -611,12 +611,6 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(ferric_ffi_compile)");
     println!("cargo:rustc-cfg=ferric_ffi_compile");
     println!("cargo:rustc-check-cfg=cfg(ferric_ffi_test_panic_injection)");
-    println!("cargo:rerun-if-env-changed=FERRIC_FFI_TEST_PANIC_INJECTION_BUILD");
-    if std::env::var_os("FERRIC_FFI_TEST_PANIC_INJECTION_BUILD").as_deref()
-        == Some(std::ffi::OsStr::new("1"))
-    {
-        println!("cargo:rustc-cfg=ferric_ffi_test_panic_injection");
-    }
 
     let crate_dir =
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set by Cargo");
@@ -629,7 +623,7 @@ fn main() {
 
     // Generate the header into memory so we can post-process it.
     let bindings = cbindgen::Builder::new()
-        .with_crate(&crate_dir)
+        .with_src(std::path::Path::new(&crate_dir).join("src/lib.rs"))
         .with_config(config)
         .with_header(HEADER_PREAMBLE)
         .generate()

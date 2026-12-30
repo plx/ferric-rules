@@ -10,8 +10,13 @@ engine lifecycle (create, load, run, reset).
 **Run the benchmarks:**
 
 ```sh
-cargo bench -p ferric-rules
+just bench engine
 ```
+
+This runs `engine_bench` in the release profile; the other names are those of the
+files in `crates/ferric-rules/benches/`. For the benchmarks of another crate, use
+`bazel run --config=release //crates/ferric-rules-ffi:capi_bench -- --bench`.
+`cargo bench` works too and uses the same optimizations.
 
 **Criterion HTML reports** are written to `target/criterion/` and can be opened in
 any browser:
@@ -23,7 +28,7 @@ open target/criterion/report/index.html
 **Test mode** (verifies benchmarks execute without running full measurement):
 
 ```sh
-cargo bench -p ferric-rules --bench engine_bench -- --test
+bazel test //crates/ferric-rules:engine_bench_smoke_test
 ```
 
 Each retained engine workload checks its expected rule firings, completion, and
@@ -33,8 +38,8 @@ generated source or preparation function as the measured iteration; expected
 results come from a simple model of the workload. Filtering a benchmark skips
 its oracle as well as its measurement. Snapshot checks require `--features serde`.
 
-Use `--test` results only as correctness evidence. Measurements and comparisons
-come from release-profile `cargo bench` and Criterion's actual median estimates.
+Use smoke tests only as correctness evidence. Measurements and comparisons come
+from release-profile runs and Criterion's actual median estimates.
 
 ## Allocation and agenda diagnostics
 

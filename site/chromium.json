@@ -1,0 +1,8 @@
+{
+  "version": "161.0.8219.4",
+  "integrity": {
+    "linux64": "sha256-WnK71z+QMerKlaYE2ODCqIKGvzUQnyA2koyijAFSpDA=",
+    "linux-arm64": "sha256-kmd7l+d/9TrqS0cRsDUhF5rbiA0Zm5C6C4OOFyc+xek=",
+    "mac-arm64": "sha256-6D4alAps2kTNxyoHyF2gRSmXcjAYdhz1YN4oy301Ncc="
+  }
+}

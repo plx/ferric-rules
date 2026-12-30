@@ -6,23 +6,23 @@ import pytest
 from typer.testing import CliRunner
 
 import ferric_tools.bindings_conformance as conformance
+from ferric_tools._paths import repo_root
 from ferric_tools.bindings_conformance import (
     REQUIRED_BINDINGS,
     REQUIRED_SEMANTICS,
-    AdapterCommand,
     Case,
     Corpus,
     CorpusError,
     Deviation,
-    _default_adapter_commands,
     _parse_adapter_output,
     compare_observations,
     load_corpus,
+    parse_adapters,
     run_adapter,
     select_bindings,
 )
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = repo_root()
 CORPUS = ROOT / "tests" / "bindings-conformance" / "corpus.json"
 TRACKING_ISSUE = "https://github.com/plx/ferric-rules/issues/112"
 
@@ -144,8 +144,11 @@ def test_explicit_binding_selection_is_validated() -> None:
         select_bindings(corpus, ["rust", "ruby"], "linux")
 
 
-def test_every_binding_has_an_adapter_command() -> None:
-    assert set(_default_adapter_commands(ROOT)) == set(REQUIRED_BINDINGS)
+def test_each_adapter_is_named_once(tmp_path: Path) -> None:
+    assert parse_adapters(["c=bin/c"], tmp_path) == {"c": tmp_path / "bin/c"}
+    for values in (["c"], ["c="], ["c=one", "c=two"]):
+        with pytest.raises(CorpusError, match="--adapter needs one"):
+            parse_adapters(values, tmp_path)
 
 
 def test_a_binding_without_observations_fails_unless_it_is_omitted() -> None:
@@ -157,12 +160,11 @@ def test_a_binding_without_observations_fails_unless_it_is_omitted() -> None:
 
 
 def test_a_missing_adapter_fails(tmp_path: Path) -> None:
-    command = AdapterCommand((str(tmp_path / "missing-adapter"),), tmp_path)
     case_ids = tmp_path / "case-ids.txt"
     case_ids.write_text("probe\n", encoding="utf-8")
 
     with pytest.raises(CorpusError, match="cannot start the c adapter"):
-        run_adapter("c", command, case_ids, ROOT)
+        run_adapter("c", tmp_path / "missing-adapter", case_ids, ROOT)
 
 
 @pytest.mark.parametrize(
@@ -197,10 +199,18 @@ def test_runner_reports_what_it_left_out(
     monkeypatch.setattr(conformance.sys, "platform", platform)
     monkeypatch.setattr(conformance, "run_adapter", observe)
 
-    result = CliRunner().invoke(conformance.app, arguments, env={"COLUMNS": "200"})
+    adapters = [f"--adapter={binding}=unused" for binding in REQUIRED_BINDINGS]
+    result = CliRunner().invoke(conformance.app, [*arguments, *adapters], env={"COLUMNS": "200"})
 
     assert result.exit_code == exit_code
     assert expected in result.stderr
+
+
+def test_a_selected_binding_needs_an_adapter() -> None:
+    result = CliRunner().invoke(conformance.app, ["--binding", "c"], env={"COLUMNS": "200"})
+
+    assert result.exit_code == 1
+    assert "no --adapter for selected bindings: ['c']" in result.stderr
 
 
 def _single_case_corpus(deviation: Deviation | None = None) -> Corpus:

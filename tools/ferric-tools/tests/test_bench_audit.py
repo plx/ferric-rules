@@ -3,11 +3,12 @@
 import importlib.util
 import json
 import re
-from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "bench-audit.py"
+from ferric_tools._paths import repo_root
+
+SCRIPT = repo_root() / "scripts" / "bench-audit.py"
 spec = importlib.util.spec_from_file_location("bench_audit", SCRIPT)
 assert spec and spec.loader
 bench_audit = importlib.util.module_from_spec(spec)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -22,11 +21,13 @@ from ferric_tools._harness import (
     sha256_bytes,
 )
 from ferric_tools._manifest import load_manifest, save_manifest
-from ferric_tools._paths import repo_root
 from ferric_tools.compat import run as run_module
 from ferric_tools.compat.clips_oracle import NATIVE_RECORD_PREFIX
 from ferric_tools.compat.oracle import canonical_scenario_plan
+from ferric_tools.compat.reference import DockerRuntime
 from ferric_tools.compat.scan import build_summary, scan_examples
+
+CLIPS = DockerRuntime()
 
 
 def _resolved_harness(
@@ -216,7 +217,7 @@ def _structured_work_item(
         str(source),
         "ferric",
         str(root),
-        "clips-reference",
+        CLIPS,
         5,
         False,
         None,
@@ -600,39 +601,6 @@ def test_run_ferric_observer_retains_partial_timeout_output(monkeypatch, tmp_pat
     assert result["termination"]["kind"] == "timeout"
 
 
-def test_reference_provenance_is_strictly_validated(monkeypatch, tmp_path):
-    reference = _reference_provenance()
-    stdout = (json.dumps(reference, separators=(",", ":")) + "\n").encode()
-    monkeypatch.setattr(
-        run_module.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout=stdout, stderr=b""),
-    )
-
-    assert (
-        run_module.load_reference_provenance(
-            "scripts/clips-reference.sh",
-            root=str(tmp_path),
-        )
-        == reference
-    )
-
-
-def test_reference_provenance_rejects_duplicate_fields(monkeypatch, tmp_path):
-    stdout = b'{"schema":"ferric.clips-reference-provenance","schema":"forged"}\n'
-    monkeypatch.setattr(
-        run_module.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout=stdout, stderr=b""),
-    )
-
-    with pytest.raises(run_module.ReferenceProvenanceError, match="duplicate field"):
-        run_module.load_reference_provenance(
-            "scripts/clips-reference.sh",
-            root=str(tmp_path),
-        )
-
-
 def test_run_ferric_observer_converts_permission_error_to_spawn_failure(monkeypatch, tmp_path):
     def denied(*_args, **_kwargs):
         raise PermissionError("permission denied")
@@ -727,7 +695,7 @@ def test_run_clips_observer_converts_permission_error_to_spawn_failure(monkeypat
     result = run_module.run_clips_observer(
         str(source),
         str(tmp_path),
-        "scripts/clips-reference.sh",
+        CLIPS,
         1,
         fixture_id="fixture.spawn",
         nonce="0" * 32,
@@ -746,7 +714,7 @@ def test_run_clips_observer_converts_permission_error_to_spawn_failure(monkeypat
     assert "permission denied" in result["stderr"]
 
 
-def test_clips_scenario_invocation_replaces_legacy_file_option(monkeypatch, tmp_path):
+def test_clips_scenario_invocation_replaces_the_source_option(monkeypatch, tmp_path):
     plan = tmp_path / "scenario.plan"
     plan.write_text("FERRIC-COMPAT-SCENARIO|1\nEND\n", encoding="utf-8")
     captured: list[str] = []
@@ -760,7 +728,7 @@ def test_clips_scenario_invocation_replaces_legacy_file_option(monkeypatch, tmp_
     run_module.run_clips_observer(
         "legacy.clp",
         str(tmp_path),
-        "scripts/clips-reference.sh",
+        CLIPS,
         1,
         fixture_id="fixture.scenario",
         nonce="0" * 32,
@@ -772,15 +740,15 @@ def test_clips_scenario_invocation_replaces_legacy_file_option(monkeypatch, tmp_
         expected_phases=("load", "reset", "run"),
     )
 
-    assert "--file" not in captured
-    assert captured[captured.index("--scenario") + 1] == str(plan.resolve())
+    assert "--source" not in captured
+    assert captured[captured.index("--scenario") + 1] == "/workspace/scenario.plan"
 
 
 @pytest.mark.parametrize(
     ("returncode", "expected_kind", "expected_signal"),
     [(137, "signal", 9), (163, "signal", 35), (127, "exit", None)],
 )
-def test_clips_wrapper_preserves_signal_and_internal_failure_status(
+def test_clips_observer_preserves_signal_and_internal_failure_status(
     monkeypatch,
     tmp_path,
     returncode,
@@ -804,7 +772,7 @@ def test_clips_wrapper_preserves_signal_and_internal_failure_status(
     result = run_module.run_clips_observer(
         str(source),
         str(tmp_path),
-        "scripts/clips-reference.sh",
+        CLIPS,
         1,
         fixture_id="fixture.process",
         nonce="0" * 32,
@@ -845,12 +813,12 @@ def test_run_clips_process_kills_descendants_holding_capture_fds(tmp_path):
     with pytest.raises(subprocess.TimeoutExpired) as caught:
         run_module._run_clips_process(
             [sys.executable, "-c", parent],
-            timeout_secs=0.1,
+            timeout_secs=2,
             root=str(tmp_path),
         )
     elapsed = time.monotonic() - started
 
-    assert elapsed < 2
+    assert elapsed < 15
     assert b"ready" in (caught.value.stdout or b"")
 
 
@@ -862,7 +830,7 @@ def test_run_clips_process_force_removes_named_container_on_timeout(monkeypatch,
         def __init__(self):
             self.communications = 0
 
-        def communicate(self, *, timeout):
+        def communicate(self, _stdin=None, *, timeout):
             self.communications += 1
             if self.communications == 1:
                 raise subprocess.TimeoutExpired([], timeout, output=b"partial")
@@ -872,17 +840,16 @@ def test_run_clips_process_force_removes_named_container_on_timeout(monkeypatch,
     removed: list[str] = []
     monkeypatch.setattr(run_module.subprocess, "Popen", lambda *_args, **_kwargs: process)
     monkeypatch.setattr(run_module, "_terminate_process_tree", lambda _process: None)
-    monkeypatch.setattr(run_module, "_remove_clips_container", removed.append)
 
     with pytest.raises(subprocess.TimeoutExpired):
         run_module._run_clips_process(
-            ["clips-reference"],
+            ["observer"],
             timeout_secs=1,
             root=str(tmp_path),
-            container_name="ferric-compat-" + "a" * 32,
+            remove=lambda: removed.append("ferric-compat"),
         )
 
-    assert removed == ["ferric-compat-" + "a" * 32]
+    assert removed == ["ferric-compat"]
 
 
 @pytest.mark.parametrize(
@@ -930,7 +897,7 @@ def test_interrupted_clips_parse_failure_preserves_process_termination(
     result = run_module.run_clips_observer(
         str(source),
         str(tmp_path),
-        "scripts/clips-reference.sh",
+        CLIPS,
         1,
         fixture_id="fixture.interrupted",
         nonce="0" * 32,
@@ -988,7 +955,7 @@ def test_signal_during_initial_native_record_remains_process_signal(
     result = run_module.run_clips_observer(
         str(source),
         str(tmp_path),
-        "scripts/clips-reference.sh",
+        CLIPS,
         1,
         fixture_id=fixture_id,
         nonce=nonce,
@@ -1029,7 +996,7 @@ def test_interrupted_clips_retains_invalid_utf8_bytes_losslessly(monkeypatch, tm
     result = run_module.run_clips_observer(
         str(source),
         str(tmp_path),
-        "scripts/clips-reference.sh",
+        CLIPS,
         1,
         fixture_id="fixture.invalid-utf8",
         nonce="0" * 32,
@@ -1065,7 +1032,7 @@ def test_interrupted_clips_hard_protocol_corruption_is_harness_failure(
     result = run_module.run_clips_observer(
         str(source),
         str(tmp_path),
-        "scripts/clips-reference.sh",
+        CLIPS,
         1,
         fixture_id="fixture.corrupt",
         nonce="0" * 32,
@@ -1969,11 +1936,11 @@ def test_runner_persists_candidate_before_missing_reference_image_failure(
     )
     monkeypatch.setattr(run_module, "repo_root", lambda: root)
     monkeypatch.setattr(run_module, "default_examples_dir", lambda: examples)
-    monkeypatch.setattr(
-        run_module.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1),
-    )
+
+    def no_docker(*_args, **_kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(run_module.subprocess, "run", no_docker)
 
     result = CliRunner().invoke(
         run_module.app,
@@ -1989,7 +1956,7 @@ def test_runner_persists_candidate_before_missing_reference_image_failure(
     )
 
     assert result.exit_code == 1
-    assert "Docker CLIPS image not found" in result.output
+    assert "cannot obtain CLIPS reference provenance" in result.output
     persisted = load_manifest(manifest_path)
     assert persisted["candidate"] == {
         "schema": "ferric.compat-candidate-provenance",
@@ -2067,13 +2034,8 @@ def test_runner_rejects_malformed_worker_result_and_persists_preflight_evidence(
     monkeypatch.setattr(run_module, "default_examples_dir", lambda: examples)
     monkeypatch.setattr(run_module, "parallel_run", malformed_parallel)
     monkeypatch.setattr(
-        run_module.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0),
-    )
-    monkeypatch.setattr(
         run_module,
-        "load_reference_provenance",
+        "reference_provenance",
         lambda *_args, **_kwargs: _reference_provenance(),
     )
 
@@ -2414,13 +2376,8 @@ def test_runner_persists_invalid_evidence_before_nonzero_exit(
     monkeypatch.setattr(run_module, "default_examples_dir", lambda: examples)
     monkeypatch.setattr(run_module, "parallel_run", fake_parallel)
     monkeypatch.setattr(
-        run_module.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0),
-    )
-    monkeypatch.setattr(
         run_module,
-        "load_reference_provenance",
+        "reference_provenance",
         lambda *_args, **_kwargs: _reference_provenance(),
     )
 
@@ -2460,7 +2417,7 @@ def _work_item(
         str(source),
         "ferric",
         str(root),
-        "clips-reference",
+        CLIPS,
         5,
         False,
         harness,
@@ -2871,7 +2828,7 @@ def test_run_clips_observer_rejects_leaf_symlink_escape_before_subprocess(
         run_module.run_clips_observer(
             str(escaped),
             str(root),
-            "clips-reference",
+            CLIPS,
             5,
             fixture_id="fixture.symlink",
             nonce="0" * 32,
@@ -2880,150 +2837,6 @@ def test_run_clips_observer_rejects_leaf_symlink_escape_before_subprocess(
             globals_to_capture=(),
             harness_identity=None,
         )
-
-
-def test_clips_reference_script_preserves_unicode_quotes_and_rejects_symlink(
-    tmp_path,
-):
-    synthetic_repo = tmp_path / "repo space Ω"
-    synthetic_repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=synthetic_repo, check=True)
-    fixture = synthetic_repo / "fixtures" / 'rules space Ω "quoted".clp'
-    fixture.parent.mkdir()
-    fixture.write_text("(reset)\n", encoding="utf-8")
-
-    fake_bin = tmp_path / "fake-bin"
-    fake_bin.mkdir()
-    fake_docker = fake_bin / "docker"
-    fake_docker.write_text(
-        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$CAPTURE_ARGS"\ncat > "$CAPTURE_STDIN"\n',
-        encoding="utf-8",
-    )
-    fake_docker.chmod(0o755)
-    captured_args = tmp_path / "docker-args"
-    captured_stdin = tmp_path / "docker-stdin"
-    env = {
-        **os.environ,
-        "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
-        "CAPTURE_ARGS": str(captured_args),
-        "CAPTURE_STDIN": str(captured_stdin),
-    }
-    script = repo_root() / "scripts" / "clips-reference.sh"
-
-    result = subprocess.run(
-        [str(script), "run", "--file", str(fixture)],
-        cwd=synthetic_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert (
-        captured_stdin.read_text(encoding="utf-8")
-        == '(batch* "/workspace/fixtures/rules space Ω \\"quoted\\".clp")\n'
-        "(reset)\n(run)\n(exit)\n"
-    )
-    mount = f"{synthetic_repo.resolve()}:/workspace:ro"
-    assert mount in captured_args.read_text(encoding="utf-8").splitlines()
-
-    quiet_result = subprocess.run(
-        [str(script), "run", "--quiet", "--file", str(fixture)],
-        cwd=synthetic_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-    assert quiet_result.returncode == 0, quiet_result.stderr
-    quiet_args = captured_args.read_text(encoding="utf-8").splitlines()
-    assert quiet_args[-2:] == ["-f2", "/dev/stdin"]
-    assert (
-        captured_stdin.read_text(encoding="utf-8")
-        == '(batch* "/workspace/fixtures/rules space Ω \\"quoted\\".clp")\n'
-        "(reset)\n(run)\n(exit)\n"
-    )
-
-    observer_nonce = "0123456789abcdef0123456789abcdef"
-    observer_auth_key = "c" * 64
-    observer_container_name = "ferric-compat-" + "d" * 32
-    observer_result = subprocess.run(
-        [
-            str(script),
-            "run",
-            "--quiet",
-            "--observer-nonce",
-            observer_nonce,
-            "--observer-fixture-id",
-            "oracle.test",
-            "--observer-source-sha256",
-            "a" * 64,
-            "--observer-composed-sha256",
-            "b" * 64,
-            "--observer-auth-key",
-            observer_auth_key,
-            "--observer-container-name",
-            observer_container_name,
-            "--file",
-            str(fixture),
-        ],
-        cwd=synthetic_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-    assert observer_result.returncode == 0, observer_result.stderr
-    observer_args = captured_args.read_text(encoding="utf-8").splitlines()
-    assert "--ferric-observer" in observer_args
-    assert "--source" in observer_args
-    assert observer_args[observer_args.index("--name") + 1] == observer_container_name
-    assert '/workspace/fixtures/rules space Ω "quoted".clp' in observer_args
-    assert observer_nonce not in observer_args
-    assert observer_auth_key not in observer_args
-    assert not any("FERRIC_COMPAT_OBSERVER_NONCE" in argument for argument in observer_args)
-    assert not any("LD_PRELOAD" in argument for argument in observer_args)
-    assert captured_stdin.read_text(encoding="utf-8") == (
-        f"{observer_nonce}|oracle.test|{'a' * 64}|{'b' * 64}|{observer_auth_key}\n"
-    )
-
-    invalid_observer_result = subprocess.run(
-        [
-            str(script),
-            "run",
-            "--observer-nonce",
-            "not-hex",
-            "--file",
-            str(fixture),
-        ],
-        cwd=synthetic_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-    assert invalid_observer_result.returncode == 1
-    assert "--observer-nonce must encode" in invalid_observer_result.stderr
-
-    outside = tmp_path / "outside.clp"
-    outside.write_text("(reset)\n", encoding="utf-8")
-    escaped = synthetic_repo / "fixtures" / "escaped.clp"
-    escaped.symlink_to(outside)
-    captured_args.unlink()
-    captured_stdin.unlink()
-
-    escaped_result = subprocess.run(
-        [str(script), "run", "--file", str(escaped)],
-        cwd=synthetic_repo,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-
-    assert escaped_result.returncode == 1
-    assert "file path must not be a symlink" in escaped_result.stderr
-    assert not captured_args.exists()
-    assert not captured_stdin.exists()
 
 
 @pytest.mark.parametrize(

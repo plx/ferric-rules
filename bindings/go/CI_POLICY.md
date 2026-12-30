@@ -2,37 +2,63 @@
 
 ## What CI runs
 
-The **Go Bindings** job in `.github/workflows/ci.yml` runs on every pull
-request to `main` and every push to `main` (changes confined to `site/` skip
-it). It:
+Bazel tests, so the same command gives the same result locally:
 
-1. builds the Rust static library and copies it with the generated header into
-   `internal/ffi/lib/` (`just build-go-ffi`);
-2. verifies that the committed `ferric.h` copies match the generated header
-   (`just check-ffi-header`);
-3. runs `golangci-lint` (the version is pinned in both the workflow and the
-   justfile's `golangci_lint_version`);
-4. runs the full Go test suite once with the race detector
-   (`just test-go-race`, i.e. `go test -race -v ./...`).
+```sh
+bazel test //bindings/go/...
+```
 
-Any Go binding change should pass this job before merging. Reproduce it
-locally with `just go-lint` and `just test-go-race`; `just preflight-pr`
-includes the lint step.
+Under `//bindings/go`:
+
+| Target | Checks |
+| --- | --- |
+| `:go_test`, `internal/ffi:ffi_test` | all tests, with the race detector |
+| `:go_asan_test`, `internal/ffi:ffi_asan_test` | all tests, with AddressSanitizer and LeakSanitizer (Linux x86-64) |
+| `:go_command_test` | all tests, linked by the `go` command with the library that users install |
+| `:golangci_lint_test` | `golangci-lint` with `.golangci.yml`, on the whole module |
+| `internal/ffi:update_header_test` | the committed `ferric.h` is the generated one |
+
+They run with the Go version in `go.mod`, the oldest that we support. Only the
+AddressSanitizer tests need a later one, named in `bazel/go.MODULE.bazel`. The
+version of `golangci-lint` is in `tools/multitool.lock.json`.
+
+Bazel does not repeat a test that passed on the same inputs. The property tests
+choose new random inputs on every run; `--nocache_test_results` repeats them.
+
+When the header test fails, `bazel run //crates/ferric-rules-ffi:update_header`
+updates both committed copies.
+
+To run some tests, give the flags of a Go test program, and `--test_output=all`
+to see their output:
+
+```sh
+bazel test //bindings/go:go_test --test_arg=-test.run=TestEngine --test_output=all
+```
+
+### The go command
+
+rules_go ignores the `#cgo LDFLAGS` line of `internal/ffi/ffi.go`, and the other
+tests link an engine with debug assertions. `:go_command_test` covers that line,
+with Bazel's C compiler and an optimized library; with `--config=shipped`, as on
+`main`, it is exactly the release library. To do the same with your own compiler:
+
+```sh
+bazel run //bindings/go/internal/ffi:install_native_lib
+bazel run @rules_go//go -- -C "$PWD/bindings/go" test ./...
+```
 
 ## Repeat-run stress testing (local)
 
 Go bindings use CGo and serialized native ownership whose lifecycle races may
-not appear in a single run. CI runs the suite once; repeat runs are a local
-tool for concurrency-related changes:
+not appear in a single run. CI runs the suite at most once; repeat runs are a
+local tool for concurrency-related changes:
 
 ```sh
-just test-go-stress      # default: 10 iterations with -race
-just test-go-stress 30   # custom iteration count
+bazel test --runs_per_test=30 //bindings/go:go_test //bindings/go/internal/ffi:ffi_test
 ```
 
-For thorough validation after concurrency-related changes, use 30 or higher —
-the original due diligence review used `-count=30` and surfaced intermittent
-failures at that level.
+Use 30 or more after concurrency-related changes: the original due diligence
+review surfaced intermittent failures at that level.
 
 ### Interpreting failures
 
@@ -42,23 +68,21 @@ Race-detector and repeat-run failures typically indicate:
   inside its serialized lifetime lease through output/error copying. Goroutine
   migration is supported; constructors pin only while copying TLS diagnostics.
 - **Race conditions**: concurrent access to shared state without proper
-  synchronization. The `-race` flag will report the exact goroutines and
-  memory locations involved.
+  synchronization. The race detector reports the exact goroutines and memory
+  locations involved.
 - **Resource leaks**: C-allocated memory not freed promptly, causing
   use-after-free or double-free under repeated runs.
 
-If a failure is not reproducible locally, increase the count (`-count=50` or
-higher) or try running on a Linux VM to match CI conditions.
+If a failure is not reproducible locally, increase the count or try running on a
+Linux VM to match CI conditions.
 
 ## Native ownership sanitizer
 
-The **FFI Harnesses** job in `ci.yml` includes a **Go/C lifecycle
-(AddressSanitizer)** step that builds the Rust static library and the cgo test
-binaries with AddressSanitizer on Linux. Its focused regressions cover
-post-`Close` calls plus empty, mixed, deeply nested, large, and failed
-multifield construction. LeakSanitizer is enabled so both successful copy/free
-cycles and partial conversion failures must release every Ferric-owned
-allocation.
+The AddressSanitizer tests link an engine whose Rust code, the standard library
+included, is instrumented too. LeakSanitizer is enabled so that both successful
+copy/free cycles and partial conversion failures must release every
+Ferric-owned allocation. `//crates/ferric-rules-ffi:canary_rust_use_after_free_test`
+checks that the engine is really instrumented.
 
 Go slices passed to `AssertFact` or `AssertTemplate` remain caller-owned.
 The binding borrows their converted elements only while calling
@@ -66,6 +90,12 @@ The binding borrows their converted elements only while calling
 Ferric-owned and is released through `ferric_value_free`. No Go or C allocator
 storage is transferred to Rust's value cleanup.
 
-Run `just ffi-go-asan-harness` on a native Linux host to reproduce this step.
+A report has the names of functions if `llvm-symbolizer` is installed and the
+program keeps its symbols:
+
+```sh
+bazel test --strip=never //bindings/go:go_asan_test //bindings/go/internal/ffi:ffi_asan_test
+```
+
 The broader operating-system and clean-consumer binding matrix is tracked
 separately by FR-DIST-008.

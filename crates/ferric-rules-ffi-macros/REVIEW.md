@@ -29,6 +29,7 @@ ABI. Every exported function in `crates/ferric-rules-ffi` depends on it.
 
 - A behaviour change to wrapper generation or panic-target inference comes with
   a test that fails without it: a case in
-  `crates/ferric-rules-ffi/tests/c/panic_containment.c` (which CI's
-  `just ffi-panic-harness` runs under `ffi-dev` and `ffi-release`) or a Rust
-  test in `crates/ferric-rules-ffi`.
+  `crates/ferric-rules-ffi/tests/c/panic_containment.c` (which
+  `panic_containment_c_test` runs without optimization and
+  `panic_containment_shipped_c_test` with it) or a Rust test in
+  `crates/ferric-rules-ffi`.

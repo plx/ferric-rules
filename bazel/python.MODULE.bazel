@@ -1,0 +1,34 @@
+"""The Python binding: the interpreters it supports, its uv.lock, and PyO3."""
+
+# 3.12, the default, is in tools.MODULE.bazel. Keep these in step with
+# PYTHON_VERSIONS in //bazel/python:defs.bzl.
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(python_version = "3.13")
+python.toolchain(python_version = "3.14")
+python.toolchain(python_version = "3.15")
+
+pip = use_extension("@rules_python//python/extensions:pip.bzl", "pip")
+
+[
+    pip.parse(
+        hub_name = "ferric_python_pip",
+        python_version = version,
+        uv_lock = "//crates/ferric-rules-python:uv.lock",
+    )
+    for version in [
+        "3.12",
+        "3.13",
+        "3.14",
+        "3.15",
+    ]
+]
+
+use_repo(pip, "ferric_python_pip")
+
+# An extension for the stable ABI needs no interpreter to build. Without this,
+# PyO3 asks whichever `python3` the machine has.
+crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
+crate.annotation(
+    build_script_env = {"PYO3_NO_PYTHON": "1"},
+    crate = "pyo3-ffi",
+)

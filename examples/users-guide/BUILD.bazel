@@ -1,0 +1,32 @@
+# Cargo.toml names these members by a glob, and a Bazel glob does not look into
+# packages, so a match is an example that Bazel would never build.
+[
+    fail("{} needs a BUILD.bazel".format(manifest))
+    for manifest in glob(
+        ["*/Cargo.toml"],
+        allow_empty = True,
+    )
+]
+
+filegroup(
+    name = "sources",
+    srcs = [
+        "//examples/users-guide/00-getting-started:sources",
+        "//examples/users-guide/00-landing:sources",
+        "//examples/users-guide/01-minimal-embedding:sources",
+        "//examples/users-guide/02-ordered-vs-template:sources",
+        "//examples/users-guide/03-salience-and-guards:sources",
+        "//examples/users-guide/04-pattern-menagerie:sources",
+        "//examples/users-guide/05-rhs-actions:sources",
+        "//examples/users-guide/06-functions-and-generics:sources",
+        "//examples/users-guide/07-globals:sources",
+        "//examples/users-guide/08-modules-and-focus:sources",
+        "//examples/users-guide/09-driving-from-rust:sources",
+        "//examples/users-guide/10-io-channels:sources",
+        "//examples/users-guide/11-configuration:sources",
+        "//examples/users-guide/12-error-handling:sources",
+        "//examples/users-guide/13-snapshots:sources",
+        "//examples/users-guide/14-pipeline:sources",
+    ],
+    visibility = ["//tools/users-guide-sync:__pkg__"],
+)
