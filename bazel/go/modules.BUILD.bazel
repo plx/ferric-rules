@@ -1,0 +1,43 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["go.mod"])
+
+# A proxy for the go command.
+filegroup(
+    name = "files",
+    srcs = glob([
+        "modcache/cache/download/**/*.info",
+        "modcache/cache/download/**/*.mod",
+        "modcache/cache/download/**/*.zip",
+    ]),
+)
+
+# The packages that our tests import, directly or not, and what each imports from
+# another module or package here. The versions are those of go.mod. If an update adds
+# an import, the build of the package fails and names it.
+[
+    go_library(
+        name = path,
+        srcs = glob(
+            ["modules/{}/*.go".format(path)],
+            exclude = ["**/*_test.go"],
+        ),
+        importpath = path,
+        deps = [":" + dep for dep in deps],
+    )
+    for path, deps in {
+        "github.com/stretchr/testify/assert": [
+            "github.com/stretchr/testify/assert/yaml",
+            "github.com/stretchr/testify/internal/difflib",
+            "github.com/stretchr/testify/internal/spew",
+        ],
+        "github.com/stretchr/testify/assert/yaml": ["go.yaml.in/yaml/v3"],
+        "github.com/stretchr/testify/internal/difflib": [],
+        "github.com/stretchr/testify/internal/spew": [],
+        "github.com/stretchr/testify/require": ["github.com/stretchr/testify/assert"],
+        "go.yaml.in/yaml/v3": [],
+        "pgregory.net/rapid": [],
+    }.items()
+]

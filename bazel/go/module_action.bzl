@@ -9,8 +9,8 @@ MODULE_ACTION_ATTRS = {
         mandatory = True,
     ),
     "_module_env": attr.label(default = "//bazel/go:module_env.sh", allow_single_file = True),
-    "_modules": attr.label(default = "@go_module_proxy//:files"),
-    "_modules_root": attr.label(default = "@go_module_proxy//:go.mod", allow_single_file = True),
+    "_modules": attr.label(default = "@go_modules//:files"),
+    "_modules_root": attr.label(default = "@go_modules//:go.mod", allow_single_file = True),
 }
 
 def module_action(ctx, script, arguments, outputs, inputs = [], tools = [], **kwargs):

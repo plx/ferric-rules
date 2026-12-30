@@ -47,7 +47,7 @@ go_asan_reset(
         data = glob(["*.go"]),
         embed = [":ffi"],
         env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
-        deps = ["@net_pgregory_rapid//:rapid"],
+        deps = ["@go_modules//:pgregory.net/rapid"],
     )
     for name, test in [
         ("ffi_test", go_test),

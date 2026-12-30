@@ -25,8 +25,8 @@ go_library(
         env = {"GO_TEST_WRAP_TESTV": "1"},  # list the tests that ran
         deps = [
             "//bindings/go/internal/ffi",
-            "@com_github_stretchr_testify//require",
-            "@net_pgregory_rapid//:rapid",
+            "@go_modules//:github.com/stretchr/testify/require",
+            "@go_modules//:pgregory.net/rapid",
         ],
     )
     for name, test in [
