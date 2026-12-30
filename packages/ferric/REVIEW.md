@@ -148,7 +148,8 @@ refers to its sections.
     constants.
 - **Dependency changes.** Bazel reads `pnpm-lock.yaml`, which `pnpm import`
   derives from `package-lock.json`. `npm_lock_test` fails when they do not lock
-  the same packages; `scripts/update-dependencies.sh` has the command to run.
+  the same packages, or when `package.json` asks for others;
+  `scripts/update-dependencies.sh` has the command to run.
 - **What CI does not check.**
   - The package has no ESLint or Prettier.
   - Runtime and package test files are not type-checked: `tsx` strips types.

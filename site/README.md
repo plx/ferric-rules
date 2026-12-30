@@ -29,8 +29,9 @@ browser itself, but takes its system libraries from the machine; if
 
 ## Dependencies
 
-`package-lock.json` is the source of truth. Two files that only Bazel reads
-follow from it, and a test fails when one is stale:
+`package-lock.json` is the source of truth. After changing `package.json`, run
+`npm install` to update it. Two files that only Bazel reads follow from it. A test
+fails when any of the three is stale:
 
 - `pnpm-lock.yaml`, written by `bazel run @pnpm -- --dir "$PWD/site" import`;
 - `chromium.json`, the browser for the locked Playwright, written by

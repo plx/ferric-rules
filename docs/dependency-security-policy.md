@@ -28,9 +28,10 @@ unlocked PEP 517 isolated build environments are not represented as locked scans
 Bazel installs npm packages from the `pnpm-lock.yaml` files, which are derived
 from `package-lock.json`. `//packages/ferric:npm_lock_test` and
 `//site:npm_lock_test` fail unless both files lock the same packages, versions and
-hashes, so the npm scans hold for what Bazel uses. No package's install script
-runs. The browser of the site tests is pinned in `site/chromium.json`; no scanner
-covers it.
+hashes, so the npm scans hold for what Bazel uses. These tests and
+`//crates/ferric-rules-napi:npm_lock_test` also fail when `package-lock.json` is
+not up to date with `package.json`. No package's install script runs. The browser
+of the site tests is pinned in `site/chromium.json`; no scanner covers it.
 The Go module and optional integrations retain their existing build/lint/lifecycle checks;
 this command does not audit their third-party dependencies. Add new Rust, npm,
 or Python dependency surfaces to the short loop

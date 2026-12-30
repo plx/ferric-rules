@@ -10,24 +10,27 @@ NODE24 = select({
     "//bazel/node:macos_aarch64": "@node24_darwin_arm64//:node_toolchain",
 })
 
-def npm_lock_test(name = "npm_lock_test"):
-    """Checks that Bazel's npm packages are the ones in package-lock.json.
+def npm_lock_test(name = "npm_lock_test", pnpm = True):
+    """Checks package-lock.json against package.json, and pnpm-lock.yaml against both.
 
-    npm and the advisory scan read package-lock.json; Bazel reads the
+    npm and the advisory scan read package-lock.json. Bazel installs from the
     pnpm-lock.yaml that `pnpm import` derives from it.
 
     Args:
       name: target name.
+      pnpm: whether Bazel installs the packages, so that there is a pnpm-lock.yaml.
     """
-    locks = [
+    pnpm_lock = ["pnpm-lock.yaml"] if pnpm else []
+    files = [
+        "package.json",
         "package-lock.json",
-        "pnpm-lock.yaml",
-    ]
+    ] + pnpm_lock
     js_test(
         name = name,
         size = "small",
-        args = [native.package_name()],
-        data = locks,
+        args = [native.package_name()] + pnpm_lock,
+        data = files,
         entry_point = "//bazel/node:check_npm_lock",
-        no_copy_to_bin = locks,
+        include_npm = True,
+        no_copy_to_bin = files,
     )
