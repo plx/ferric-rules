@@ -21,14 +21,14 @@ is changed by this suite.
 ## Run
 
 ```sh
-# Ordinary Rust/CI run: no Docker dependency, includes known-gap assertions.
-just compat-corpus
+# All programs in Ferric; includes known-gap assertions.
+bazel test //crates/ferric-rules:compat_corpus
 
 # One feature or one program; an unmatched filter fails.
-FERRIC_CORPUS_FILTER=patterns/010 just compat-corpus -- --nocapture
+FERRIC_CORPUS_FILTER=patterns/010 bazel run //crates/ferric-rules:compat_corpus -- --nocapture
 
 # Progress through basic, boundary, and interaction cases separately.
-FERRIC_CORPUS_LEVEL=basic just compat-corpus -- --nocapture
+FERRIC_CORPUS_LEVEL=basic bazel run //crates/ferric-rules:compat_corpus -- --nocapture
 
 # Recheck the CLIPS goldens with actual CLIPS 6.30, all of them or a few.
 bazel run //tools/ferric-tools:compat-corpus-reference
@@ -40,12 +40,13 @@ bazel test //tests/compat:gate_test
 bazel run //tests/compat:bind -- /tmp/ferric-evidence
 
 # Capture Ferric observations for diagnosis (does not update expectations).
-FERRIC_CORPUS_REPORT=/tmp/ferric-corpus.json just compat-corpus -- --nocapture
+FERRIC_CORPUS_REPORT=/tmp/ferric-corpus.json bazel run //crates/ferric-rules:compat_corpus -- --nocapture
 ```
 
-`cargo test --workspace` automatically runs
-[`crates/ferric-rules/tests/compat_corpus/`](../../../crates/ferric-rules/tests/compat_corpus/main.rs).
-Its [`host.rs`](../../../crates/ferric-rules/tests/compat_corpus/host.rs) holds
+The Ferric side is
+[`crates/ferric-rules/tests/compat_corpus/`](../../../crates/ferric-rules/tests/compat_corpus/main.rs),
+which `cargo test -p ferric-rules --test compat_corpus` runs as well. Its
+[`host.rs`](../../../crates/ferric-rules/tests/compat_corpus/host.rs) holds
 a few host-driven lifecycles: top-level assertions and host fact operations
 between runs.
 The existing [semantic differential lane](../../examples/ferric-semantic/README.md)
@@ -66,8 +67,8 @@ A gap becoming conformant changes the headline count. Reports distinguish that
 declaration change from added coverage, removed cases, or changed scenarios and
 goldens; verified before/after claims require matching execution evidence for
 both revisions. Snapshot and late-rule replays remain separate tests, not extra
-source cases. Main CI and the comparison workflow run the full reference check
-and retain failure artifacts as well as successful results.
+source cases. In CI, pull requests that affect the corpus and all runs on `main` do
+the full reference check.
 
 ## Corpus contract
 

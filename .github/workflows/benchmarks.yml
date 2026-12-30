@@ -1,7 +1,7 @@
 # Weekly (and manual) benchmark runs: Criterion smoke, absolute thresholds,
 # ferric-vs-CLIPS comparisons, and the standalone performance report.
-# Not run on pull requests or pushes; `cargo clippy --all-targets` in ci.yml
-# type-checks the default-feature bench targets on every PR.
+# Not run on pull requests or pushes; ci.yml only compiles and lints the bench
+# targets that a pull request affects.
 name: Benchmarks
 
 on:

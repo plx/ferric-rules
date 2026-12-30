@@ -14,7 +14,7 @@ linked from [§6](#6-documentation-docs).
 | `ferric-rules-parser` | Lexer → S-expressions → Stage 2 typed constructs (`defrule`, `deftemplate`, `deffacts`, `deffunction`, `defglobal`, `defmodule`, `defgeneric`, `defmethod`). |
 | `ferric-rules-runtime` | `Engine`, loader, run loop, expression evaluator, builtin functions, modules/focus, output router, host values (`host.rs`), and snapshots (`serialization.rs`, feature `serde`). |
 | `ferric-rules-cli` | The `ferric` binary: `run`, `check`, `repl`, `version`. The `snapshot` command and REPL snapshot options require `--features serde`. Exit codes: 0 success, 1 runtime error, 2 usage error, or the status a program passes to `(exit status)`. |
-| `ferric-rules-ffi` | C ABI over the runtime (`libferric_rules_ffi`, checked-in `ferric.h` verified by `just check-ffi-header`). Has its own `ffi-dev`/`ffi-release` profiles; C regression harnesses live in `crates/ferric-rules-ffi/tests/c/`. |
+| `ferric-rules-ffi` | C ABI over the runtime (`libferric_rules_ffi`, checked-in `ferric.h` verified by `:update_header_test`). Has its own `ffi-dev`/`ffi-release` profiles; C regression harnesses live in `crates/ferric-rules-ffi/tests/c/`. |
 | `ferric-rules-ffi-macros` | Proc macro that wraps each exported C function in panic containment. |
 | `ferric-rules-napi` | napi-rs native addon used by the TypeScript package. |
 | `ferric-rules-python` | PyO3 extension module `ferric`, packaged with `maturin`; tests in `tests/*.py`. |
@@ -33,10 +33,11 @@ and its landing page matches those crates), and
 corpus).
 
 Feature flags: `serde` enables snapshots (propagated parser → core → runtime →
-ffi → facade); `tracing` enables tracing spans (checked locally by `just
-check-tracing`; CI's `Rust` job runs the tracing clippy and the
-`tracing_smoke` test); `testing` (Python only) exposes instrumentation for
-teardown tests.
+ffi → facade); `tracing` enables tracing spans; `testing` (Python only) exposes
+instrumentation for teardown tests. Bazel builds each engine crate with the
+features of `cargo build --workspace`, which include `serde`, and also without any
+(`<crate>_bare`) and with `tracing` (`<crate>_tracing`). The runtime's unit tests
+run in the first and the last of these.
 
 ### Expression execution
 
@@ -75,9 +76,9 @@ optimization must never restart it to handle a type mismatch.
 | Go | `bindings/go` | cgo over the C ABI; kept building and tested, without broader distribution. |
 | C | `crates/ferric-rules-ffi` | Static/dynamic library plus `ferric.h`. |
 
-`tests/bindings-conformance/` holds a language-neutral corpus that `just
-bindings-conformance` runs through the Rust, C, Go, Node, and Python adapters,
-plus the Swift adapter on macOS.
+`tests/bindings-conformance/` holds a language-neutral corpus with one test per
+binding, `//tests/bindings-conformance:conformance_<binding>_test`: Rust, C, Go,
+Node, Python and, on macOS, Swift.
 
 CI checks local packages through consumers outside the checkout:
 `//crates/ferric-rules-python:consumer_tests` builds a host wheel and an sdist
@@ -101,7 +102,8 @@ to `ferric-rules`; its import name can remain `ferric`.
   test suites.
 - `tests/clips_compat/corpus/` — the granular compatibility corpus: small
   CLIPS programs with exact CLIPS 6.30 output goldens, run by
-  `crates/ferric-rules/tests/compat_corpus/` (`just compat-corpus`).
+  `crates/ferric-rules/tests/compat_corpus/`
+  (`//crates/ferric-rules:compat_corpus`).
   Known differences are active characterizations; `GAPS.md` links the issues.
   `//tests/compat:goldens` rechecks the goldens against the pinned CLIPS.
   `bazel run //tests/compat:bind -- OUTPUT` writes revision-bound
@@ -121,8 +123,8 @@ to `ferric-rules`; its import name can remain `ferric`.
 - `crates/ferric-rules/tests/scaling_tests.rs` — twenty-four `#[ignore]`
   complexity-class checks run by `just scaling-check`.
 - Formal verification: `#[cfg(kani)]` Kani harnesses in
-  `src/<module>/kani_proofs.rs` and `kani_refinement.rs`, plus Verus models in
-  `verification/verus/`, run by `just verify` (see
+  `src/<module>/kani_proofs.rs` and `kani_refinement.rs`, run by `just
+  verify-kani`, plus Verus models in `verification/verus/`, each a Bazel test (see
   [`verification.md`](verification.md)).
 
 ## 4. Benchmarks
@@ -133,47 +135,57 @@ strategies, modules, queries, compile, constraint, evaluator, serialization) plu
 suites in `ferric-rules-runtime`, `ferric-rules-core`, and `ferric-rules-ffi`.
 `benches/README.md` and `benches/PROTOCOL.md` describe the workloads and
 measurement protocol; [`benchmark-policy.md`](benchmark-policy.md) covers
-regression thresholds. Use `just bench-*` targets; numbers quoted in PRs must
+regression thresholds. `just bench NAME` runs one suite; numbers quoted in PRs must
 come from release `cargo bench` runs. CI runs the benches weekly
 (`benchmarks.yml`: bench smoke, absolute thresholds, CLIPS comparisons, and the
-standalone perf report) and `just scaling-check` on pull requests and pushes
-that touch Rust crates or Cargo manifests (`scaling.yml`).
+standalone perf report).
 
 ## 5. Tooling
 
-- `justfile` — the command surface. `just preflight-pr` must pass before a PR
-  is opened or updated; `just check` is the non-fixing equivalent.
-- `scripts/` — shell/Python helpers behind the `just` recipes (FFI header and
-  sanitizer harnesses, host package consumer checks, dependency checks, Swift
-  build, issue-triage helpers).
+- Bazel builds and tests everything. `MODULE.bazel` and `bazel/*.MODULE.bazel` pin
+  the toolchains and tools, `bazel/` has the shared rules, and `.bazelrc` the
+  settings. Rust dependencies and lint levels come from `Cargo.toml` and
+  `Cargo.lock`. `--config=lint` adds clippy and rustfmt. `--config=release` is
+  Cargo's release profile for a whole command, and `--config=shipped` lets the tests
+  of shipped artifacts use release builds instead of faster ones. Cargo works on the
+  Rust crates as well; Kani and the benchmarks in CI use it.
+- `justfile` — short wrappers around the usual commands. `just preflight-pr` must
+  pass before a PR is opened or updated; `just check` is the non-fixing equivalent.
+- `scripts/` — programs that are no Bazel targets (benchmark comparisons, the weekly
+  dependency update, Kani, the PR comment, issue triage) and the consumer check of
+  the Node package.
 - `tools/ferric-tools/` — `uv`-managed Python package: `compat/`
   (scan/run/report/diff and CI gates against the CLIPS reference, and
   `reference.py`, which starts it),
   `bat/` (CLIPS `.bat` batch processing), `perf/` (Criterion result
   collection and diffs), and the bindings-conformance runner.
+- `tools/dependency-policy/` — the advisory, license and notices checks (see
+  [dependency checks](dependency-security-policy.md)).
+- `tools/ci/` — `select_targets.py` finds the targets that a pull request can
+  affect, `compare_compat.sh` compares the compatibility of two commits, and
+  `report_build.py` writes the job summary.
 - `docker/clips-reference/` — the CLIPS 6.30 reference with its observer: as the
   files that `//tests/compat` runs on Linux, and as an image of the same bytes;
   `docker/bench-runner/` — image for bench runs. `bazel/containers.MODULE.bazel`
   pins the base image and the Debian packages; `bazel run
   //docker/clips-reference:load` loads an image into Docker.
-- `tests/compat/` — the compatibility gate as Bazel targets;
-  `tools/ci/compare_compat.sh` compares two commits.
+- `tests/compat/` — the compatibility gate as Bazel targets.
 - `.github/workflows/` — CI:
-  - every pull request to `main`: `ci.yml` (Rust format/clippy/tests plus the
-    tracing checks, rustdoc and users-guide examples, Rust MSRV 1.75 for the workspace
-    excluding the Python binding (MSRV 1.83), Python/Node/Go bindings, FFI
-    sanitizer harnesses, cross-binding conformance, Python tools; skipped for site-only changes),
-    `pr-assessment.yml` (base-vs-head CLIPS compatibility comparison through
-    `compat-compare.yml`; its `PR Compatibility Gate` check is required), and
-    `dependency-policy.yml` (advisory, license, and notices checks; also
-    weekly). `ci.yml` and `dependency-policy.yml` also run on pushes to
-    `main`, where `compat-standalone.yml` runs the compatibility gate;
-  - path-filtered: `scaling.yml` (Rust crates or manifests), `swift.yml`
-    (the Swift binding, the crates beneath it, and the conformance corpus,
-    which it runs through the Rust and Swift adapters), and `site-check.yml`
-    (site checks, and the published examples against their crates) /
-    `site-publish.yml` (`site/`);
-  - weekly or manual: `benchmarks.yml`, and `dependency-update.yml` (refreshes
+  - `ci.yml` runs on every pull request to `main`, on pushes to `main`, weekly, and
+    by hand. One Linux job, whose check `PR Compatibility Gate` is required, runs
+    `bazel test --config=lint`: on a pull request the targets that `bazel-diff` finds
+    affected, otherwise all of them. They include every test of §3 except Kani, the
+    lints, rustdoc, the MSRV checks (Rust 1.75 for the workspace, 1.83 for the Python
+    binding), the sanitizers, the site and the compatibility gate. The job then
+    compares the compatibility with the base commit, and a second one posts the
+    result as a comment if anything changed. A macOS job tests the Swift package when
+    a change affects it. Runs on `main` also test exactly what ships
+    (`--config=shipped`) and write the caches that pull requests read; the weekly run
+    repeats every test without cached results;
+  - path-filtered: `swift.yml` (the Swift package with Cargo and Xcode) and
+    `site-publish.yml` (deploys `site/` from `main`);
+  - weekly or manual: `dependency-policy.yml` (scans for new advisories),
+    `benchmarks.yml`, and `dependency-update.yml` (refreshes
     every lockfile in one pull request on Monday and merges it on Thursday if
     all of its checks pass; see
     [dependency checks](dependency-security-policy.md#weekly-updates));

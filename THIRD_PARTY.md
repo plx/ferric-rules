@@ -10,13 +10,13 @@ Cargo license notices are generated from the locked Cargo workspace graph in
 Ferric workspace crates as well as third-party Cargo crates. Regenerate it with:
 
 ```sh
-just license-notices
+bazel run //tools/dependency-policy:update_license_notices
 ```
 
 Check that the committed notices match the current generated output with:
 
 ```sh
-just license-notices-check
+bazel test //tools/dependency-policy:license_notices_test
 ```
 
 ## Compatibility Test Data

@@ -247,34 +247,69 @@ CLIPS reference. It rejects missing, unexplained, changed, or stale
 divergences. See
 [the compatibility assessment contract](docs/compatibility-assessment.md).
 
+## Building and testing
+
+[Bazel](https://bazel.build) builds and tests everything here: the Rust crates,
+the bindings, the compatibility gate and the documentation site. It fetches the
+compilers and tools itself. With [`just`](https://just.systems) installed:
+
+```sh
+just setup  # install Bazelisk, which fetches the right version of Bazel
+just test   # build and test everything
+```
+
+The first run downloads all toolchains and compiles everything; later ones repeat
+only what a change affects. The recipes in the [`justfile`](justfile) are short, so
+it also shows which `bazel` commands to use directly:
+
+```sh
+bazel test //crates/ferric-rules-runtime/...           # one crate
+bazel test //crates/ferric-rules-runtime:shared_joins  # one test file
+bazel test //crates/ferric-rules-runtime:shared_joins --test_arg=large_field --test_output=all
+```
+
+The last one runs the tests whose names contain `large_field`, and passes if there
+are none.
+
+A few tests need something from the machine: the Python package a C compiler, the
+site's browser test the [libraries of Chromium](site/README.md#common-commands),
+the compatibility gate on recent Ubuntu versions
+[a system setting](docs/compatibility-assessment.md#observation-boundary), and the
+Swift package a Mac with Xcode. Other systems skip the Swift tests.
+
+The Rust crates are also an ordinary Cargo workspace. `cargo build`, `cargo test`
+and `cargo clippy` work with an installed Rust toolchain, and Bazel reads the
+dependencies from `Cargo.toml` and `Cargo.lock`.
+
 ## C header development
 
-Ordinary Cargo builds generate `ferric.h` in Cargo's `OUT_DIR` and leave source
-files untouched. Run `just check-ffi-header` to compare that output with the
-committed header. After a deliberate C ABI edit, run `just generate-ffi-header`
-to update the canonical header and its Go binding copy, then review the diff.
-The Swift build and CI check the header before consuming it.
+`build.rs` generates `ferric.h` in Cargo's `OUT_DIR` and leaves source files
+untouched. `bazel test //crates/ferric-rules-ffi:update_header_test` compares that
+output with the committed header. After a deliberate C ABI edit, run
+`bazel run //crates/ferric-rules-ffi:update_header` to update the canonical header
+and its Go binding copy, then review the diff.
 
 ## Rust version support
 
 Ferric's minimum supported Rust version (MSRV) is **1.75**. Every publishable
 workspace crate declares the same MSRV. The unpublished Python binding
-(`ferric-rules-python`) declares Rust 1.83 because PyO3 0.29 requires it. CI
-uses the committed lockfile in two MSRV jobs: one checks the workspace
-excluding `ferric-rules-python` on Rust 1.75, and the other checks the Python
-crate on Rust 1.83, each with default and with all features. Tests run on the
-pinned development toolchain.
+(`ferric-rules-python`) declares Rust 1.83 because PyO3 0.29 requires it. Two
+tests run `cargo check` on the committed lockfile: one on the workspace excluding
+`ferric-rules-python` with Rust 1.75, and the other on the Python crate with Rust
+1.83, each with default and with all features. All other tests use the pinned
+development toolchain.
 
 Dependency updates must retain that contract. Generate an MSRV-aware lockfile
-with a current Cargo, then validate it with the oldest supported toolchains:
+with a current Cargo, then validate it with the oldest supported toolchains, which
+Bazel fetches (on x86-64 Linux):
 
 ```sh
 cargo update --config 'resolver.incompatible-rust-versions="fallback"'
-cargo +1.75 check --workspace --exclude ferric-rules-python --locked
-cargo +1.75 check --workspace --exclude ferric-rules-python --all-features --locked
-cargo +1.83 check -p ferric-rules-python --locked
-cargo +1.83 check -p ferric-rules-python --all-features --locked
+bazel test //bazel/cargo:msrv_1_75_test //bazel/cargo:python_msrv_1_83_test
 ```
+
+`just update-dependencies` does the first step for every lockfile in the
+repository.
 
 ## License
 

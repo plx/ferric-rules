@@ -14,7 +14,7 @@ Under `//bindings/go`:
 | --- | --- |
 | `:go_test`, `internal/ffi:ffi_test` | all tests, with the race detector |
 | `:go_asan_test`, `internal/ffi:ffi_asan_test` | all tests, with AddressSanitizer and LeakSanitizer (Linux x86-64) |
-| `:go_command_test` | all tests, linked by the `go` command with the release library |
+| `:go_command_test` | all tests, linked by the `go` command with the library that users install |
 | `:golangci_lint_test` | `golangci-lint` with `.golangci.yml`, on the whole module |
 | `internal/ffi:update_header_test` | the committed `ferric.h` is the generated one |
 
@@ -38,8 +38,9 @@ bazel test //bindings/go:go_test --test_arg=-test.run=TestEngine --test_output=a
 ### The go command
 
 rules_go ignores the `#cgo LDFLAGS` line of `internal/ffi/ffi.go`, and the other
-tests link an engine with debug assertions. `:go_command_test` covers that line
-and the release library, with Bazel's C compiler. To do the same with your own:
+tests link an engine with debug assertions. `:go_command_test` covers that line,
+with Bazel's C compiler and an optimized library; with `--config=shipped`, as on
+`main`, it is exactly the release library. To do the same with your own compiler:
 
 ```sh
 bazel run //bindings/go/internal/ffi:install_native_lib

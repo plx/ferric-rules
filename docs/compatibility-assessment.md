@@ -102,8 +102,7 @@ No normalizer is applied globally. Duplicate facts and values remain
 significant.
 
 When a fixture or generated harness changes, update both digests in its
-declaration. `just compat-scan` rejects a stale declaration before an engine is
-started.
+declaration. The scan rejects a stale declaration before an engine is started.
 
 Version 2 adds a strict, digest-bound scenario for regressions that cannot be
 represented by one `load`, `reset`, `run` sequence. Its ordered `sources` array
@@ -309,14 +308,15 @@ even when an engine fails, so the failure is retained, and `gate_test` rejects i
 The action itself fails when the examples and their registry do not fit together,
 and when CLIPS or its observer gave no result for a program, which says nothing
 about Ferric and must not be cached. `bind` writes the evidence of a rejected
-commit as well, with the composed inputs of failed runs in `failures/`. It refuses a checkout in which a fixture is a symlink, because Bazel would assess the target
-of the link, which no diff shows.
+commit as well, with the composed inputs of failed runs in `failures/`. It refuses a
+checkout in which a fixture is a symlink, because Bazel would assess the target of the
+link, which no diff shows.
 
 `//tests/compat:ferric` is the assessed program. By default, and in pull requests,
-it is the optimized build that other tests share. With
-`--//tests/compat:profile=release` it is exactly the released program, with
-link-time optimization and without optional features; pushes to `main` use that.
-The default is in `tests/compat/BUILD.bazel`.
+it is the optimized build that other tests share. With `--config=shipped` it is
+exactly the released program, with link-time optimization and without optional
+features. Runs on `main` assess both. The default is the one of the flag
+`//bazel/rust:shipped`.
 
 To diagnose one fixture, run the steps by hand. They write to the checkout:
 

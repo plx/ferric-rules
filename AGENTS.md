@@ -6,7 +6,15 @@ It is written in Rust and has been designed for easy building and for easy embed
 
 At this point we have a fully-functional prototype with all core functionality implemented and *apparently* working, and are continuing to focus on validation, polish, and performance.
 
-We primarily use `just` to organize project-related commands, but feel free to make direct use of `cargo`, etc., when convenient.
+## Building and testing
+
+Bazel builds and tests everything, locally and in CI. `just setup` installs it; Bazel then fetches the compilers and tools.
+
+- `just --list` shows the common tasks. The recipes are short wrappers, so use `bazel` directly for anything finer: `bazel test //crates/ferric-rules-runtime:shared_joins --test_arg=large_field --test_output=all`.
+- `Cargo.toml` and `Cargo.lock` are the source of truth for Rust dependencies and lint levels. Bazel reads them, and `cargo build`, `cargo test` and `cargo clippy` work as usual.
+- `BUILD.bazel` files are written by hand. The macros in `bazel/` find sources and most tests by themselves, but not all: see "Tests that Bazel does not run" in [`REVIEW.md`](REVIEW.md) when you add a test, a crate or a package.
+- Clippy and rustfmt run only with `--config=lint`, which `just check` and CI use and a plain `bazel test` does not.
+- Results are cached by their declared inputs, so a test that uses a file, an environment variable or the network has to declare it.
 
 Please always run `just preflight-pr` before opening a PR or pushing code to update a PR—let's find-and-fix formatting and linter issues locally, rather than in CI.
 

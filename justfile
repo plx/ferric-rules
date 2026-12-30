@@ -1,7 +1,7 @@
 # How do I do X here? Most recipes are one Bazel command; read them as examples
 # and use `bazel` directly for anything finer, such as one test:
 #
-#     bazel test //crates/ferric-rules-runtime:shared_joins --test_arg=duplicate
+#     bazel test //crates/ferric-rules-runtime:shared_joins --test_arg=large_field
 #
 # `just --list` shows everything.
 set quiet

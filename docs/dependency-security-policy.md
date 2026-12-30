@@ -1,10 +1,14 @@
 # Dependency checks
 
-Run `just dependency-policy` to scan the locked Rust, npm, and Python dependencies
-and verify Rust licenses and notices. The same command runs in CI on pull
-requests, pushes to `main`, and weekly against new advisories. Scanner errors and
-findings fail the job; scanner output appears in the job log and, locally, in
-`dependency-policy-evidence/`.
+`bazel test //tools/dependency-policy/...` scans the locked Rust, npm, and Python
+dependencies and verifies Rust licenses and notices. `just advisories` runs only the
+scans, whose answers can change while the repository does not.
+
+In CI, a pull request that changes a lockfile, a manifest or the policy has to pass
+the checks of that file. Every other pull request scans for new advisories too, but
+they do not fail it. All checks run on pushes to `main`, and `dependency-policy.yml`
+repeats them every week. A scanner that cannot run fails like one that finds
+something.
 
 The scanners own report parsing and advisory matching. There is no separate
 exception evaluator, workspace graph hash, SBOM reconciliation service, or
@@ -18,8 +22,8 @@ Python policy engine remain available in the repository history (see
 | --- | --- |
 | Cargo workspace, all features and targets, including development/build dependencies | `cargo deny --locked --all-features check advisories bans licenses sources`, configured in [`deny.toml`](../deny.toml) |
 | `packages/ferric`, `crates/ferric-rules-napi`, `site` | `npm audit --package-lock-only --audit-level=info`, including dev, optional, and peer dependencies |
-| `crates/ferric-rules-python`, `tools/ferric-tools` | `uv export --locked --all-groups --all-extras --no-emit-project --format pylock.toml`, then `pip-audit --locked --strict` |
-| Rust third-party license texts | Existing `cargo-about` configuration and `just license-notices-check` |
+| `crates/ferric-rules-python`, `tools/ferric-tools` | `uv lock --check`; `uv export --frozen --all-groups --all-extras --no-emit-project --format pylock.toml`, then `pip-audit --locked --strict` |
+| Rust third-party license texts | `cargo about generate`, configured in [`about.toml`](../about.toml), compared with [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) by `license_notices_test` |
 
 The native pylock reader audits every exported name/version, including versions
 selected only on another Python/OS marker. It does not install or execute these
@@ -33,17 +37,14 @@ hashes, so the npm scans hold for what Bazel uses. These tests and
 not up to date with `package.json`. No package's install script runs. The browser
 of the site tests is pinned in `site/chromium.json`; no scanner covers it.
 The Go module and optional integrations retain their existing build/lint/lifecycle checks;
-this command does not audit their third-party dependencies. Add new Rust, npm,
-or Python dependency surfaces to the short loop
-in [`scripts/dependency-check.sh`](../scripts/dependency-check.sh) when introducing
-them; no new policy schema is needed.
+these tests do not audit their third-party dependencies. Add new npm or Python
+dependency surfaces to
+[`tools/dependency-policy/BUILD.bazel`](../tools/dependency-policy/BUILD.bazel) when
+introducing them; no new policy schema is needed.
 
-CI uses Rust 1.93.0, cargo-deny 0.20.2, cargo-about 0.9.0, Node 22.23.4,
-uv 0.11.16, and pip-audit 2.10.1. These tool versions are installation choices,
-not a separate graph-authentication protocol. Install Cargo tools with
-`cargo install --locked cargo-deny --version 0.20.2` and
-`cargo install --locked cargo-about --version 0.9.0 --features cli` (or upstream
-release binaries); the script runs pip-audit through `uvx`.
+The tests use Rust 1.93.0, cargo-deny 0.20.2, cargo-about 0.9.0, Node 22.23.4,
+uv 0.11.16, and pip-audit 2.10.1, all of which Bazel fetches. These tool versions are
+installation choices, not a separate graph-authentication protocol.
 
 ## Weekly updates
 
@@ -51,8 +52,8 @@ release binaries); the script runs pip-audit through `uvx`.
 
 - **Monday:** it runs `just update-dependencies`, which moves every Cargo, npm,
   uv and Go lockfile to the newest versions the manifests allow (never past the
-  Rust MSRV) and regenerates `THIRD_PARTY_NOTICES.md`, the `pnpm-lock.yaml` files
-  and `site/chromium.json`. The result is one pull
+  Rust MSRV) and regenerates `THIRD_PARTY_NOTICES.md`, the `pnpm-lock.yaml` files,
+  `site/chromium.json` and `MODULE.bazel.lock`. The result is one pull
   request from `automation/dependency-update`, with the full set of checks
   started on it.
 - **Thursday:** it scans the same commit again for new advisories and merges the
@@ -67,8 +68,8 @@ The workflow does not change version constraints in manifests, `=` pins, GitHub
 Actions, or the tool versions listed above. It needs the repository setting
 "Allow GitHub Actions to create and approve pull requests"
 (Settings → Actions → General); without it the Monday run fails when it opens the
-pull request. A merge made with the workflow's token does not start the
-push-triggered workflows on `main`, because GitHub suppresses them.
+pull request. GitHub starts no push-triggered workflow for a merge made with the
+workflow's token, so the merge job starts `ci.yml` on `main` itself.
 
 ## Reviewed exceptions
 
