@@ -1,0 +1,71 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_list_flag")
+load("@llvm//toolchain/cc_runtimes:cc_runtimes.bzl", "cc_runtimes_toolchain")
+load("@rules_cc//cc/toolchains:cc_toolchain.bzl", "cc_toolchain")
+load(":archive_only.bzl", "archive_only_cc_toolchain_config")
+
+# The slices in the Swift package's XCFramework. Building only `macos-arm64` is
+# quicker when iOS does not matter.
+string_list_flag(
+    name = "slices",
+    build_setting_default = [
+        "ios-arm64",
+        "ios-arm64-simulator",
+        "macos-arm64",
+    ],
+    scope = "target",
+    visibility = ["//visibility:public"],
+)
+
+# Set by static_xcframework. `scope` keeps it out of the exec configuration,
+# where proc macros on a Mac need the real linker.
+bool_flag(
+    name = "archive_only",
+    build_setting_default = False,
+    scope = "target",
+)
+
+config_setting(
+    name = "archive_only_enabled",
+    flag_values = {":archive_only": "True"},
+)
+
+archive_only_cc_toolchain_config(name = "archive_only_config")
+
+filegroup(name = "empty")
+
+cc_toolchain(
+    name = "archive_only_cc_toolchain",
+    all_files = ":empty",
+    compiler_files = ":empty",
+    dwp_files = ":empty",
+    linker_files = ":empty",
+    objcopy_files = ":empty",
+    strip_files = ":empty",
+    toolchain_config = ":archive_only_config",
+)
+
+[
+    toolchain(
+        name = "archive_only_" + os,
+        target_compatible_with = ["@platforms//os:" + os],
+        target_settings = [":archive_only_enabled"],
+        toolchain = ":archive_only_cc_toolchain",
+        toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+    )
+    for os in [
+        "ios",
+        "macos",
+    ]
+]
+
+# @llvm gives every cc_library its libc++, and rules_rust has one in each Rust
+# toolchain. For macOS that would download Apple's SDK, where the headers are.
+cc_runtimes_toolchain(name = "no_cc_runtimes")
+
+toolchain(
+    name = "archive_only_macos_cc_runtimes",
+    target_compatible_with = ["@platforms//os:macos"],
+    target_settings = [":archive_only_enabled"],
+    toolchain = ":no_cc_runtimes",
+    toolchain_type = "@bazel_tools//tools/cpp:cc_runtimes_toolchain_type",
+)
