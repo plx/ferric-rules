@@ -6,7 +6,7 @@ The CLIPS and Rust snippets from the site's
 Run from this directory:
 
 ```sh
-just check-example
+cargo run
 ```
 
 `src/rules.clp` must equal the page's `clipsExample`. The lines of `src/main.rs`
