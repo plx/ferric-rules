@@ -195,7 +195,16 @@ class NativeRuntime:
 
 def select_runtime(description: str | None, image: str = IMAGE) -> Runtime:
     """The native runtime that a description names, or else the container."""
-    return NativeRuntime.load(Path(description)) if description else DockerRuntime(image)
+    if not description:
+        return DockerRuntime(image)
+    path = Path(description)
+    if not path.exists():
+        # Bazel names a file relative to the runfiles, but `bazel run --run_in_cwd`
+        # starts the program where the caller is.
+        manifest = os.environ.get("RUNFILES_MANIFEST_FILE", "").removesuffix("/MANIFEST")
+        runfiles = os.environ.get("RUNFILES_DIR") or manifest.removesuffix("_manifest")
+        path = Path(runfiles, "_main", path)
+    return NativeRuntime.load(path)
 
 
 def reference_provenance(runtime: Runtime) -> dict[str, object]:
