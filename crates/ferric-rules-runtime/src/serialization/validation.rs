@@ -3,6 +3,7 @@
 use super::{Engine, SerializationError};
 use crate::actions::CompiledTestCondition;
 use crate::evaluator::RuntimeExpr;
+use crate::fact_address::make_fact_address;
 use crate::fact_initializer::PreparedFact;
 use crate::variable_validation::{check_actions, variable_name, variables_read};
 use ferric_rules_core::{
@@ -69,9 +70,11 @@ impl Engine {
 
     /// Find what a decoded engine lacks before it can be validated.
     pub(super) fn complete_restored_state(&mut self) -> Result<(), SerializationError> {
-        self.rete
-            .restore(&self.fact_base, self.fact_epoch)
-            .map_err(invalid_state)
+        let facts = &self.fact_base;
+        let (initial, epoch) = (self.initial_fact_id, self.fact_epoch);
+        let zero_based = self.fact_index_starts_at_zero;
+        let address = |fact| make_fact_address(facts, initial, epoch, zero_based, fact);
+        self.rete.restore(facts, address).map_err(invalid_state)
     }
 
     fn validate_snapshot_value(&self, value: &Value) -> Result<(), SnapshotValidationError> {

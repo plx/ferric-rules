@@ -637,13 +637,6 @@ fn sequence_tests_read_captures(sequence: &SequencePattern) -> bool {
     false
 }
 
-/// The address that a join binds for the fact of one of its tokens.
-fn bound_address(entry: &crate::fact::FactEntry, fact_epoch: u64) -> crate::binding::ValueRef {
-    let index = entry.timestamp.get();
-    let address = FactAddress::new(entry.id, fact_epoch, entry.timestamp, index);
-    crate::binding::ValueRef::new(Value::FactAddress(address))
-}
-
 fn validate_sequence_plan(
     sequence: &SequencePattern,
     tests: &[JoinTest],
@@ -2421,17 +2414,17 @@ impl ReteNetwork {
     /// That is the indexes of the alpha memories, what each token holds of its fact, what
     /// each negated or existential group reads of the facts before it, and the keys of its
     /// partial matches and results.
-    /// `fact_epoch` is the working-memory epoch of the addresses that joins bind.
+    /// `address` gives the address of a fact, as `MatchHost::fact_address` does.
     #[doc(hidden)]
     pub fn restore(
         &mut self,
         facts: &FactBase,
-        fact_epoch: u64,
+        address: impl Fn(FactId) -> Option<FactAddress>,
     ) -> Result<(), SnapshotValidationError> {
         self.restore_indexes(facts)?;
         let mut work = Work(MAX_VALIDATION_WORK);
         let mut storage = Storage::new("64 MiB partial match value");
-        self.restore_values(facts, fact_epoch, &mut work, &mut storage)?;
+        self.restore_values(facts, address, &mut work, &mut storage)?;
         self.restore_groups(&mut work, &mut storage)
     }
 
@@ -2465,7 +2458,7 @@ impl ReteNetwork {
     fn restore_values(
         &mut self,
         facts: &FactBase,
-        fact_epoch: u64,
+        address: impl Fn(FactId) -> Option<FactAddress>,
         work: &mut Work,
         storage: &mut Storage,
     ) -> Result<(), SnapshotValidationError> {
@@ -2504,7 +2497,8 @@ impl ReteNetwork {
                         storage.spend(cost.bytes)
                     })?
                 } else {
-                    Some(bound_address(entry, fact_epoch))
+                    let address = address(fact).ok_or("token fact has no address")?;
+                    Some(crate::binding::ValueRef::new(Value::FactAddress(address)))
                 };
                 token.values.push(value);
             }
@@ -3939,14 +3933,14 @@ mod tests {
             memory.indexed_slots = (0..indexes).map(IndexedField::From).collect();
         };
         memory(&mut rete, 10);
-        rete.restore(&facts, 0).unwrap();
+        rete.restore(&facts, |_| None).unwrap();
         rete.validate_snapshot(&facts, &symbols).unwrap();
         memory(&mut rete, 1_000);
-        rete.restore(&facts, 0).unwrap();
+        rete.restore(&facts, |_| None).unwrap();
         let fact = facts.assert_ordered(relation, fields);
         rete.assert_fact(fact, &facts.get(fact).unwrap().fact, &facts);
         let exceeded = Err(SnapshotValidationError::LimitExceeded("validation work"));
-        assert_eq!(rete.restore(&facts, 0), exceeded);
+        assert_eq!(rete.restore(&facts, |_| None), exceeded);
     }
 
     #[test]

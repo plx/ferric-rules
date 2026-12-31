@@ -301,6 +301,49 @@ fn addresses_join_in_an_engine_restored_at_any_point() {
     }
 }
 
+/// A new engine has no `initial-fact`. A fact that is asserted before the first load gives
+/// it one comes first, but has the index 1.
+#[cfg(feature = "serde")]
+#[test]
+fn addresses_of_facts_older_than_the_initial_fact_join_after_a_restore() {
+    use ferric_rules_runtime::SerializationFormat;
+
+    let rules = [
+        "(defrule keep ?f <- (item ?) => (assert (holder ?f)))",
+        "(defrule join ?f <- (item ?) (holder ?f) => (printout t ?f crlf))",
+        "(defrule none ?f <- (item ?) (not (holder ?f)) => (printout t none crlf))",
+        "(defrule initial ?f <- (initial-fact) (holder ~?f) (not (holder ?f)) =>
+           (printout t ?f crlf))",
+    ];
+    for restore_with in [None]
+        .into_iter()
+        .chain(SerializationFormat::ALL.iter().copied().map(Some))
+    {
+        let mut engine = Engine::new(EngineConfig::default());
+        let restore = |engine: &mut Engine| {
+            if let Some(format) = restore_with {
+                let bytes = engine.serialize(format).unwrap();
+                *engine = Engine::deserialize(&bytes, format).unwrap();
+            }
+        };
+        engine.assert_ordered("item", 1_i64).unwrap();
+        for rule in rules {
+            restore(&mut engine);
+            engine.load_str(rule).unwrap();
+        }
+        for fired in [1, 1, 1, 1, 0] {
+            restore(&mut engine);
+            let result = engine.run(RunLimit::Count(1)).unwrap();
+            assert_eq!(result.rules_fired, fired, "{restore_with:?}");
+        }
+        assert_eq!(
+            engine.get_output("t"),
+            Some("none\n<Fact-1>\n<Fact-0>\n"),
+            "{restore_with:?}"
+        );
+    }
+}
+
 #[test]
 fn an_address_kept_across_a_reset_joins_none_of_the_new_facts() {
     let mut engine = Engine::with_rules(
