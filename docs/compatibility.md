@@ -33,7 +33,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1934
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1935
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `bazel test //crates/ferric-rules:compat_corpus` runs all of them. A conforming
 program must reproduce its golden byte for byte, and again after a CBOR snapshot

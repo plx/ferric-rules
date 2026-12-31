@@ -375,3 +375,93 @@ fn single_pattern_existentials_accept_general_predicates_and_disjunctions() {
         }
     }
 }
+
+/// The loader puts calls around an expression in a field constraint. They do not count for
+/// the depth that a snapshot can hold, so a rule that loads never keeps an engine from being
+/// saved.
+#[cfg(feature = "serde")]
+#[test]
+fn a_rule_with_the_deepest_constraint_that_loads_can_be_saved() {
+    use ferric_rules_runtime::SerializationFormat;
+
+    // `=` compares the field with the value; `:` needs a value of its own.
+    for constraint in [
+        "=E",
+        "~=E",
+        ":(eq ?x E)",
+        "~:(neq ?x E)",
+        "70|=E",
+        "70|~=E",
+        "70|~:(neq ?x E)",
+        "~80&=E",
+        "~80&~=E",
+        "70|~80&=E",
+        "70|~80&~=E",
+        "70|~80&~:(neq ?x E)|~90&=E",
+    ] {
+        for pattern in [
+            "(a ?x&C)",
+            "(b ?x) (a C)",
+            "(b ?x) (not (a C))",
+            "(b ?x) (a $? C $?)",
+        ] {
+            let conditions = pattern.replace('C', constraint);
+            let mut loaded = 0;
+            for calls in 12..=16_i64 {
+                let value = (0..calls).fold("1".to_owned(), |inner, _| format!("(+ 1 {inner})"));
+                let source = format!(
+                    "(defrule r {} => (printout t fired))",
+                    conditions.replace('E', &value)
+                );
+                let mut engine = Engine::new(EngineConfig::default());
+                if engine.load_str(&source).is_err() {
+                    break;
+                }
+                loaded = calls;
+                let mut engines = vec![];
+                for &format in SerializationFormat::ALL {
+                    let bytes = engine
+                        .serialize(format)
+                        .unwrap_or_else(|error| panic!("{calls} calls, {conditions}: {error}"));
+                    engines.push(Engine::deserialize(&bytes, format).unwrap());
+                }
+                engines.push(engine);
+                let outcomes = engines.iter_mut().map(|engine| {
+                    engine.reset().unwrap();
+                    engine.assert_ordered("b", calls + 1).unwrap();
+                    engine.assert_ordered("a", calls + 1).unwrap();
+                    engine.run(RunLimit::Count(5)).unwrap().rules_fired
+                });
+                let outcomes = outcomes.collect::<Vec<_>>();
+                let negations =
+                    conditions.matches("~=").count() + conditions.matches("(not").count();
+                let expected = usize::from(negations % 2 == 0);
+                assert_eq!(outcomes, [expected; 3], "{calls} calls, {conditions}");
+            }
+            assert!(loaded >= 14, "{conditions}: only {loaded} calls");
+        }
+    }
+}
+
+/// Of all calls, nested `switch` cases take the most levels of the decoder. This is the
+/// deepest condition that loads, and it takes all 128.
+#[cfg(feature = "serde")]
+#[test]
+fn a_constraint_with_the_deepest_switch_that_loads_can_be_saved() {
+    use ferric_rules_runtime::SerializationFormat;
+
+    let rule = |levels| {
+        let value = (0..levels).fold("[abc]".to_owned(), |inner, _| {
+            format!("(switch 1 (case 1 then {inner}) (default 0))")
+        });
+        format!("(defrule r (a ?x&70|~80&~={value}) =>)")
+    };
+    assert!(Engine::with_rules(&rule(16)).is_err());
+    let engine = Engine::with_rules(&rule(15)).unwrap();
+    for &format in SerializationFormat::ALL {
+        let bytes = engine.serialize(format).unwrap();
+        let mut restored = Engine::deserialize(&bytes, format).unwrap();
+        restored.assert_ordered("a", 5).unwrap();
+        assert_eq!(restored.run(RunLimit::Count(5)).unwrap().rules_fired, 1);
+    }
+}

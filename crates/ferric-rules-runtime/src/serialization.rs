@@ -5432,7 +5432,8 @@ mod tests {
                     5 => query["bindings"][0]["restrictions"][0] = query["query"].clone(),
                     _ => {
                         let mut expression = query["bindings"][0]["restrictions"][0].clone();
-                        for _ in 0..17 {
+                        // Conditions can have more levels than other expressions.
+                        for _ in 0..16 + Engine::MAX_CONSTRAINT_CALLS {
                             expression = serde_json::json!({"Call": {
                                 "name": "create$", "args": [expression], "span": null
                             }});

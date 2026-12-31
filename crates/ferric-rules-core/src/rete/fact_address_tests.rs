@@ -84,6 +84,14 @@ impl Network {
         Value::FactAddress(self.host.fact_address(fact).unwrap())
     }
 
+    /// Find again what a decoded network lacks.
+    fn restore(&mut self) {
+        let mut rete = std::mem::take(&mut self.host.rete);
+        rete.restore(&self.host.facts, |fact| self.host.fact_address(fact))
+            .unwrap();
+        self.host.rete = rete;
+    }
+
     /// The facts of each match of `rule`.
     fn matches(&self, rule: RuleId) -> Vec<Vec<FactId>> {
         let rete = &self.host.rete;
@@ -291,18 +299,14 @@ fn restored_tokens_bind_the_addresses_of_their_facts() {
     let address = network.address(item);
     for forged in [None, Some(Value::Integer(1))] {
         bind(&mut network, forged);
-        let rete = &mut network.host.rete;
-        rete.restore(&network.host.facts, network.host.epoch)
-            .unwrap();
+        network.restore();
         assert!(is(bound(&network), &address));
         network.validate();
     }
     // The address belongs to the epoch in which the snapshot was taken.
     network.host.epoch = 1;
     let of_other_epoch = network.address(item);
-    let rete = &mut network.host.rete;
-    rete.restore(&network.host.facts, network.host.epoch)
-        .unwrap();
+    network.restore();
     assert!(is(bound(&network), &of_other_epoch));
 
     // A test on the address reads what its join binds.

@@ -236,7 +236,8 @@ Regression tests cover 50,000 runtime-asserted two-slot
 template facts, 5,000 pending indexed join matches, and a 2,500-rule base in both
 JSON and CBOR, and facts of repeated symbols close to the byte cap in both.
 Runtime values allow 32 nested multifields; stored action/expression trees allow
-16 levels, alpha paths 64 value tests plus one ordered field-count test,
+16 levels, and 4 more in the conditions of a rule for the calls that stand for `|`,
+`&`, `~` and `=` in a field constraint; alpha paths 64 value tests plus one ordered field-count test,
 beta parent paths 66 nodes (including root
 and terminal), and compiled NCC dependency depth 8. The source-language
 quantifier nesting limit remains 4: one multi-pattern `exists` can lower to two
