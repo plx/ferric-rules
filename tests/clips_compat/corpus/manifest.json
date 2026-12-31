@@ -22583,6 +22583,17 @@
         "(deffunction above (?n) (> ?n 2))",
         "(printout t (size 1) \" \" (size 3) crlf)"
       ]
+    },
+    {
+      "path": "patterns/622_deep_constraint_expressions.clp",
+      "level": "boundary",
+      "covers": [
+        "return-value-constraint",
+        "predicate-constraint",
+        "or-constraint",
+        "not-constraint",
+        "nested-calls"
+      ]
     }
   ]
 }

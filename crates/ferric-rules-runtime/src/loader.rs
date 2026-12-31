@@ -6001,6 +6001,11 @@ impl Engine {
         Ok(())
     }
 
+    /// The most calls that [`Self::constraint_runtime_expr`] puts around an expression
+    /// in the source: `or`, `and`, `not` and `eq` for `|`, `&`, `~` and `=`.
+    #[cfg(feature = "serde")]
+    pub(crate) const MAX_CONSTRAINT_CALLS: usize = 4;
+
     /// A connected constraint is a Boolean expression over one field. Variables
     /// within alternatives reference existing bindings; only the leading binding
     /// (outside the disjunction) introduces a variable.

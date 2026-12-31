@@ -200,7 +200,7 @@ impl Engine {
             }
             for condition in &info.test_conditions {
                 let crate::actions::CompiledTestCondition::Expr(expr) = condition;
-                self.validate_expression(expr, module)?;
+                self.validate_nested_expression(expr, module, Self::MAX_CONSTRAINT_CALLS)?;
             }
         }
         self.rete.validate_snapshot_rules_checked(
@@ -773,15 +773,27 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn validate_expression(
         &self,
         root: &RuntimeExpr,
         module: crate::modules::ModuleId,
     ) -> Result<(), SnapshotValidationError> {
-        let mut pending = vec![(root, 0)];
+        self.validate_nested_expression(root, module, 0)
+    }
+
+    /// Validate an expression that the loader may have put into `added` other calls. It
+    /// limits the depth of what the source has, so these do not count.
+    #[allow(clippy::too_many_lines)]
+    fn validate_nested_expression(
+        &self,
+        root: &RuntimeExpr,
+        module: crate::modules::ModuleId,
+        added: usize,
+    ) -> Result<(), SnapshotValidationError> {
+        let mut pending = vec![(root, 0_usize)];
         while let Some((expr, depth)) = pending.pop() {
-            check_expression_depth(depth)?;
+            check_expression_depth(depth.saturating_sub(added))?;
+            let action_depth = (depth + 1).saturating_sub(added);
             let mut branches = Vec::new();
             match expr {
                 RuntimeExpr::EffectCall { call, .. } => {
@@ -790,7 +802,7 @@ impl Engine {
                         "invalid syntax effect",
                     )?;
                     for argument in &call.args {
-                        validate_action_at_depth(argument, depth + 1)?;
+                        validate_action_at_depth(argument, action_depth)?;
                         self.validate_snapshot_action(argument, module)?;
                     }
                 }
@@ -874,7 +886,7 @@ impl Engine {
             }
             for branch in branches {
                 for (action, runtime) in branch {
-                    validate_action_at_depth(action, depth + 1)?;
+                    validate_action_at_depth(action, action_depth)?;
                     self.validate_snapshot_action(action, module)?;
                     pending.extend(runtime.iter().map(|runtime| (runtime.as_ref(), depth + 1)));
                 }
