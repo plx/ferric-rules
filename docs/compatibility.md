@@ -33,7 +33,7 @@ evidence boundary.
 ### Granular corpus
 
 The broadest evidence for the language behavior in this document is
-[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1932
+[`tests/clips_compat/corpus/`](../tests/clips_compat/corpus/README.md): 1933
 small programs, each with the exact output of CLIPS 6.30 as its golden.
 `bazel test //crates/ferric-rules:compat_corpus` runs all of them. A conforming
 program must reproduce its golden byte for byte, and again after a CBOR snapshot
@@ -972,7 +972,9 @@ source names a template or ordered relation (in a fact assertion or as a
 literal fact-query restriction; a computed restriction names nothing until it
 runs) or calls a deffunction or generic function, or while a callable runs
 outside any rule, it refuses before removing facts. Later actions and eligible
-activations continue. At an ordinary expression root with no constructs in
+activations continue. Known difference: while a construct is loaded, a clear in its
+salience, static default or defglobal initializer removes the facts and is then refused,
+but in CLIPS it clears everything. At an ordinary expression root with no constructs in
 use, clear removes constructs, restores `initial-fact` as f-0, and selects
 MAIN; the next user assertion is f-1. As in CLIPS, a top-level expression
 follows the [current module](#current-module) while it runs, also for its

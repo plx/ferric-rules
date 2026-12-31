@@ -2368,6 +2368,7 @@ impl Engine {
             self.retract_fact_internal(id);
         }
         self.fact_base = FactBase::new();
+        self.rete.forget_facts();
         self.initial_fact_id = None;
         self.query_index = None;
         self.fact_epoch = epoch;
