@@ -22547,6 +22547,42 @@
         "qualified-names",
         "get-deftemplate-list"
       ]
+    },
+    {
+      "path": "patterns/619_order_after_refused_clear.clp",
+      "level": "interaction",
+      "covers": [
+        "clear",
+        "not",
+        "retract",
+        "activation-order"
+      ],
+      "resets": 0,
+      "commands": [
+        "(assert (p))",
+        "(run)",
+        "(assert (b 1))",
+        "(assert (go))",
+        "(retract 0)",
+        "(run)",
+        "(printout t crlf)"
+      ],
+      "recoverable_control_notices": true
+    },
+    {
+      "path": "generics/620_query_function_redefined.clp",
+      "level": "interaction",
+      "covers": [
+        "defmethod",
+        "method-query",
+        "deffunction",
+        "redefinition"
+      ],
+      "commands": [
+        "(printout t (size a) crlf)",
+        "(deffunction above (?n) (> ?n 2))",
+        "(printout t (size 1) \" \" (size 3) crlf)"
+      ]
     }
   ]
 }

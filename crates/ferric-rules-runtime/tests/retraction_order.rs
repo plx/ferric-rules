@@ -348,3 +348,31 @@ fn a_partial_match_passes_on_until_its_turn() {
         ),
     ]);
 }
+
+/// A `clear` in a rule is refused, but removes all facts. The patterns are no longer newer
+/// than some facts then, as after a reset.
+#[test]
+fn facts_after_a_refused_clear_are_not_older_than_the_rules() {
+    let first_fact = r#"(defrule wipe (p) => (clear));
+               (defrule one (go) (not (b ?x)) => (printout t "one "));
+               (defrule two (go) (not (b 1)) => (printout t "two "));
+               (defrule three (go) (not (b ~2)) => (printout t "three "));
+               (assert (p)); (run); (assert (b 1)); (assert (go)); (retract 0); (run)"#;
+    let later_fact = r#"(assert (old 1)); (assert (old 2)); (assert (old 3)); (assert (old 4));
+               (defrule one (go) (not (b $? ?x&2 $?)) => (printout t "one "));
+               (defrule two (go) (not (and (b $?) (c ?))) => (printout t "two "));
+               (defrule three (go) (not (b ? $?)) => (printout t "three "));
+               (defrule wipe (p) => (clear));
+               (assert (p)); (run); (assert (go)); (assert (c 1)); (assert (b 1 2 3));
+               (retract 2); (run)"#;
+    // Patterns that come after the clear are newer than its facts again.
+    let later_rules = r#"(defrule wipe (p) => (clear)); (assert (p)); (run); (assert (b 1));
+               (defrule one (go) (not (b ?x)) => (printout t "one "));
+               (defrule two (go) (not (b 1)) => (printout t "two "));
+               (assert (go)); (retract 0); (run)"#;
+    check(&[
+        (first_fact, "three two one "),
+        (later_fact, "three two one "),
+        (later_rules, "one two "),
+    ]);
+}

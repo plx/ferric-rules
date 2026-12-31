@@ -15,8 +15,8 @@ use smallvec::SmallVec;
 
 use super::{
     AlphaEntryType, AlphaMemory, AlphaMemoryId, BetaMemory, BetaMemoryId, BetaNode, BoundField,
-    Entered, Fact, FactId, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, Timestamp,
-    TokenId,
+    Entered, Fact, FactId, MatchHost, NetworkDrive, NodeId, PatternNodeId, Place, ReteNetwork,
+    Timestamp, TokenId,
 };
 use crate::pattern_network::LatePattern;
 use crate::pattern_walk::{translate_lengths, WalkPlan, WalkTree};
@@ -82,6 +82,15 @@ impl Installation {
     /// Whether only the new rule has a pattern.
     pub(super) fn is_new(&self, pattern: PatternNodeId) -> bool {
         self.patterns.contains(&pattern)
+    }
+}
+
+impl ReteNetwork {
+    /// Forget which patterns came after some facts. The host calls this when it has
+    /// retracted all facts and numbers new ones from the start again.
+    #[doc(hidden)]
+    pub fn forget_facts(&mut self) {
+        self.beta.patterns.forget_facts();
     }
 }
 
