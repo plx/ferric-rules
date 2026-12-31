@@ -229,6 +229,49 @@ fn a_method_with_the_same_restrictions_replaces_the_first_across_loads_and_snaps
     }
 }
 
+/// A query may call a function that has other parameters by now. That fails when the
+/// query runs, and does not keep the engine from being saved.
+#[test]
+fn a_method_query_can_call_a_function_with_other_parameters_by_now() {
+    for (query, function, redefined) in [
+        (
+            "(p ?x)",
+            "(deffunction p (?n) TRUE)",
+            "(deffunction p (?a ?b) TRUE)",
+        ),
+        (
+            "(not (p ?x 1))",
+            "(deffunction p (?a ?b) FALSE)",
+            "(deffunction p () FALSE)",
+        ),
+        (
+            "(any-factp ((?f initial-fact)) (p ?x))",
+            "(deffunction p (?n) TRUE)",
+            "(deffunction p (?a ?b) TRUE)",
+        ),
+    ] {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine
+            .load_str(&format!(
+                "{function} (defmethod q ((?x INTEGER {query})) matched) (defmethod q (?x) other)
+                 {redefined}"
+            ))
+            .unwrap_or_else(|errors| panic!("{query}: {errors:?}"));
+        for mut engine in with_restored(engine) {
+            let error = engine.eval_str("(q 1)").unwrap_err().to_string();
+            assert!(
+                error.contains("wrong number of arguments for `p`"),
+                "{query}: {error}"
+            );
+            assert_eq!(call(&mut engine, &["(q a)"]), "other\n", "{query}");
+            engine.load_str(function).unwrap();
+            for mut engine in with_restored(engine) {
+                assert_eq!(call(&mut engine, &["(q 1)"]), "matched\n", "{query}");
+            }
+        }
+    }
+}
+
 /// Whether a method with the parameters `second` is the one with `first`, so that
 /// it is refused another index. The expected answers are those of CLIPS.
 fn is_same_method(first: &str, second: &str) -> bool {

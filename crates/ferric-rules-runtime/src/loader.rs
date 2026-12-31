@@ -948,66 +948,69 @@ impl Engine {
         method: &MethodConstruct,
         module: crate::modules::ModuleId,
     ) -> Result<(), LoadError> {
-        self.validate_callable_body(&method.body, module, "defmethod", &method.name)?;
-        let parameters = method_parameter_names(method);
-        self.validate_method_queries(&parameters, method_queries(method), module, &method.name)
-    }
-
-    pub(crate) fn validate_method_queries<'a>(
-        &self,
-        parameters: &HashSet<String>,
-        queries: impl IntoIterator<Item = &'a ActionExpr>,
-        module: crate::modules::ModuleId,
-        name: &str,
-    ) -> Result<(), LoadError> {
+        let name = &method.name;
+        self.validate_callable_body(&method.body, module, "defmethod", name)?;
         let context = format!("defmethod `{name}`");
-        let mut readable = parameters.clone();
+        let mut readable = method_parameter_names(method);
         readable.insert(crate::functions::CURRENT_ARGUMENT.to_owned());
-        for query in queries {
-            crate::evaluator::validate_action_depth(query)
-                .map_err(|error| LoadError::Compile(error.to_string()))?;
-            crate::callable_validation::validate_breaks_with_templates(
-                std::slice::from_ref(query),
-                &|name| self.resolve_template_id(name, module).is_ok(),
-            )
-            .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
-            crate::callable_validation::validate_iterator_binds_with_templates(
-                std::slice::from_ref(query),
-                &|name| self.resolve_template_id(name, module).is_ok(),
-            )
-            .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
-            let mut pending = vec![query];
-            while let Some(expression) = pending.pop() {
-                if let ActionExpr::FunctionCall(call) = expression {
-                    if call.name == "bind"
-                        && matches!(call.args.first(), Some(ActionExpr::Variable(..)))
-                    {
-                        return Err(Self::compile_error_at(
-                            &call.span,
-                            "[GENRCPSR12] Binds are not allowed in query expressions.",
-                        ));
-                    }
-                    // A query runs outside the method body, so CLIPS rejects
-                    // `return` anywhere in it.
-                    if call.name == "return" {
-                        return Err(Self::compile_error_at(
-                            &call.span,
-                            "[PRCDRPSR2] The return function is not valid in this context.",
-                        ));
-                    }
-                }
-                if let ActionExpr::FunctionCall(call) = expression {
-                    pending.extend(crate::effects::evaluated_arguments(self, module, call));
-                } else {
-                    expression.push_children(&mut pending);
-                }
-            }
-            crate::variable_validation::check_closed_expression(self, module, query, &readable)
-                .map_err(|undefined| undefined.into_error(&format!("method of `{name}`")))?;
+        for query in method_queries(method) {
+            self.validate_method_query(query, &readable, module, name)?;
             self.validate_expression_query_declarations(query, module, Some(name))?;
             self.validate_action_expr_as_expression(query, module, &context, &HashSet::new())?;
         }
         Ok(())
+    }
+
+    /// Check what stands in a query of a method `name`, which can read the variables
+    /// `readable`. This holds as long as the method exists. The functions that the
+    /// query calls are left out, because they can be redefined with other parameters.
+    pub(crate) fn validate_method_query(
+        &self,
+        query: &ActionExpr,
+        readable: &HashSet<String>,
+        module: crate::modules::ModuleId,
+        name: &str,
+    ) -> Result<(), LoadError> {
+        crate::evaluator::validate_action_depth(query)
+            .map_err(|error| LoadError::Compile(error.to_string()))?;
+        crate::callable_validation::validate_breaks_with_templates(
+            std::slice::from_ref(query),
+            &|name| self.resolve_template_id(name, module).is_ok(),
+        )
+        .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
+        crate::callable_validation::validate_iterator_binds_with_templates(
+            std::slice::from_ref(query),
+            &|name| self.resolve_template_id(name, module).is_ok(),
+        )
+        .map_err(|(span, message)| Self::compile_error_at(&span, &message))?;
+        let mut pending = vec![query];
+        while let Some(expression) = pending.pop() {
+            if let ActionExpr::FunctionCall(call) = expression {
+                if call.name == "bind"
+                    && matches!(call.args.first(), Some(ActionExpr::Variable(..)))
+                {
+                    return Err(Self::compile_error_at(
+                        &call.span,
+                        "[GENRCPSR12] Binds are not allowed in query expressions.",
+                    ));
+                }
+                // A query runs outside the method body, so CLIPS rejects
+                // `return` anywhere in it.
+                if call.name == "return" {
+                    return Err(Self::compile_error_at(
+                        &call.span,
+                        "[PRCDRPSR2] The return function is not valid in this context.",
+                    ));
+                }
+            }
+            if let ActionExpr::FunctionCall(call) = expression {
+                pending.extend(crate::effects::evaluated_arguments(self, module, call));
+            } else {
+                expression.push_children(&mut pending);
+            }
+        }
+        crate::variable_validation::check_closed_expression(self, module, query, readable)
+            .map_err(|undefined| undefined.into_error(&format!("method of `{name}`")))
     }
 
     fn validate_callable_body(

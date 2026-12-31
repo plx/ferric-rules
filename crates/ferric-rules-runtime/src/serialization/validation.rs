@@ -476,22 +476,22 @@ impl Engine {
                     {
                         self.validate_snapshot_action(expr, *module)?;
                     }
-                    self.validate_method_queries(
-                        &method
-                            .parameters
-                            .iter()
-                            .cloned()
-                            .chain(method.wildcard_parameter.iter().cloned())
-                            .collect(),
-                        method
-                            .parameter_queries
-                            .iter()
-                            .flatten()
-                            .chain(method.wildcard_query.as_ref()),
-                        *module,
-                        name,
-                    )
-                    .map_err(|error| error.to_string())?;
+                    let readable = method
+                        .parameters
+                        .iter()
+                        .cloned()
+                        .chain(method.wildcard_parameter.iter().cloned())
+                        .chain([crate::functions::CURRENT_ARGUMENT.to_owned()])
+                        .collect();
+                    for query in method
+                        .parameter_queries
+                        .iter()
+                        .flatten()
+                        .chain(method.wildcard_query.as_ref())
+                    {
+                        self.validate_method_query(query, &readable, *module, name)
+                            .map_err(|error| error.to_string())?;
+                    }
                     crate::callable_validation::validate_breaks_with_templates(
                         &method.body,
                         &|name| self.resolve_template_id(name, *module).is_ok(),
